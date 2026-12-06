@@ -1,0 +1,6 @@
+/target/
+**/*.rs.bk
+*.png
+*.zip
+.DS_Store
+Thumbs.db

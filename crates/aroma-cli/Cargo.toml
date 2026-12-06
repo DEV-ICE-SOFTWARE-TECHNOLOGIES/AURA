@@ -1,0 +1,16 @@
+[package]
+name = "aroma-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone AROMA 2.0 binary for Recovery, Android Bootmode, verification, and headless rendering"
+
+[[bin]]
+name = "aroma"
+path = "src/main.rs"
+
+[dependencies]
+aroma-core = { path = "../aroma-core" }
+aroma-pkg = { path = "../aroma-pkg" }
+aroma-platform = { path = "../aroma-platform" }

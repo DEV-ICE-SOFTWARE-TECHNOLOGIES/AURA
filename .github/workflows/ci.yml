@@ -1,0 +1,80 @@
+name: AROMA Rust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Format, Clippy & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Render Headless QHD+ Smoke Screenshot
+        run: |
+          cargo run -p aroma-cli -- render \
+            --manifest examples/demo-wizard.json \
+            --out aroma-qhd-preview.png \
+            --width 1440 --height 3120 --theme carbon-dark
+          ls -lh aroma-qhd-preview.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aroma-qhd-preview
+          path: aroma-qhd-preview.png
+
+  cross-android-static:
+    name: Build Static Android ARM64 & ARM32 (musl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl cross linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+      - name: Build static aarch64 binary
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release -p aroma-cli --target aarch64-unknown-linux-musl
+          ls -lh target/aarch64-unknown-linux-musl/release/aroma
+      - name: Build static armv7 binary
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-gnueabihf-gcc
+        run: |
+          cargo build --release -p aroma-cli --target armv7-unknown-linux-musleabihf
+          ls -lh target/armv7-unknown-linux-musleabihf/release/aroma
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aroma-android-static-binaries
+          path: |
+            target/aarch64-unknown-linux-musl/release/aroma
+            target/armv7-unknown-linux-musleabihf/release/aroma
+
+  build-wasm:
+    name: Build Pure-Rust WASM Simulator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p aroma-wasm --target wasm32-unknown-unknown
+      - run: ls -lh target/wasm32-unknown-unknown/release/aroma_wasm.wasm
