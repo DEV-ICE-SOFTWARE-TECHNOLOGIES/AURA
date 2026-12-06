@@ -189,7 +189,7 @@ public final class AuraBridge {
             SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
             tx.setLayer(sc, Integer.MAX_VALUE - 1);
             tx.setPosition(sc, 0f, 0f);
-            tx.show(sc);
+            tx.setVisibility(sc, true);
             tx.apply();
 
             surface = new Surface(sc);
@@ -235,7 +235,10 @@ public final class AuraBridge {
             }
             if (sc != null) {
                 try {
-                    new SurfaceControl.Transaction().remove(sc).apply();
+                    new SurfaceControl.Transaction()
+                            .setVisibility(sc, false)
+                            .reparent(sc, null)
+                            .apply();
                 } catch (Throwable ignored) {}
                 try { sc.release(); } catch (Throwable ignored) {}
             }

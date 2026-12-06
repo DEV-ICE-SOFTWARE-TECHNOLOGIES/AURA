@@ -219,7 +219,7 @@ fn scan_modules(root: &str) -> Vec<InstalledModule> {
         let pending_remove = path.join("remove").exists();
         out.push(parse_module_prop(&id, &text, enabled, pending_remove));
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -247,7 +247,7 @@ fn scan_downloads(root: &str) -> Vec<DownloadArtifact> {
             size_bytes,
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 

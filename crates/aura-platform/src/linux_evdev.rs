@@ -353,32 +353,30 @@ fn process_evdev_event(
                 dev.has_xy = true;
                 dev.touching = true;
             }
-            (EV_SYN, SYN_REPORT) => {
-                if dev.has_xy {
-                    let span_x = (dev.max_x - dev.min_x).max(1) as f32;
-                    let span_y = (dev.max_y - dev.min_y).max(1) as f32;
-                    let px = (((dev.raw_x - dev.min_x) as f32 / span_x)
-                        * (phys_w.saturating_sub(1)) as f32)
-                        .round() as i32;
-                    let py = (((dev.raw_y - dev.min_y) as f32 / span_y)
-                        * (phys_h.saturating_sub(1)) as f32)
-                        .round() as i32;
-                    let (lx, ly) = map_touch_rotation(px, py, phys_w, phys_h, rot);
+            (EV_SYN, SYN_REPORT) if dev.has_xy => {
+                let span_x = (dev.max_x - dev.min_x).max(1) as f32;
+                let span_y = (dev.max_y - dev.min_y).max(1) as f32;
+                let px = (((dev.raw_x - dev.min_x) as f32 / span_x)
+                    * (phys_w.saturating_sub(1)) as f32)
+                    .round() as i32;
+                let py = (((dev.raw_y - dev.min_y) as f32 / span_y)
+                    * (phys_h.saturating_sub(1)) as f32)
+                    .round() as i32;
+                let (lx, ly) = map_touch_rotation(px, py, phys_w, phys_h, rot);
 
-                    if dev.release_pending {
-                        if dev.was_touching {
-                            out.push_back(InputEvent::TouchUp { x: lx, y: ly });
-                        }
-                        dev.touching = false;
-                        dev.was_touching = false;
-                        dev.release_pending = false;
-                    } else if dev.touching {
-                        if !dev.was_touching {
-                            out.push_back(InputEvent::TouchDown { x: lx, y: ly });
-                            dev.was_touching = true;
-                        } else {
-                            out.push_back(InputEvent::TouchMove { x: lx, y: ly });
-                        }
+                if dev.release_pending {
+                    if dev.was_touching {
+                        out.push_back(InputEvent::TouchUp { x: lx, y: ly });
+                    }
+                    dev.touching = false;
+                    dev.was_touching = false;
+                    dev.release_pending = false;
+                } else if dev.touching {
+                    if !dev.was_touching {
+                        out.push_back(InputEvent::TouchDown { x: lx, y: ly });
+                        dev.was_touching = true;
+                    } else {
+                        out.push_back(InputEvent::TouchMove { x: lx, y: ly });
                     }
                 }
             }
