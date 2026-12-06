@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "id": "dev.ice.aroma.demo",
-  "name": "AROMA OS Modification Suite",
+  "id": "dev.ice.aura.demo",
+  "name": "AURA Runtime Suite",
   "version": "2.0.0-alpha.1",
   "author": "DEV-ICE SOFTWARE TECHNOLOGIES",
   "description": "Clean-room Rust touch engine for Android Recovery & Root OS.",
@@ -10,8 +10,8 @@
     {
       "id": "welcome",
       "kind": "welcome",
-      "title": "AROMA 2.0",
-      "subtitle": "Android Rust OS Modification Architecture",
+      "title": "AURA 0.1",
+      "subtitle": "All-in-One Universal Runtime for Android",
       "body": [
         "100% Pure Rust Engine — Memory-safe, zero C legacy, static musl binary.",
         "Anti-aliased tiny-skia vector UI with 6 dynamic themes & responsive layout.",
@@ -80,7 +80,7 @@
         {
           "id": "backup_boot",
           "title": "Snapshot Current Boot Slot",
-          "subtitle": "Automatic pre-flash rollback image in /data/adb/aroma",
+          "subtitle": "Automatic pre-flash rollback image in /data/adb/aura",
           "badge": "SAFE",
           "selected": true
         }

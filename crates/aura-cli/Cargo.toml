@@ -1,0 +1,16 @@
+[package]
+name = "aura-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone AURA 0.1 binary for Recovery, Android Bootmode, verification, and headless rendering"
+
+[[bin]]
+name = "aura"
+path = "src/main.rs"
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-pkg = { path = "../aura-pkg" }
+aura-platform = { path = "../aura-platform" }

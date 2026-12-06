@@ -1,4 +1,4 @@
-name: AROMA Rust CI
+name: AURA Rust CI
 
 on:
   push:
@@ -25,15 +25,15 @@ jobs:
       - run: cargo test --workspace
       - name: Render Headless QHD+ Smoke Screenshot
         run: |
-          cargo run -p aroma-cli -- render \
+          cargo run -p aura-cli -- render \
             --manifest examples/demo-wizard.json \
-            --out aroma-qhd-preview.png \
+            --out aura-qhd-preview.png \
             --width 1440 --height 3120 --theme carbon-dark
-          ls -lh aroma-qhd-preview.png
+          ls -lh aura-qhd-preview.png
       - uses: actions/upload-artifact@v4
         with:
-          name: aroma-qhd-preview
-          path: aroma-qhd-preview.png
+          name: aura-qhd-preview
+          path: aura-qhd-preview.png
 
   cross-android-static:
     name: Build Static Android ARM64 & ARM32 (musl)
@@ -52,20 +52,20 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: |
-          cargo build --release -p aroma-cli --target aarch64-unknown-linux-musl
-          ls -lh target/aarch64-unknown-linux-musl/release/aroma
+          cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
+          ls -lh target/aarch64-unknown-linux-musl/release/aura
       - name: Build static armv7 binary
         env:
           CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-gnueabihf-gcc
         run: |
-          cargo build --release -p aroma-cli --target armv7-unknown-linux-musleabihf
-          ls -lh target/armv7-unknown-linux-musleabihf/release/aroma
+          cargo build --release -p aura-cli --target armv7-unknown-linux-musleabihf
+          ls -lh target/armv7-unknown-linux-musleabihf/release/aura
       - uses: actions/upload-artifact@v4
         with:
-          name: aroma-android-static-binaries
+          name: aura-android-static-binaries
           path: |
-            target/aarch64-unknown-linux-musl/release/aroma
-            target/armv7-unknown-linux-musleabihf/release/aroma
+            target/aarch64-unknown-linux-musl/release/aura
+            target/armv7-unknown-linux-musleabihf/release/aura
 
   build-wasm:
     name: Build Pure-Rust WASM Simulator
@@ -76,5 +76,5 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p aroma-wasm --target wasm32-unknown-unknown
-      - run: ls -lh target/wasm32-unknown-unknown/release/aroma_wasm.wasm
+      - run: cargo build --release -p aura-wasm --target wasm32-unknown-unknown
+      - run: ls -lh target/wasm32-unknown-unknown/release/aura_wasm.wasm

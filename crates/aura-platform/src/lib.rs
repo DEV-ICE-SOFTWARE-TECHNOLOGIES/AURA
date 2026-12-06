@@ -1,10 +1,10 @@
-//! AROMA Platform Abstraction — Clean trait boundaries for Recovery, Android, Desktop, and WASM.
+//! AURA Platform Abstraction — Clean trait boundaries for Recovery, Android, Desktop, and WASM.
 
 pub mod headless;
 #[cfg(target_os = "linux")]
 pub mod linux_recovery;
 
-use aroma_core::InputEvent;
+use aura_core::InputEvent;
 use thiserror::Error;
 use tiny_skia::Pixmap;
 

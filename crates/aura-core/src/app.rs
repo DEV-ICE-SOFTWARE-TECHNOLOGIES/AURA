@@ -14,9 +14,9 @@ pub enum FrameOutcome {
     Exit,
 }
 
-/// Core interactive AROMA 2.0 application state machine.
+/// Core interactive AURA 0.1 application state machine.
 #[derive(Debug, Clone)]
-pub struct AromaApp {
+pub struct AuraApp {
     pub manifest: WizardManifest,
     pub page_index: usize,
     pub theme: ThemeId,
@@ -28,7 +28,7 @@ pub struct AromaApp {
     pub status_hint: String,
 }
 
-impl AromaApp {
+impl AuraApp {
     pub fn new(manifest: WizardManifest, width: u32, height: u32) -> Self {
         let theme = manifest.default_theme;
         Self {
@@ -40,7 +40,7 @@ impl AromaApp {
             install_phase: 0,
             install_progress: 0.0,
             slot_label: "SLOT A · RUST".into(),
-            status_hint: "AROMA 2.0".into(),
+            status_hint: "AURA 0.1".into(),
         }
     }
 
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn navigates_and_cycles_themes() {
-        let mut app = AromaApp::new(WizardManifest::builtin_demo(), 1080, 2400);
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1080, 2400);
         assert_eq!(app.page_index, 0);
         let initial_theme = app.theme;
 

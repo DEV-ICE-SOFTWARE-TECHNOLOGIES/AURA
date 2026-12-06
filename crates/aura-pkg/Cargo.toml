@@ -1,13 +1,13 @@
 [package]
-name = "aroma-pkg"
+name = "aura-pkg"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Pure-Rust ZIP archive, SHA-256, and Ed25519 verification engine for AROMA"
+description = "Pure-Rust ZIP archive, SHA-256, and Ed25519 verification engine for AURA"
 
 [dependencies]
-aroma-core = { path = "../aroma-core" }
+aura-core = { path = "../aura-core" }
 ed25519-dalek.workspace = true
 hex.workspace = true
 sha2.workspace = true

@@ -10,7 +10,7 @@ pub enum KeyCode {
     VolumeDown,
 }
 
-/// Platform-agnostic input event stream consumed by [`crate::AromaApp`].
+/// Platform-agnostic input event stream consumed by [`crate::AuraApp`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputEvent {
     TouchDown { x: i32, y: i32 },
@@ -19,7 +19,7 @@ pub enum InputEvent {
     KeyPress(KeyCode),
 }
 
-/// Structured command parsed from the remote input FIFO (`/data/local/tmp/aroma_remote_input`).
+/// Structured command parsed from the remote input FIFO (`/data/local/tmp/aura_remote_input`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteCommand {
     Tap {

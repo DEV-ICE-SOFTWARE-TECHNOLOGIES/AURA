@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/aroma-core",
-    "crates/aroma-pkg",
-    "crates/aroma-platform",
-    "crates/aroma-cli",
-    "crates/aroma-wasm",
+    "crates/aura-core",
+    "crates/aura-pkg",
+    "crates/aura-platform",
+    "crates/aura-cli",
+    "crates/aura-wasm",
 ]
 
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AROMA"
+repository = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

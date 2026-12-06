@@ -65,10 +65,10 @@ mod tests {
 
     #[test]
     fn sha256_matches_known_vector() {
-        let h = sha256_hex(b"AROMA");
+        let h = sha256_hex(b"AURA");
         assert_eq!(h.len(), 64);
-        assert!(verify_sha256(b"AROMA", &h).is_ok());
-        assert!(verify_sha256(b"AROMA", "0000").is_err());
+        assert!(verify_sha256(b"AURA", &h).is_ok());
+        assert!(verify_sha256(b"AURA", "0000").is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read};
 use std::path::{Component, Path};
 
-use aroma_core::WizardManifest;
+use aura_core::WizardManifest;
 use thiserror::Error;
 use zip::ZipArchive;
 
@@ -16,12 +16,12 @@ pub enum ArchiveError {
     #[error("invalid UTF-8 in manifest: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
     #[error("manifest parse error: {0}")]
-    Schema(#[from] aroma_core::schema::SchemaError),
-    #[error("no aroma-manifest.json or aroma-manifest.toml found in archive")]
+    Schema(#[from] aura_core::schema::SchemaError),
+    #[error("no aura-manifest.json or aura-manifest.toml found in archive")]
     MissingManifest,
 }
 
-/// Safe pure-Rust wrapper around an in-memory AROMA package ZIP.
+/// Safe pure-Rust wrapper around an in-memory AURA package ZIP.
 pub struct PackageArchive {
     bytes: Vec<u8>,
 }
@@ -56,11 +56,11 @@ impl PackageArchive {
     }
 
     pub fn load_manifest(&self) -> Result<WizardManifest, ArchiveError> {
-        if let Ok(raw) = self.read_entry("aroma-manifest.json") {
+        if let Ok(raw) = self.read_entry("aura-manifest.json") {
             let text = String::from_utf8(raw)?;
             return Ok(WizardManifest::from_json(&text)?);
         }
-        if let Ok(raw) = self.read_entry("aroma-manifest.toml") {
+        if let Ok(raw) = self.read_entry("aura-manifest.toml") {
             let text = String::from_utf8(raw)?;
             return Ok(WizardManifest::from_toml(&text)?);
         }
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn blocks_zip_slip_paths() {
-        assert!(validate_safe_entry_path("META-INF/aroma-manifest.json").is_ok());
+        assert!(validate_safe_entry_path("META-INF/aura-manifest.json").is_ok());
         assert!(validate_safe_entry_path("../etc/passwd").is_err());
         assert!(validate_safe_entry_path("/system/bin/sh").is_err());
         assert!(validate_safe_entry_path("foo/../../bar").is_err());

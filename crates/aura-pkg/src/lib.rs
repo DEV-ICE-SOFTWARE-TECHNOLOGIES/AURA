@@ -1,4 +1,4 @@
-//! AROMA Package & Cryptography Engine — Pure-Rust ZIP inspection, SHA-256, and Ed25519.
+//! AURA Package & Cryptography Engine — Pure-Rust ZIP inspection, SHA-256, and Ed25519.
 
 pub mod archive;
 pub mod verify;

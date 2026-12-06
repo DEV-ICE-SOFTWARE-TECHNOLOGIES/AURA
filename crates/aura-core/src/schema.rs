@@ -99,19 +99,19 @@ impl WizardManifest {
     pub fn builtin_demo() -> Self {
         Self {
             schema_version: 2,
-            id: "dev.ice.aroma.builtin".into(),
-            name: "AROMA 2.0".into(),
+            id: "dev.ice.aura.builtin".into(),
+            name: "AURA 0.1".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             author: "DEV-ICE SOFTWARE TECHNOLOGIES".into(),
-            description: "Android Rust OS Modification Architecture".into(),
+            description: "All-in-One Universal Runtime for Android".into(),
             default_theme: ThemeId::CarbonDark,
             ed25519_public_key: None,
             pages: vec![
                 WizardPage {
                     id: "welcome".into(),
                     kind: PageKind::Welcome,
-                    title: "AROMA 2.0".into(),
-                    subtitle: "Android Rust OS Modification Architecture".into(),
+                    title: "AURA 0.1".into(),
+                    subtitle: "All-in-One Universal Runtime for Android".into(),
                     body: vec![
                         "Pure Rust engine — memory-safe, zero C legacy, static musl binary.".into(),
                         "Anti-aliased tiny-skia vector UI with 6 built-in themes.".into(),

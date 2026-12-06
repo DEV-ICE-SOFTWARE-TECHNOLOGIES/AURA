@@ -3,19 +3,19 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use aroma_core::{AromaApp, ThemeId, WizardManifest};
-use aroma_pkg::{PackageArchive, sha256_hex, verify_ed25519, verify_sha256};
-use aroma_platform::headless::save_pixmap_png;
+use aura_core::{AuraApp, ThemeId, WizardManifest};
+use aura_pkg::{PackageArchive, sha256_hex, verify_ed25519, verify_sha256};
+use aura_platform::headless::save_pixmap_png;
 
 fn print_usage() {
     println!(
-        "AROMA {} — Android Rust OS Modification Architecture\n\
+        "AURA {} — All-in-One Universal Runtime for Android\n\
          Inspired by amarullz's AROMA Installer (MIT OR Apache-2.0)\n\n\
          USAGE:\n  \
-         aroma render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme carbon-dark] [--page 0]\n  \
-         aroma inspect <manifest.json|manifest.toml|package.zip>\n  \
-         aroma verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
-         aroma version",
+         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme carbon-dark] [--page 0]\n  \
+         aura inspect <manifest.json|manifest.toml|package.zip>\n  \
+         aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
+         aura version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -47,7 +47,7 @@ fn load_manifest_from_path(path: &Path) -> Result<WizardManifest, String> {
 
 fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut manifest_path: Option<String> = None;
-    let mut out_path = String::from("aroma-preview.png");
+    let mut out_path = String::from("aura-preview.png");
     let mut width: u32 = 1080;
     let mut height: u32 = 2400;
     let mut theme_override: Option<ThemeId> = None;
@@ -107,7 +107,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         None => WizardManifest::builtin_demo(),
     };
 
-    let mut app = AromaApp::new(manifest, width, height);
+    let mut app = AuraApp::new(manifest, width, height);
     if let Some(t) = theme_override {
         app.theme = t;
     }
@@ -198,14 +198,14 @@ fn main() -> ExitCode {
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "version" | "--version" | "-V" => {
-            println!("aroma {}", env!("CARGO_PKG_VERSION"));
+            println!("aura {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "help" | "--help" | "-h" => {
             print_usage();
             Ok(())
         }
-        other => Err(format!("unknown subcommand '{other}' (try `aroma help`)")),
+        other => Err(format!("unknown subcommand '{other}' (try `aura help`)")),
     };
 
     match res {

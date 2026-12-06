@@ -1,10 +1,10 @@
 [package]
-name = "aroma-core"
+name = "aura-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Platform-independent Rust UI engine, tiny-skia renderer, layout, themes, and wizard schema for AROMA"
+description = "Platform-independent Rust UI engine, tiny-skia renderer, layout, themes, and wizard schema for AURA"
 
 [dependencies]
 serde.workspace = true

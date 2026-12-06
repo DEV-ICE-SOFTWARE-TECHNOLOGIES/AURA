@@ -18,55 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aroma-cli"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aroma-core",
- "aroma-pkg",
- "aroma-platform",
-]
-
-[[package]]
-name = "aroma-core"
-version = "0.1.0-alpha.1"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
- "tiny-skia",
- "toml",
-]
-
-[[package]]
-name = "aroma-pkg"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aroma-core",
- "ed25519-dalek",
- "hex",
- "sha2",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "aroma-platform"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aroma-core",
- "png",
- "thiserror",
- "tiny-skia",
-]
-
-[[package]]
-name = "aroma-wasm"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aroma-core",
-]
-
-[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -77,6 +28,55 @@ name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
+name = "aura-cli"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aura-core",
+ "aura-pkg",
+ "aura-platform",
+]
+
+[[package]]
+name = "aura-core"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tiny-skia",
+ "toml",
+]
+
+[[package]]
+name = "aura-pkg"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aura-core",
+ "ed25519-dalek",
+ "hex",
+ "sha2",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
+name = "aura-platform"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aura-core",
+ "png",
+ "thiserror",
+ "tiny-skia",
+]
+
+[[package]]
+name = "aura-wasm"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aura-core",
+]
 
 [[package]]
 name = "bitflags"

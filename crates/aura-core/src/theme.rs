@@ -24,7 +24,7 @@ impl Rgba {
     }
 }
 
-/// Built-in AROMA 2.0 visual themes.
+/// Built-in AURA 0.1 visual themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeId {

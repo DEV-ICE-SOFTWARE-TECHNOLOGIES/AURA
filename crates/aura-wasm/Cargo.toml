@@ -1,13 +1,13 @@
 [package]
-name = "aroma-wasm"
+name = "aura-wasm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Pure-Rust WebAssembly simulator backend for AROMA (zero Emscripten shims)"
+description = "Pure-Rust WebAssembly simulator backend for AURA (zero Emscripten shims)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-aroma-core = { path = "../aroma-core" }
+aura-core = { path = "../aura-core" }

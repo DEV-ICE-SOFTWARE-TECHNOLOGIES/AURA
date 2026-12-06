@@ -23,8 +23,8 @@ pub fn detect_runtime_mode() -> RuntimeMode {
 /// Default remote touch FIFO path (`T x y`, `S x0 y0 x1 y1 ms`, `K code`).
 pub fn remote_fifo_path() -> &'static str {
     if Path::new("/data/local/tmp").exists() {
-        "/data/local/tmp/aroma_remote_input"
+        "/data/local/tmp/aura_remote_input"
     } else {
-        "/tmp/aroma_remote_input"
+        "/tmp/aura_remote_input"
     }
 }

@@ -1,12 +1,12 @@
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect as SkiaRect, Stroke, Transform};
 
-use crate::app::AromaApp;
+use crate::app::AuraApp;
 use crate::layout::Rect;
 use crate::schema::PageKind;
 use crate::theme::Rgba;
 
-/// Render the entire AROMA 2.0 screen using anti-aliased `tiny-skia` vector primitives.
-pub fn render_app(app: &AromaApp) -> Option<Pixmap> {
+/// Render the entire AURA 0.1 screen using anti-aliased `tiny-skia` vector primitives.
+pub fn render_app(app: &AuraApp) -> Option<Pixmap> {
     let m = app.metrics;
     let pal = app.theme.palette();
     let mut pix = Pixmap::new(m.width, m.height)?;
@@ -57,7 +57,7 @@ pub fn render_app(app: &AromaApp) -> Option<Pixmap> {
         brand_sz,
     );
     fill_rounded_rect(&mut pix, brand_rect, 4.0 * dp, pal.accent);
-    draw_aroma_spark(&mut pix, brand_rect, pal.accent_text, dp);
+    draw_aura_spark(&mut pix, brand_rect, pal.accent_text, dp);
 
     let page = app.current_page();
     let hdr_x = brand_rect.x + brand_rect.w + 12.0 * dp;
@@ -143,7 +143,7 @@ pub fn render_app(app: &AromaApp) -> Option<Pixmap> {
     Some(pix)
 }
 
-fn render_welcome(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
+fn render_welcome(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
     let pal = app.theme.palette();
     let page = app.current_page();
     let area = app.metrics.content_area;
@@ -164,7 +164,7 @@ fn render_welcome(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
     );
     fill_rounded_rect(pix, badge, 10.0 * dp, pal.bg);
     stroke_rounded_rect(pix, badge, 10.0 * dp, (1.5 * dp).max(1.0), pal.accent);
-    draw_aroma_spark(pix, badge, pal.accent, dp * 1.4);
+    draw_aura_spark(pix, badge, pal.accent, dp * 1.4);
 
     let title_scale = (2.1 * dp).max(1.3);
     let title_text = format!("{} v{}", app.manifest.name, app.manifest.version);
@@ -233,7 +233,7 @@ fn render_welcome(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
     );
 }
 
-fn render_list_page(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
+fn render_list_page(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
     let pal = app.theme.palette();
     let page = app.current_page();
     let area = app.metrics.content_area;
@@ -343,7 +343,7 @@ fn render_list_page(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
     }
 }
 
-fn render_install_page(pix: &mut Pixmap, app: &AromaApp, dp: f32) {
+fn render_install_page(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
     let pal = app.theme.palette();
     let page = app.current_page();
     let area = app.metrics.content_area;
@@ -457,7 +457,7 @@ fn draw_action_button(
     draw_text(pix, label, tx, ty, scale, fg);
 }
 
-fn draw_aroma_spark(pix: &mut Pixmap, rect: Rect, color: Rgba, dp: f32) {
+fn draw_aura_spark(pix: &mut Pixmap, rect: Rect, color: Rgba, dp: f32) {
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
     let arm = rect.w * 0.28;
