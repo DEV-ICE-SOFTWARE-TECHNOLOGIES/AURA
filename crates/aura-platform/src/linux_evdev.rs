@@ -53,7 +53,10 @@ struct LinuxInputEvent {
 }
 
 fn ioc_read(ty: u8, nr: u8, size: usize) -> libc::c_ulong {
-    (2u64 << 30) | ((size as u64) << 16) | ((ty as u64) << 8) | (nr as u64)
+    ((2 as libc::c_ulong) << 30)
+        | ((size as libc::c_ulong) << 16)
+        | ((ty as libc::c_ulong) << 8)
+        | (nr as libc::c_ulong)
 }
 
 fn test_bit(bit: usize, arr: &[u8]) -> bool {
