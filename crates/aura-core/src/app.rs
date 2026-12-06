@@ -1,11 +1,11 @@
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
 use crate::layout::{Rect, Rotation, ShellMetrics};
-use crate::motion::{IbmCurve, KineticScroll, Tween};
+use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
 use crate::renderer::render_shell;
 use crate::schema::WizardManifest;
 use crate::telemetry::DeviceTelemetry;
-use crate::theme::ThemeId;
+use crate::theme::{Palette, ThemeId, ibm};
 use tiny_skia::Pixmap;
 
 /// Primary navigation sections inside the IBM Carbon UI Shell.
@@ -52,6 +52,7 @@ pub enum UiAction {
     SetLanguage(Language),
     SelectModule(usize),
     ToggleModule(usize),
+    ReplaySplash,
     ExitRuntime,
 }
 
@@ -73,16 +74,32 @@ pub struct AuraApp {
     pub active_tab: NavTab,
     pub selected_module: usize,
     pub theme: ThemeId,
+    pub theme_from: Palette,
+    pub theme_morph: Tween,
     pub language: Language,
     pub rotation: Rotation,
     pub ui_scale: f32,
     pub metrics: ShellMetrics,
+    /// Playful IBM 8-Bar + AURA typography launch splashscreen.
+    pub splash: SplashState,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
     pub nav_indicator: Tween,
-    /// IBM Expressive fade/slide for view transitions (`0.0..1.0`).
+    /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
     pub view_transition: Tween,
+    /// Directional slide sign (`+1.0` moving forward/right, `-1.0` moving backward/left).
+    pub tab_direction: f32,
+    /// IBM Productive vertical glide for selected module indicator bar.
+    pub module_indicator: Tween,
+    /// IBM Expressive refresh pulse when changing inspected module.
+    pub inspector_transition: Tween,
+    /// Animated storage bar fill on Overview arrival.
+    pub storage_fill: Tween,
     /// 60–120 Hz kinetic vertical scroll state.
     pub scroll: KineticScroll,
+    /// Active playful geometric IBM touch pulses.
+    pub pulses: Vec<TouchPulse>,
+    /// Currently pressed UI action (for instant tactile `TouchDown` feedback).
+    pub pressed_action: Option<UiAction>,
     /// Cached hit-test regions generated directly by the last render pass.
     pub hit_regions: Vec<(Rect, UiAction)>,
     /// Last user status feedback banner inside the shell.
@@ -103,13 +120,22 @@ impl AuraApp {
             active_tab: NavTab::Overview,
             selected_module: 0,
             theme,
+            theme_from: theme.palette(),
+            theme_morph: Tween::settled(1.0),
             language: Language::En,
             rotation: Rotation::Deg0,
             ui_scale: 1.0,
             metrics: ShellMetrics::compute(width, height, 1.0),
+            splash: SplashState::finished(),
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
+            tab_direction: 1.0,
+            module_indicator: Tween::settled(0.0),
+            inspector_transition: Tween::settled(1.0),
+            storage_fill: Tween::settled(1.0),
             scroll: KineticScroll::default(),
+            pulses: Vec::new(),
+            pressed_action: None,
             hit_regions: Vec::new(),
             status_banner: None,
             touch_down_pos: None,
@@ -124,9 +150,34 @@ impl AuraApp {
         self
     }
 
+    /// Start the playful IBM Splashscreen choreography (used on live hardware startup).
+    pub fn start_splash(&mut self) {
+        self.splash = SplashState::playing();
+        self.view_transition = Tween::settled(0.0);
+        self.storage_fill = Tween::settled(0.0);
+    }
+
+    /// Current effective palette (smoothly interpolated during IBM theme morphs).
+    pub fn active_palette(&self) -> Palette {
+        let target = self.theme.palette();
+        Palette::lerp(self.theme_from, target, self.theme_morph.value())
+    }
+
+    pub fn set_theme_animated(&mut self, next: ThemeId) {
+        if self.theme == next {
+            return;
+        }
+        self.theme_from = self.active_palette();
+        self.theme = next;
+        self.theme_morph
+            .restart(0.0, 1.0, 0.24, IbmCurve::ExpressiveStandard);
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.metrics = ShellMetrics::compute(width, height, self.ui_scale);
         self.scroll.reset();
+        self.view_transition
+            .restart(0.0, 1.0, 0.26, IbmCurve::ExpressiveEntrance);
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -134,6 +185,8 @@ impl AuraApp {
         self.metrics =
             ShellMetrics::compute(self.metrics.width, self.metrics.height, self.ui_scale);
         self.scroll.reset();
+        self.view_transition
+            .restart(0.0, 1.0, 0.22, IbmCurve::ExpressiveEntrance);
     }
 
     pub fn strings(&self) -> Strings {
@@ -141,34 +194,105 @@ impl AuraApp {
     }
 
     pub fn is_animating(&self) -> bool {
-        self.nav_indicator.is_active()
+        self.splash.active
+            || self.theme_morph.is_active()
+            || self.nav_indicator.is_active()
             || self.view_transition.is_active()
+            || self.module_indicator.is_active()
+            || self.inspector_transition.is_active()
+            || self.storage_fill.is_active()
             || self.scroll.is_moving()
+            || !self.pulses.is_empty()
     }
 
-    /// Advance IBM Productive/Expressive animations and kinetic scroll physics.
+    /// Advance IBM Productive/Expressive animations, splash choreography, pulses, and kinetic scroll.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
-        let dt = dt_sec.clamp(0.001, 0.1);
-        let a = self.nav_indicator.advance(dt);
-        let b = self.view_transition.advance(dt);
-        let c = self.scroll.tick(dt);
-        a || b || c
+        let dt = dt_sec.clamp(0.001, 0.08);
+        let mut changed = false;
+
+        let (splash_changed, entered_exit) = self.splash.advance(dt);
+        changed |= splash_changed;
+        if entered_exit {
+            // Trigger Overview 2x-Grid staggered cascade right as the splash curtain lifts!
+            self.view_transition
+                .restart(0.0, 1.0, 0.42, IbmCurve::ExpressiveEntrance);
+            self.storage_fill
+                .restart(0.0, 1.0, 0.55, IbmCurve::ExpressiveEntrance);
+        }
+
+        changed |= self.theme_morph.advance(dt);
+        changed |= self.nav_indicator.advance(dt);
+        changed |= self.view_transition.advance(dt);
+        changed |= self.module_indicator.advance(dt);
+        changed |= self.inspector_transition.advance(dt);
+        changed |= self.storage_fill.advance(dt);
+        changed |= self.scroll.tick(dt);
+
+        if !self.pulses.is_empty() {
+            for p in &mut self.pulses {
+                p.elapsed += dt;
+            }
+            self.pulses.retain(TouchPulse::is_alive);
+            changed = true;
+        }
+        changed
     }
 
     pub fn switch_tab(&mut self, tab: NavTab) {
         if self.active_tab == tab {
             return;
         }
+        self.tab_direction = if tab.index() >= self.active_tab.index() {
+            1.0
+        } else {
+            -1.0
+        };
         self.active_tab = tab;
         self.scroll.reset();
         self.nav_indicator
-            .start(tab.index() as f32, 0.14, IbmCurve::ProductiveStandard);
-        self.view_transition = Tween::settled(0.0);
+            .start(tab.index() as f32, 0.16, IbmCurve::ProductiveStandard);
         self.view_transition
-            .start(1.0, 0.24, IbmCurve::ExpressiveEntrance);
+            .restart(0.0, 1.0, 0.34, IbmCurve::ExpressiveEntrance);
+        if tab == NavTab::Overview {
+            self.storage_fill
+                .restart(0.0, 1.0, 0.48, IbmCurve::ExpressiveEntrance);
+        }
+    }
+
+    fn spawn_pulse(&mut self, x: f32, y: f32) {
+        let color = if self.theme.is_dark() {
+            ibm::CYAN_40
+        } else {
+            ibm::BLUE_60
+        };
+        if self.pulses.len() >= 4 {
+            self.pulses.remove(0);
+        }
+        self.pulses.push(TouchPulse::new(x, y, color));
+    }
+
+    fn hit_test(&self, x: f32, y: f32) -> Option<UiAction> {
+        self.hit_regions
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, action)| action.clone())
     }
 
     pub fn handle_event(&mut self, event: InputEvent) -> FrameOutcome {
+        // Any tap or key during splash skips smoothly into the exit curtain!
+        if self.splash.active {
+            if matches!(event, InputEvent::TouchUp { .. } | InputEvent::KeyPress(_)) {
+                self.splash.skip_to_exit();
+                self.view_transition
+                    .restart(0.0, 1.0, 0.38, IbmCurve::ExpressiveEntrance);
+                self.storage_fill
+                    .restart(0.0, 1.0, 0.50, IbmCurve::ExpressiveEntrance);
+                return FrameOutcome::Redraw;
+            }
+            return FrameOutcome::Idle;
+        }
+
         match event {
             InputEvent::TouchDown { x, y } => {
                 self.touch_down_pos = Some((x, y));
@@ -176,7 +300,12 @@ impl AuraApp {
                 self.touch_dragging = false;
                 self.last_drag_vy = 0.0;
                 self.scroll.velocity = 0.0;
-                FrameOutcome::Idle
+                self.pressed_action = self.hit_test(x as f32, y as f32);
+                if self.pressed_action.is_some() {
+                    FrameOutcome::Redraw
+                } else {
+                    FrameOutcome::Idle
+                }
             }
             InputEvent::TouchMove { x, y } => {
                 let Some((sx, sy)) = self.touch_down_pos else {
@@ -187,6 +316,7 @@ impl AuraApp {
                 let drag_threshold = (12.0 * self.metrics.dp).max(10.0);
                 if total_dist >= drag_threshold {
                     self.touch_dragging = true;
+                    self.pressed_action = None;
                 }
                 self.touch_last_pos = Some((x, y));
                 if self.touch_dragging
@@ -201,6 +331,7 @@ impl AuraApp {
             }
             InputEvent::TouchUp { x, y } => {
                 let was_drag = self.touch_dragging;
+                let had_press = self.pressed_action.take().is_some();
                 self.touch_down_pos = None;
                 self.touch_last_pos = None;
                 self.touch_dragging = false;
@@ -208,7 +339,12 @@ impl AuraApp {
                     self.scroll.fling(self.last_drag_vy);
                     return FrameOutcome::Redraw;
                 }
-                self.handle_tap(x as f32, y as f32)
+                let res = self.handle_tap(x as f32, y as f32);
+                if res == FrameOutcome::Idle && had_press {
+                    FrameOutcome::Redraw
+                } else {
+                    res
+                }
             }
             InputEvent::KeyPress(KeyCode::Back) => {
                 if self.active_tab != NavTab::Overview {
@@ -224,7 +360,7 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             InputEvent::KeyPress(KeyCode::VolumeDown) => {
-                self.theme = self.theme.next();
+                self.set_theme_animated(self.theme.next());
                 FrameOutcome::Redraw
             }
             InputEvent::KeyPress(KeyCode::Power) => FrameOutcome::Exit,
@@ -233,21 +369,15 @@ impl AuraApp {
     }
 
     fn handle_tap(&mut self, x: f32, y: f32) -> FrameOutcome {
-        // Ensure hit regions exist even if handle_tap is called before first render (tests).
         if self.hit_regions.is_empty() {
             let _ = self.render();
         }
-        // Check in reverse order so topmost interactive regions win.
-        let matched = self
-            .hit_regions
-            .iter()
-            .rev()
-            .find(|(rect, _)| rect.contains(x, y))
-            .map(|(_, action)| action.clone());
-
-        let Some(action) = matched else {
+        let Some(action) = self.hit_test(x, y) else {
             return FrameOutcome::Idle;
         };
+
+        // Playful IBM geometric touch pulse at tap location
+        self.spawn_pulse(x, y);
 
         match action {
             UiAction::SelectTab(tab) => {
@@ -255,12 +385,13 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::CycleTheme => {
-                self.theme = self.theme.next();
-                self.status_banner = Some(format!("IBM Carbon theme: {}", self.theme.label()));
+                let next = self.theme.next();
+                self.set_theme_animated(next);
+                self.status_banner = Some(format!("IBM Carbon theme: {}", next.label()));
                 FrameOutcome::Redraw
             }
             UiAction::SetTheme(theme) => {
-                self.theme = theme;
+                self.set_theme_animated(theme);
                 self.status_banner = Some(format!("IBM Carbon theme: {}", theme.label()));
                 FrameOutcome::Redraw
             }
@@ -287,6 +418,10 @@ impl AuraApp {
             UiAction::SelectModule(idx) => {
                 if idx < self.telemetry.modules.len() {
                     self.selected_module = idx;
+                    self.module_indicator
+                        .start(idx as f32, 0.14, IbmCurve::ProductiveStandard);
+                    self.inspector_transition
+                        .restart(0.0, 1.0, 0.22, IbmCurve::ExpressiveEntrance);
                 }
                 FrameOutcome::Redraw
             }
@@ -303,6 +438,12 @@ impl AuraApp {
                     return FrameOutcome::ModuleToggled { id, enabled };
                 }
                 FrameOutcome::Idle
+            }
+            UiAction::ReplaySplash => {
+                self.active_tab = NavTab::Overview;
+                self.nav_indicator = Tween::settled(0.0);
+                self.start_splash();
+                FrameOutcome::Redraw
             }
             UiAction::ExitRuntime => FrameOutcome::Exit,
         }
@@ -322,13 +463,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_all_tabs_and_switches_ibm_themes() {
+    fn renders_splash_and_all_tabs_with_ibm_theme_morph() {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.start_splash();
+        app.tick(0.75);
+        assert!(app.splash.active);
+        assert!(app.render().is_some());
+
+        // Complete splash into Overview (simulating 50ms frame ticks)
+        for _ in 0..45 {
+            app.tick(0.05);
+        }
+        assert!(!app.splash.active);
         let pix0 = app.render().expect("render overview");
         assert_eq!(pix0.width(), 1440);
         assert_eq!(pix0.height(), 3120);
 
-        // Tap top IBM theme toggle
+        // Tap top IBM theme toggle -> smooth theme morph starts
         let tx = (app.metrics.top_theme_btn.x + 20.0) as i32;
         let ty = (app.metrics.top_theme_btn.y + 20.0) as i32;
         assert_eq!(
@@ -336,11 +487,12 @@ mod tests {
             FrameOutcome::Redraw
         );
         assert_eq!(app.theme, ThemeId::Gray90);
+        assert!(app.theme_morph.is_active());
+        assert!(!app.pulses.is_empty());
 
-        // Switch across all 4 tabs and render cleanly
         for tab in NavTab::ALL {
             app.switch_tab(tab);
-            app.tick(0.3);
+            app.tick(0.4);
             assert!(app.render().is_some());
         }
     }

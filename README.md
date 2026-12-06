@@ -6,8 +6,8 @@
 
 ## Design Goals
 
-- **100 % Pure Rust, Zero C Legacy:** Memory-safe, race-free, single static binary (`musl` for Android `arm64`/`arm32`, native `wasm32` for browser simulation).
-- **Anti-Aliased 2D Vector UI (`tiny-skia`):** Crisp rounded cards, dynamic theming (6 built-in themes including IBM Carbon Dark / White & AMOLED Pure), responsive scaling across Phones, Foldables, Tablets, and Landscape.
+- **100 % Pure Rust, Zero C Legacy:** Memory-safe, race-free, single static `arm64-v8a` binary (`aarch64-unknown-linux-musl` for Android 10–17 & Recovery, native `wasm32` for browser simulation).
+- **100 % Authentic IBM Design Language:** Official IBM Color Palette (`Gray 100`, `Gray 90`, `Gray 10`, `White`), embedded **IBM Plex Sans & Mono**, IBM Carbon 32×32 vector iconography, IBM 2x Grid responsive layouts, playful IBM Splashscreen & IBM Productive/Expressive motion curves.
 - **Cryptographic Package Security (`aura-pkg`):** Built-in SHA-256 and **Ed25519** signature verification, safe ZIP path-traversal guards, and modern JSON/TOML wizard schemas.
 - **Unified Multi-Backend Architecture:**
   - `aura-core` — Platform-independent UI state machine, vector renderer, themes, i18n, layout, and input physics.

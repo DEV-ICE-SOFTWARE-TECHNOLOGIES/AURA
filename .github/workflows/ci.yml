@@ -23,9 +23,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - name: Render Responsive Form-Factor Smoke Screenshots (IBM Carbon)
+      - name: Render Responsive Form-Factor & Splash Smoke Screenshots (IBM Design)
         run: |
           mkdir -p previews
+          cargo run --release -p aura-cli -- render --out previews/splash-ibm-g100.png --width 1440 --height 3120 --theme g100 --splash 0.85
           cargo run --release -p aura-cli -- render --out previews/phone-portrait-g100.png --width 1440 --height 3120 --theme g100 --tab overview
           cargo run --release -p aura-cli -- render --out previews/phone-landscape-g100.png --width 3120 --height 1440 --theme g100 --tab modules
           cargo run --release -p aura-cli -- render --out previews/foldable-g10.png --width 2208 --height 1840 --theme g10 --tab modules
@@ -37,20 +38,20 @@ jobs:
           path: previews/*.png
 
   cross-android-static:
-    name: Build Static Android ARM64 & ARM32 (musl + AuraBridge DEX)
+    name: Build Static Android ARM64 (musl + AuraBridge DEX)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf
+          targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - name: Compile AuraBridge.dex (Android 10-17 SurfaceControl)
         run: bash android-bridge/build_dex.sh
-      - name: Install musl cross linkers
+      - name: Install aarch64 musl cross linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+          sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Build static aarch64 binary (with embedded AuraBridge.dex)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
@@ -58,19 +59,11 @@ jobs:
           cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
           cp target/aarch64-unknown-linux-musl/release/aura target/aura-arm64
           ls -lh target/aura-arm64
-      - name: Build static armv7 binary (with embedded AuraBridge.dex)
-        env:
-          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-gnueabihf-gcc
-        run: |
-          cargo build --release -p aura-cli --target armv7-unknown-linux-musleabihf
-          cp target/armv7-unknown-linux-musleabihf/release/aura target/aura-arm32
-          ls -lh target/aura-arm32
       - uses: actions/upload-artifact@v4
         with:
           name: aura-android-static-binaries
           path: |
             target/aura-arm64
-            target/aura-arm32
             crates/aura-platform/assets/aura_bridge.dex
 
   build-wasm:

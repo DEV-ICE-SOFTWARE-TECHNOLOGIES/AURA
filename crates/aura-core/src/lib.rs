@@ -19,7 +19,7 @@ pub use i18n::{Language, Strings};
 pub use icons::CarbonIcon;
 pub use input::{InputEvent, KeyCode, RemoteCommand};
 pub use layout::{NavPlacement, Rect, Rotation, ShellMetrics, ViewportClass};
-pub use motion::{IbmCurve, KineticScroll, Tween};
+pub use motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween, stagger_progress};
 pub use renderer::render_shell;
 pub use schema::{PageKind, WizardItem, WizardManifest, WizardPage};
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};

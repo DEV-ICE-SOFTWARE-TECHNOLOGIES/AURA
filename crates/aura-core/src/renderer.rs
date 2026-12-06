@@ -1,7 +1,11 @@
-//! Pure IBM Design Language / Carbon v11 Vector Renderer (`tiny-skia` + IBM Plex `ab_glyph`).
+//! Pure IBM Design Language / Carbon v11 Vector Renderer (`tiny-skia` + IBM Plex `fontdue`).
 //!
-//! Strictly architectural `0px` corners, IBM 2x Grid (`8dp` mini-unit), `3dp` IBM Blue 60 active
-//! indicator rails, official IBM Color Palette layers, and synchronized touch hit-regions.
+//! Features:
+//! - Playful IBM 8-Bar + monumental `A U R A` Splashscreen with Expressive curtain handoff
+//! - Strictly architectural `0px` corners, IBM 2x Grid (`8dp` mini-unit), `3dp` IBM Blue 60 rails
+//! - Smooth animated IBM theme cross-morph (`Gray 100` / `Gray 90` / `Gray 10` / `White`)
+//! - Staggered Expressive card cascades, gliding selection rails, tactile press highlights,
+//!   and playful IBM geometric touch pulses.
 
 use tiny_skia::{Paint, Pixmap, Rect as SkiaRect, Transform};
 
@@ -9,6 +13,7 @@ use crate::app::{AuraApp, NavTab, UiAction};
 use crate::i18n::Language;
 use crate::icons::{CarbonIcon, draw_icon};
 use crate::layout::{NavPlacement, Rect, Rotation};
+use crate::motion::{IbmCurve, stagger_progress};
 use crate::theme::{Palette, Rgba, ThemeId, ibm};
 use crate::typography::{
     FontFace, draw_text, draw_text_clipped, draw_text_wrapped, measure_text, truncate_to_width,
@@ -17,10 +22,10 @@ use crate::typography::{
 /// Complete rendered frame plus exact hit-test regions & scroll ceiling.
 pub type RenderOutput = (Pixmap, Vec<(Rect, UiAction)>, f32);
 
-/// Render the entire IBM Carbon UI Shell and return `(Pixmap, hit_regions, max_scroll_px)`.
+/// Render the entire IBM Carbon UI Shell (plus splash overlay & geometric touch pulses).
 pub fn render_shell(app: &AuraApp) -> Option<RenderOutput> {
     let m = app.metrics;
-    let pal = app.theme.palette();
+    let pal = app.active_palette();
     let mut pix = Pixmap::new(m.width, m.height)?;
     pix.fill(pal.background.to_skia());
 
@@ -31,74 +36,386 @@ pub fn render_shell(app: &AuraApp) -> Option<RenderOutput> {
         m.content_viewport.y + m.content_viewport.h,
     );
 
-    // Subtle IBM Expressive entrance slide (`14dp -> 0dp`) on view transition
-    let slide_y = (1.0 - app.view_transition.value()) * (14.0 * dp);
-    let scroll_y = app.scroll.offset;
+    let splash_opaque = app.splash.active && app.splash.exit_t() <= 0.001;
+    let mut max_scroll = 0.0f32;
 
-    // 1. Main scrollable content view (clipped strictly inside `content_viewport`)
-    let content_total_h = match app.active_tab {
-        NavTab::Overview => render_overview(
-            &mut pix,
-            app,
-            pal,
-            scroll_y - slide_y,
-            clip_content,
-            &mut hits,
-        ),
-        NavTab::Modules => render_modules(
-            &mut pix,
-            app,
-            pal,
-            scroll_y - slide_y,
-            clip_content,
-            &mut hits,
-        ),
-        NavTab::Rescue => render_rescue(
-            &mut pix,
-            app,
-            pal,
-            scroll_y - slide_y,
-            clip_content,
-            &mut hits,
-        ),
-        NavTab::System => render_system(
-            &mut pix,
-            app,
-            pal,
-            scroll_y - slide_y,
-            clip_content,
-            &mut hits,
-        ),
+    if !splash_opaque {
+        let scroll_y = app.scroll.offset;
+
+        // 1. Main scrollable content view (with staggered IBM Expressive choreography)
+        let content_total_h = match app.active_tab {
+            NavTab::Overview => {
+                render_overview(&mut pix, app, pal, scroll_y, clip_content, &mut hits)
+            }
+            NavTab::Modules => {
+                render_modules(&mut pix, app, pal, scroll_y, clip_content, &mut hits)
+            }
+            NavTab::Rescue => render_rescue(&mut pix, app, pal, scroll_y, clip_content, &mut hits),
+            NavTab::System => render_system(&mut pix, app, pal, scroll_y, clip_content, &mut hits),
+        };
+        max_scroll = (content_total_h - m.content_viewport.h).max(0.0);
+
+        // 2. Crisp Carbon scrollbar indicator when scrollable
+        if max_scroll > 4.0 {
+            let sb_w = (3.0 * dp).max(2.0);
+            let track_h = m.content_viewport.h - 16.0 * dp;
+            let thumb_h =
+                (track_h * (m.content_viewport.h / content_total_h)).clamp(28.0 * dp, track_h);
+            let ratio = (app.scroll.offset / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = m.content_viewport.y + 8.0 * dp + (track_h - thumb_h) * ratio;
+            fill_rect(
+                &mut pix,
+                Rect::new(
+                    m.content_viewport.x + m.content_viewport.w - sb_w - 2.0 * dp,
+                    thumb_y,
+                    sb_w,
+                    thumb_h,
+                ),
+                pal.border_strong,
+            );
+        }
+
+        // 3. IBM Carbon UI Shell Navigation (Bottom Bar / Left Rail / Expanded Side Nav)
+        render_navigation(&mut pix, app, pal, &mut hits);
+
+        // 4. IBM Carbon UI Shell Top Header (always Gray 100 `#161616` per IBM Carbon spec)
+        render_top_shell(&mut pix, app, pal, &mut hits);
+
+        // 5. Playful IBM geometric touch feedback pulses
+        draw_touch_pulses(&mut pix, app, dp);
+    }
+
+    // 6. Playful IBM Splashscreen overlay (full screen or dissolving Expressive exit curtain)
+    if app.splash.active {
+        render_splash_overlay(&mut pix, app, pal);
+    }
+
+    Some((pix, hits, max_scroll))
+}
+
+fn alpha_scale(c: Rgba, k: f32) -> Rgba {
+    let a = ((c.a as f32) * k.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8;
+    c.with_alpha(a)
+}
+
+/// Playful IBM Design Language Splashscreen:
+/// - Architectural 2x Grid hairlines + animated IBM color accent blocks
+/// - Paul Rand-inspired 8-Bar kinetic IBM emblem sweeping in staggered cascade
+/// - Monumental `A U R A` IBM Plex typography rising letter-by-letter
+/// - Gliding IBM Blue 60 rule line + Cyan 40 spark square + live device signature
+fn render_splash_overlay(pix: &mut Pixmap, app: &AuraApp, pal: Palette) {
+    let m = app.metrics;
+    let w = m.width as f32;
+    let h = m.height as f32;
+    let dp = m.dp;
+    let intro_t = app.splash.intro_t();
+    let exit_t = app.splash.exit_t();
+    let master_a = (1.0 - exit_t).clamp(0.0, 1.0);
+    if master_a <= 0.005 {
+        return;
+    }
+
+    // Expressive upward lift on exit curtain
+    let lift_y = -exit_t * (38.0 * dp);
+
+    // Base curtain fill (always deep IBM Gray 100 `#161616` on dark themes, or active theme bg)
+    let bg = if app.theme.is_dark() {
+        ibm::GRAY_100
+    } else {
+        pal.background
     };
-    let max_scroll = (content_total_h - m.content_viewport.h).max(0.0);
+    fill_rect(pix, Rect::new(0.0, 0.0, w, h), alpha_scale(bg, master_a));
 
-    // 2. Crisp Carbon scrollbar indicator when scrollable
-    if max_scroll > 4.0 {
-        let sb_w = (3.0 * dp).max(2.0);
-        let track_h = m.content_viewport.h - 16.0 * dp;
-        let thumb_h =
-            (track_h * (m.content_viewport.h / content_total_h)).clamp(28.0 * dp, track_h);
-        let ratio = (app.scroll.offset / max_scroll).clamp(0.0, 1.0);
-        let thumb_y = m.content_viewport.y + 8.0 * dp + (track_h - thumb_h) * ratio;
+    // 1. Subtle architectural IBM 2x Grid background hairlines (fade in softly)
+    let grid_k = IbmCurve::ExpressiveEntrance.sample((intro_t / 0.45).clamp(0.0, 1.0)) * master_a;
+    let grid_col = if app.theme.is_dark() {
+        alpha_scale(ibm::GRAY_80, grid_k * 0.42)
+    } else {
+        alpha_scale(ibm::GRAY_20, grid_k * 0.7)
+    };
+    let step = (64.0 * dp).round().max(32.0);
+    let mut gx = step;
+    while gx < w {
+        fill_rect(pix, Rect::new(gx, 0.0, (1.0 * dp).max(1.0), h), grid_col);
+        gx += step;
+    }
+    let mut gy = step;
+    while gy < h {
         fill_rect(
-            &mut pix,
-            Rect::new(
-                m.content_viewport.x + m.content_viewport.w - sb_w - 2.0 * dp,
-                thumb_y,
-                sb_w,
-                thumb_h,
-            ),
-            pal.border_strong,
+            pix,
+            Rect::new(0.0, gy + lift_y * 0.25, w, (1.0 * dp).max(1.0)),
+            grid_col,
+        );
+        gy += step;
+    }
+
+    // 2. Playful geometric IBM color accent blocks sliding into architectural corners
+    let blk_t = IbmCurve::ExpressiveEntrance.sample(((intro_t - 0.06) / 0.48).clamp(0.0, 1.0));
+    let u = (16.0 * dp).round();
+    let top_blocks = [
+        (0.0, 0.0, u * 4.0, u * 0.5, ibm::BLUE_60),
+        (u * 4.0, 0.0, u * 2.0, u * 0.5, ibm::CYAN_40),
+        (u * 6.0, 0.0, u * 1.0, u * 0.5, ibm::TEAL_40),
+    ];
+    for (bx, by, bw, bh, col) in top_blocks {
+        let slide = (1.0 - blk_t) * (-u * 3.0);
+        fill_rect(
+            pix,
+            Rect::new(bx + slide, by + lift_y, bw, bh),
+            alpha_scale(col, master_a * blk_t),
+        );
+    }
+    let br_slide = (1.0 - blk_t) * (u * 3.0);
+    fill_rect(
+        pix,
+        Rect::new(w - u * 3.0 + br_slide, u * 2.0 + lift_y, u * 1.5, u * 1.5),
+        alpha_scale(ibm::BLUE_60, master_a * blk_t * 0.9),
+    );
+    fill_rect(
+        pix,
+        Rect::new(w - u * 1.5 + br_slide, u * 3.5 + lift_y, u * 1.5, u * 1.5),
+        alpha_scale(ibm::PURPLE_50, master_a * blk_t * 0.75),
+    );
+
+    // Center hero stage (responsive across Portrait, Landscape, Foldable, Tablet)
+    let cx = w * 0.5;
+    let cy = h * 0.45 + lift_y;
+
+    // 3. Playful Paul Rand-inspired IBM 8-Bar kinetic emblem (staggered alternating sweep!)
+    let emblem_w = (128.0 * dp).round();
+    let bar_h = (5.0 * dp).round().max(3.0);
+    let bar_gap = (4.0 * dp).round().max(2.0);
+    let emblem_h = 8.0 * bar_h + 7.0 * bar_gap;
+    let emblem_y = cy - emblem_h - (44.0 * dp);
+
+    // Architectural stepped A-silhouette widths (as fraction of emblem_w) + official IBM colors
+    let bars: [(f32, Rgba); 8] = [
+        (0.24, ibm::CYAN_40),
+        (0.38, ibm::BLUE_40),
+        (0.52, ibm::BLUE_50),
+        (0.66, ibm::BLUE_60),
+        (0.80, ibm::BLUE_60),
+        (0.92, ibm::BLUE_50),
+        (1.00, ibm::TEAL_40),
+        (1.00, ibm::BLUE_60),
+    ];
+    for (i, (wf, col)) in bars.iter().enumerate() {
+        let bt = stagger_progress(intro_t, i, 0.045, 0.36, IbmCurve::ExpressiveEntrance);
+        if bt <= 0.005 {
+            continue;
+        }
+        let target_w = (emblem_w * wf).round();
+        let cur_w = (target_w * bt).max(2.0);
+        let dir = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let offset_x = (1.0 - bt) * dir * (28.0 * dp);
+        let rx = cx - target_w * 0.5 + offset_x + if dir > 0.0 { target_w - cur_w } else { 0.0 };
+        let ry = emblem_y + i as f32 * (bar_h + bar_gap);
+        fill_rect(
+            pix,
+            Rect::new(rx, ry, cur_w, bar_h),
+            alpha_scale(*col, master_a * bt),
+        );
+
+        // Playful inner architectural notch on lower 3 bars to suggest the letter "A"
+        if i >= 5 {
+            let cut_w = (target_w * 0.28).round();
+            fill_rect(
+                pix,
+                Rect::new(cx - cut_w * 0.5, ry, cut_w, bar_h),
+                alpha_scale(bg, master_a),
+            );
+        }
+    }
+
+    // 4. Monumental `A U R A` wordmark — staggered letter-by-letter Expressive rise!
+    let letters = ["A", "U", "R", "A"];
+    let word_sz = (64.0 * dp).round();
+    let tracking = (16.0 * dp).round();
+    let widths: Vec<f32> = letters
+        .iter()
+        .map(|l| measure_text(l, FontFace::PlexSansMedium, word_sz))
+        .collect();
+    let total_word_w: f32 =
+        widths.iter().sum::<f32>() + tracking * (letters.len().saturating_sub(1) as f32);
+    let mut lx = cx - total_word_w * 0.5;
+    let word_y = cy - (18.0 * dp);
+    let word_color = if app.theme.is_dark() {
+        ibm::WHITE
+    } else {
+        ibm::GRAY_100
+    };
+
+    for (i, (ch, &cw)) in letters.iter().zip(widths.iter()).enumerate() {
+        let lt = stagger_progress(
+            (intro_t - 0.14).max(0.0),
+            i,
+            0.07,
+            0.38,
+            IbmCurve::ExpressiveEntrance,
+        );
+        if lt > 0.01 {
+            let rise = (1.0 - lt) * (26.0 * dp);
+            draw_text(
+                pix,
+                ch,
+                lx,
+                word_y + rise,
+                FontFace::PlexSansMedium,
+                word_sz,
+                alpha_scale(word_color, master_a * lt),
+            );
+        }
+        lx += cw + tracking;
+    }
+
+    // 5. Gliding IBM Blue 60 structural rule line + Cyan 40 leading accent square
+    let rule_t = IbmCurve::ExpressiveStandard.sample(((intro_t - 0.36) / 0.38).clamp(0.0, 1.0));
+    let rule_full_w = total_word_w.max(220.0 * dp);
+    let rule_y = word_y + word_sz * 1.18 + (10.0 * dp);
+    let rule_x0 = cx - rule_full_w * 0.5;
+    if rule_t > 0.01 {
+        let rw = rule_full_w * rule_t;
+        fill_rect(
+            pix,
+            Rect::new(rule_x0, rule_y, rw, (2.5 * dp).max(2.0)),
+            alpha_scale(ibm::BLUE_60, master_a),
+        );
+        let tip = (7.0 * dp).round();
+        fill_rect(
+            pix,
+            Rect::new(rule_x0 + rw - tip * 0.5, rule_y - tip * 0.35, tip, tip),
+            alpha_scale(ibm::CYAN_40, master_a),
         );
     }
 
-    // 3. IBM Carbon UI Shell Navigation (Bottom Bar on Portrait, Left Rail/SideNav on Landscape/Foldable/Tablet)
-    render_navigation(&mut pix, app, pal, &mut hits);
+    // 6. Subtitle & IBM Design Language tagline fade-in
+    let sub_t = IbmCurve::ExpressiveEntrance.sample(((intro_t - 0.48) / 0.34).clamp(0.0, 1.0));
+    if sub_t > 0.01 {
+        let sub_text = "ALL-IN-ONE UNIVERSAL RUNTIME FOR ANDROID";
+        let sub_sz = (12.0 * dp).round();
+        let sub_fit = truncate_to_width(sub_text, FontFace::PlexMonoRegular, sub_sz, w - 48.0 * dp);
+        let sub_w = measure_text(&sub_fit, FontFace::PlexMonoRegular, sub_sz);
+        let sub_col = if app.theme.is_dark() {
+            ibm::GRAY_30
+        } else {
+            ibm::GRAY_70
+        };
+        draw_text(
+            pix,
+            &sub_fit,
+            cx - sub_w * 0.5,
+            rule_y + (20.0 * dp) + (1.0 - sub_t) * (10.0 * dp),
+            FontFace::PlexMonoRegular,
+            sub_sz,
+            alpha_scale(sub_col, master_a * sub_t),
+        );
 
-    // 4. IBM Carbon UI Shell Top Header (always Gray 100 `#161616` per IBM Carbon spec!)
-    render_top_shell(&mut pix, app, pal, &mut hits);
+        let sub2 = format!(
+            "{} · ANDROID {} · ARM64",
+            app.telemetry.model.to_uppercase(),
+            app.telemetry.android_version
+        );
+        let sub2_sz = (11.0 * dp).round();
+        let sub2_w = measure_text(&sub2, FontFace::PlexMonoRegular, sub2_sz);
+        draw_text(
+            pix,
+            &sub2,
+            cx - sub2_w * 0.5,
+            rule_y + (42.0 * dp) + (1.0 - sub_t) * (10.0 * dp),
+            FontFace::PlexMonoRegular,
+            sub2_sz,
+            alpha_scale(ibm::BLUE_40, master_a * sub_t),
+        );
+    }
 
-    Some((pix, hits, max_scroll))
+    // 7. Bottom IBM brand footer & crisp 3dp progress bar
+    let foot_t = IbmCurve::ExpressiveEntrance.sample(((intro_t - 0.25) / 0.35).clamp(0.0, 1.0));
+    let pad = (20.0 * dp).round();
+    let foot_sz = (11.0 * dp).round();
+    let foot_col = if app.theme.is_dark() {
+        ibm::GRAY_50
+    } else {
+        ibm::GRAY_60
+    };
+    let dev_label = "DEV-ICE SOFTWARE TECHNOLOGIES";
+    let dev_w = measure_text(dev_label, FontFace::PlexMonoRegular, foot_sz);
+    draw_text(
+        pix,
+        dev_label,
+        pad,
+        h - (36.0 * dp) + lift_y * 0.5,
+        FontFace::PlexMonoRegular,
+        foot_sz,
+        alpha_scale(foot_col, master_a * foot_t),
+    );
+    let ver_full = format!("v{} · IBM DESIGN", env!("CARGO_PKG_VERSION"));
+    let ver_short = "IBM DESIGN".to_string();
+    let ver = if pad * 2.0
+        + dev_w
+        + measure_text(&ver_full, FontFace::PlexMonoRegular, foot_sz)
+        + (16.0 * dp)
+        < w
+    {
+        ver_full
+    } else {
+        ver_short
+    };
+    let vw = measure_text(&ver, FontFace::PlexMonoRegular, foot_sz);
+    if pad * 2.0 + dev_w + vw + (12.0 * dp) < w {
+        draw_text(
+            pix,
+            &ver,
+            w - pad - vw,
+            h - (36.0 * dp) + lift_y * 0.5,
+            FontFace::PlexMonoRegular,
+            foot_sz,
+            alpha_scale(foot_col, master_a * foot_t),
+        );
+    }
+    let bar_h_bot = (3.0 * dp).round().max(2.0);
+    let bar_y = h - bar_h_bot;
+    fill_rect(
+        pix,
+        Rect::new(0.0, bar_y, w, bar_h_bot),
+        alpha_scale(pal.border_subtle, master_a),
+    );
+    let prog = IbmCurve::ExpressiveStandard.sample(intro_t);
+    fill_rect(
+        pix,
+        Rect::new(0.0, bar_y, w * prog, bar_h_bot),
+        alpha_scale(ibm::BLUE_60, master_a),
+    );
+}
+
+/// Draw playful IBM geometric touch pulses (expanding sharp square frame + architectural corner ticks).
+fn draw_touch_pulses(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
+    for p in &app.pulses {
+        let t = p.progress();
+        let alpha = ((1.0 - t) * 0.85).clamp(0.0, 1.0);
+        if alpha <= 0.01 {
+            continue;
+        }
+        let half = (8.0 + t * 24.0) * dp;
+        let thick = (1.8 * dp).max(1.2);
+        let col = alpha_scale(p.color, alpha);
+        let x0 = p.x - half;
+        let y0 = p.y - half;
+        let size = half * 2.0;
+
+        // Sharp 0px IBM expanding square perimeter
+        fill_rect(pix, Rect::new(x0, y0, size, thick), col);
+        fill_rect(pix, Rect::new(x0, y0 + size - thick, size, thick), col);
+        fill_rect(pix, Rect::new(x0, y0, thick, size), col);
+        fill_rect(pix, Rect::new(x0 + size - thick, y0, thick, size), col);
+
+        // Inner fading geometric center dot
+        let inner = (3.0 * dp * (1.0 - t * 0.6)).max(1.5);
+        fill_rect(
+            pix,
+            Rect::new(p.x - inner, p.y - inner, inner * 2.0, inner * 2.0),
+            alpha_scale(ibm::BLUE_40, alpha * 0.9),
+        );
+    }
 }
 
 fn render_top_shell(
@@ -121,7 +438,6 @@ fn render_top_shell(
         pal.shell_border,
     );
 
-    // IBM-style product lockup: "DEV-ICE  AURA" (Regular prefix + Medium product name)
     let pad = (16.0 * dp).round();
     let text_sz = (14.5 * dp).round();
     let ty = ((m.top_bar.h - text_sz * 1.25) * 0.5).round();
@@ -144,7 +460,6 @@ fn render_top_shell(
         ibm::WHITE,
     );
 
-    // Show live slot + battery mono telemetry chip if space permits
     let right_limit = m.top_theme_btn.x - 12.0 * dp;
     let mut meta = format!(
         "SLOT {}",
@@ -182,7 +497,6 @@ fn render_top_shell(
         );
     }
 
-    // 3 IBM Shell right utility actions: Theme Contrast, Rotate Orientation, Power/Exit
     let icon_sz = (20.0 * dp).round();
     for (rect, icon, action, color) in [
         (
@@ -204,6 +518,10 @@ fn render_top_shell(
             ibm::RED_50,
         ),
     ] {
+        let pressed = app.pressed_action.as_ref() == Some(&action);
+        if pressed {
+            fill_rect(pix, rect, ibm::GRAY_80);
+        }
         fill_rect(
             pix,
             Rect::new(rect.x, 0.0, (1.0 * dp).max(1.0), rect.h),
@@ -231,7 +549,6 @@ fn render_navigation(
     let dp = m.dp;
     let s = app.strings();
 
-    // Navigation bar uses layer_01 with crisp 1dp border
     fill_rect(pix, m.nav_bar, pal.layer_01);
     match m.nav_placement {
         NavPlacement::BottomBar => {
@@ -263,7 +580,6 @@ fn render_navigation(
     ];
     let rects = m.nav_item_rects(tabs.len());
 
-    // Draw smooth IBM Productive animated active indicator rail (`3dp` IBM Blue 60 `#0f62fe`)
     let pos = app
         .nav_indicator
         .value()
@@ -277,7 +593,10 @@ fn render_navigation(
 
     for ((tab, label, icon), rect) in tabs.iter().zip(rects.iter()) {
         let active = app.active_tab == *tab;
-        if active {
+        let pressed = app.pressed_action.as_ref() == Some(&UiAction::SelectTab(*tab));
+        if pressed {
+            fill_rect(pix, *rect, pal.layer_hover);
+        } else if active {
             fill_rect(pix, *rect, pal.layer_selected);
         }
         let fg = if active {
@@ -373,7 +692,7 @@ fn render_navigation(
         hits.push((*rect, UiAction::SelectTab(*tab)));
     }
 
-    // Active 3dp IBM Blue 60 rail interpolated along IBM Productive curve
+    // Active 3dp IBM Blue 60 indicator rail gliding along IBM Productive curve
     match m.nav_placement {
         NavPlacement::BottomBar => {
             let ix = ra.x + (rb.x - ra.x) * frac;
@@ -400,15 +719,17 @@ fn render_overview(
     let vp = m.content_viewport;
     let x0 = vp.x + pad;
     let cw = (vp.w - pad * 2.0).max(160.0);
+    let vt = app.view_transition.raw_progress();
+    let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
     let t = &app.telemetry;
 
-    // 1. IBM Carbon Hero Header Block
+    let hx = x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp);
     y = draw_page_header(
         pix,
-        x0,
-        y,
+        hx,
+        y + (1.0 - hdr_k) * (10.0 * dp),
         cw,
         s.overview_eyebrow,
         s.overview_title,
@@ -416,15 +737,14 @@ fn render_overview(
         pal,
         dp,
         clip,
+        hdr_k,
     );
 
-    // Optional live feedback inline notification
     if let Some(msg) = &app.status_banner {
         y = draw_inline_notice(pix, x0, y, cw, msg, pal.support_info, pal, dp, clip);
         y += 12.0 * dp;
     }
 
-    // 2. IBM 2x Grid Metric Tiles (1dp structural hairline grid, sharp 0px corners!)
     let metrics_data: [(&str, String, String, CarbonIcon, Rgba); 8] = [
         (
             "DEVICE",
@@ -495,24 +815,27 @@ fn render_overview(
     ];
 
     let cols = m.grid_cols;
-    let gap = (2.0 * dp).max(1.0); // Authentic IBM Carbon 1px/2px structured tile grid
+    let gap = (2.0 * dp).max(1.0);
     let tile_w = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
     let tile_h = (104.0 * dp).round();
 
     for (idx, (eyebrow, big_val, sub, icon, accent)) in metrics_data.iter().enumerate() {
+        let tk = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
+        if tk <= 0.01 {
+            continue;
+        }
         let col = idx % cols;
         let row = idx / cols;
-        let rx = x0 + col as f32 * (tile_w + gap);
-        let ry = y + row as f32 * (tile_h + gap);
+        let rx = x0 + col as f32 * (tile_w + gap) + (1.0 - tk) * app.tab_direction * (10.0 * dp);
+        let ry = y + row as f32 * (tile_h + gap) + (1.0 - tk) * (16.0 * dp);
         let rect = Rect::new(rx, ry, tile_w, tile_h);
         if is_visible(rect, clip) {
-            fill_rect_clipped(pix, rect, pal.layer_01, clip);
-            // Crisp 2dp top accent bar on first highlight tiles
+            fill_rect_clipped(pix, rect, alpha_scale(pal.layer_01, tk), clip);
             if idx < 2 {
                 fill_rect_clipped(
                     pix,
-                    Rect::new(rect.x, rect.y, rect.w, (2.0 * dp).max(1.0)),
-                    *accent,
+                    Rect::new(rect.x, rect.y, rect.w * tk, (2.0 * dp).max(1.0)),
+                    alpha_scale(*accent, tk),
                     clip,
                 );
             }
@@ -524,7 +847,7 @@ fn render_overview(
                 rect.y + 12.0 * dp,
                 FontFace::PlexMonoRegular,
                 (10.5 * dp).round(),
-                pal.text_helper,
+                alpha_scale(pal.text_helper, tk),
                 Some(clip),
             );
             let isz = (16.0 * dp).round();
@@ -534,7 +857,7 @@ fn render_overview(
                 rect.x + rect.w - ip - isz,
                 rect.y + 12.0 * dp,
                 isz,
-                *accent,
+                alpha_scale(*accent, tk),
             );
 
             let val_sz = (18.5 * dp).round();
@@ -547,7 +870,7 @@ fn render_overview(
                 rect.y + 34.0 * dp,
                 FontFace::PlexSansLight,
                 val_sz,
-                pal.text_primary,
+                alpha_scale(pal.text_primary, tk),
                 Some(clip),
             );
             let sub_sz = (11.5 * dp).round();
@@ -560,7 +883,7 @@ fn render_overview(
                 rect.y + 68.0 * dp,
                 FontFace::PlexSansRegular,
                 sub_sz,
-                pal.text_secondary,
+                alpha_scale(pal.text_secondary, tk),
                 Some(clip),
             );
         }
@@ -569,15 +892,17 @@ fn render_overview(
     let rows = metrics_data.len().div_ceil(cols);
     y += rows as f32 * (tile_h + gap) + 16.0 * dp;
 
-    // 3. Storage bar tile (full width)
-    let bar_tile = Rect::new(x0, y, cw, (64.0 * dp).round());
-    if is_visible(bar_tile, clip) {
-        fill_rect_clipped(pix, bar_tile, pal.layer_01, clip);
+    // Animated Data Partition Utilization Bar
+    let bar_k = stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance);
+    let bar_tile = Rect::new(x0, y + (1.0 - bar_k) * (12.0 * dp), cw, (64.0 * dp).round());
+    if bar_k > 0.01 && is_visible(bar_tile, clip) {
+        fill_rect_clipped(pix, bar_tile, alpha_scale(pal.layer_01, bar_k), clip);
         let pct = if t.storage_total_gb > 0 {
             (t.storage_used_gb as f32 / t.storage_total_gb as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
+        let anim_pct = pct * app.storage_fill.value();
         let lbl = format!(
             "DATA PARTITION UTILIZATION — {} GB / {} GB ({:.0}%)",
             t.storage_used_gb,
@@ -596,7 +921,7 @@ fn render_overview(
             bar_tile.y + 14.0 * dp,
             FontFace::PlexMonoRegular,
             (11.0 * dp).round(),
-            pal.text_secondary,
+            alpha_scale(pal.text_secondary, bar_k),
             Some(clip),
         );
         let track = Rect::new(
@@ -605,17 +930,16 @@ fn render_overview(
             bar_tile.w - 28.0 * dp,
             (6.0 * dp).round(),
         );
-        fill_rect_clipped(pix, track, pal.layer_02, clip);
+        fill_rect_clipped(pix, track, alpha_scale(pal.layer_02, bar_k), clip);
         fill_rect_clipped(
             pix,
-            Rect::new(track.x, track.y, track.w * pct, track.h),
-            pal.interactive,
+            Rect::new(track.x, track.y, track.w * anim_pct, track.h),
+            alpha_scale(pal.interactive, bar_k),
             clip,
         );
     }
     y += bar_tile.h + 20.0 * dp;
 
-    // 4. IBM Carbon Primary + Secondary Action Buttons (left-aligned text, right-aligned arrow icon!)
     let btn_h = (48.0 * dp).round();
     let btn_gap = (8.0 * dp).round();
     let btn_w = if cw >= 420.0 * dp {
@@ -627,10 +951,12 @@ fn render_overview(
     let b2 = Rect::new(x0 + btn_w + btn_gap, y, btn_w, btn_h);
     draw_carbon_button(
         pix,
+        app,
         b1,
         s.inspect_modules,
         CarbonIcon::ArrowRight,
         pal.interactive,
+        pal.interactive_hover,
         pal.text_on_color,
         dp,
         clip,
@@ -639,10 +965,12 @@ fn render_overview(
     );
     draw_carbon_button(
         pix,
+        app,
         b2,
         s.open_system,
         CarbonIcon::Settings,
         pal.button_secondary,
+        pal.layer_hover,
         pal.text_on_color,
         dp,
         clip,
@@ -668,12 +996,14 @@ fn render_modules(
     let vp = m.content_viewport;
     let x0 = vp.x + pad;
     let cw = (vp.w - pad * 2.0).max(160.0);
+    let vt = app.view_transition.raw_progress();
+    let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
 
     y = draw_page_header(
         pix,
-        x0,
+        x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
         y,
         cw,
         "MAGISK / KSU / APATCH",
@@ -682,6 +1012,7 @@ fn render_modules(
         pal,
         dp,
         clip,
+        hdr_k,
     );
 
     if app.telemetry.modules.is_empty() {
@@ -708,23 +1039,27 @@ fn render_modules(
     let detail_w = (cw - list_w - 16.0 * dp).max(120.0);
     let start_y = y;
 
-    // Structured IBM Carbon Data List
     let row_h = (74.0 * dp).round();
     for (idx, module) in app.telemetry.modules.iter().enumerate() {
-        let row = Rect::new(x0, y, list_w, row_h);
+        let rk = stagger_progress(
+            vt,
+            idx.min(8) + 1,
+            0.035,
+            0.52,
+            IbmCurve::ExpressiveEntrance,
+        );
+        let row = Rect::new(x0, y + (1.0 - rk) * (12.0 * dp), list_w, row_h);
         let selected = idx == app.selected_module;
-        if is_visible(row, clip) {
-            fill_rect_clipped(
-                pix,
-                row,
-                if selected {
-                    pal.layer_selected
-                } else {
-                    pal.layer_01
-                },
-                clip,
-            );
-            // 1dp Carbon bottom hairline
+        let pressed = app.pressed_action.as_ref() == Some(&UiAction::SelectModule(idx));
+        if rk > 0.01 && is_visible(row, clip) {
+            let row_bg = if pressed {
+                pal.layer_hover
+            } else if selected {
+                pal.layer_selected
+            } else {
+                pal.layer_01
+            };
+            fill_rect_clipped(pix, row, alpha_scale(row_bg, rk), clip);
             fill_rect_clipped(
                 pix,
                 Rect::new(
@@ -733,17 +1068,9 @@ fn render_modules(
                     row.w,
                     (1.0 * dp).max(1.0),
                 ),
-                pal.border_subtle,
+                alpha_scale(pal.border_subtle, rk),
                 clip,
             );
-            if selected {
-                fill_rect_clipped(
-                    pix,
-                    Rect::new(row.x, row.y, (3.0 * dp).round(), row.h),
-                    pal.interactive,
-                    clip,
-                );
-            }
 
             let tag_lbl = if module.enabled { s.active } else { s.disabled };
             let (tbg, tfg) = if module.enabled {
@@ -759,7 +1086,15 @@ fn render_modules(
                 tag_w,
                 tag_h,
             );
-            draw_carbon_tag(pix, tag_rect, tag_lbl, tbg, tfg, dp, clip);
+            draw_carbon_tag(
+                pix,
+                tag_rect,
+                tag_lbl,
+                alpha_scale(tbg, rk),
+                alpha_scale(tfg, rk),
+                dp,
+                clip,
+            );
 
             let text_w = (tag_rect.x - row.x - 26.0 * dp).max(80.0);
             let name_fit = truncate_to_width(
@@ -775,7 +1110,7 @@ fn render_modules(
                 row.y + 14.0 * dp,
                 FontFace::PlexSansMedium,
                 (14.5 * dp).round(),
-                pal.text_primary,
+                alpha_scale(pal.text_primary, rk),
                 Some(clip),
             );
             let meta = format!("{} · {}", module.version, module.author);
@@ -792,7 +1127,7 @@ fn render_modules(
                 row.y + 40.0 * dp,
                 FontFace::PlexMonoRegular,
                 (11.5 * dp).round(),
-                pal.text_secondary,
+                alpha_scale(pal.text_secondary, rk),
                 Some(clip),
             );
             hits.push((clip_rect(row, clip), UiAction::SelectModule(idx)));
@@ -800,11 +1135,19 @@ fn render_modules(
         y += row_h;
     }
 
-    // Master-Detail Inspector (side-by-side on Landscape/Foldable/Tablet, stacked below on Portrait)
+    // Gliding 3dp IBM Blue 60 vertical indicator bar smoothly tracking selected module!
+    let ind_y = start_y + app.module_indicator.value() * row_h;
+    let ind_rect = Rect::new(x0, ind_y, (3.0 * dp).round(), row_h);
+    if is_visible(ind_rect, clip) {
+        fill_rect_clipped(pix, ind_rect, pal.interactive, clip);
+    }
+
+    // Master-Detail Inspector with Expressive refresh slide
     let sel_idx = app.selected_module.min(app.telemetry.modules.len() - 1);
     let mod_ref = &app.telemetry.modules[sel_idx];
+    let ik = app.inspector_transition.value();
     let (dx, dy, dw) = if m.split_detail {
-        (detail_x, start_y, detail_w)
+        (detail_x, start_y + (1.0 - ik) * (10.0 * dp), detail_w)
     } else {
         (x0, y + 16.0 * dp, cw)
     };
@@ -814,7 +1157,7 @@ fn render_modules(
         fill_rect_clipped(pix, panel, pal.layer_01, clip);
         fill_rect_clipped(
             pix,
-            Rect::new(panel.x, panel.y, panel.w, (2.0 * dp).max(1.0)),
+            Rect::new(panel.x, panel.y, panel.w * ik, (2.0 * dp).max(1.0)),
             pal.interactive,
             clip,
         );
@@ -827,7 +1170,7 @@ fn render_modules(
             panel.y + 14.0 * dp,
             FontFace::PlexMonoRegular,
             (11.0 * dp).round(),
-            pal.text_helper,
+            alpha_scale(pal.text_helper, ik),
             Some(clip),
         );
         draw_text_clipped(
@@ -842,7 +1185,7 @@ fn render_modules(
             panel.y + 34.0 * dp,
             FontFace::PlexSansLight,
             (20.0 * dp).round(),
-            pal.text_primary,
+            alpha_scale(pal.text_primary, ik),
             Some(clip),
         );
         let id_line = format!("ID: {}  |  VERSION: {}", mod_ref.id, mod_ref.version);
@@ -858,7 +1201,7 @@ fn render_modules(
             panel.y + 66.0 * dp,
             FontFace::PlexMonoRegular,
             (11.5 * dp).round(),
-            pal.link_primary,
+            alpha_scale(pal.link_primary, ik),
             Some(clip),
         );
         draw_text_wrapped(
@@ -869,7 +1212,7 @@ fn render_modules(
             dw - ip * 2.0,
             FontFace::PlexSansRegular,
             (13.5 * dp).round(),
-            pal.text_secondary,
+            alpha_scale(pal.text_secondary, ik),
             Some(3),
             Some(clip),
         );
@@ -880,17 +1223,19 @@ fn render_modules(
             dw - ip * 2.0,
             (44.0 * dp).round(),
         );
-        let btn_bg = if mod_ref.enabled {
-            pal.button_secondary
+        let (btn_bg, btn_hover) = if mod_ref.enabled {
+            (pal.button_secondary, pal.layer_hover)
         } else {
-            pal.interactive
+            (pal.interactive, pal.interactive_hover)
         };
         draw_carbon_button(
             pix,
+            app,
             btn,
             s.toggle_module,
             CarbonIcon::Checkmark,
             btn_bg,
+            btn_hover,
             pal.text_on_color,
             dp,
             clip,
@@ -921,12 +1266,14 @@ fn render_rescue(
     let vp = m.content_viewport;
     let x0 = vp.x + pad;
     let cw = (vp.w - pad * 2.0).max(160.0);
+    let vt = app.view_transition.raw_progress();
+    let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
 
     y = draw_page_header(
         pix,
-        x0,
+        x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
         y,
         cw,
         "RECOVERY & STORAGE",
@@ -935,6 +1282,7 @@ fn render_rescue(
         pal,
         dp,
         clip,
+        hdr_k,
     );
 
     let guard_msg = format!(
@@ -980,10 +1328,11 @@ fn render_rescue(
         );
     } else {
         let row_h = (64.0 * dp).round();
-        for item in &app.telemetry.downloads {
-            let row = Rect::new(x0, y, cw, row_h);
-            if is_visible(row, clip) {
-                fill_rect_clipped(pix, row, pal.layer_01, clip);
+        for (idx, item) in app.telemetry.downloads.iter().enumerate() {
+            let rk = stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+            let row = Rect::new(x0, y + (1.0 - rk) * (12.0 * dp), cw, row_h);
+            if rk > 0.01 && is_visible(row, clip) {
+                fill_rect_clipped(pix, row, alpha_scale(pal.layer_01, rk), clip);
                 fill_rect_clipped(
                     pix,
                     Rect::new(
@@ -992,7 +1341,7 @@ fn render_rescue(
                         row.w,
                         (1.0 * dp).max(1.0),
                     ),
-                    pal.border_subtle,
+                    alpha_scale(pal.border_subtle, rk),
                     clip,
                 );
                 let isz = (18.0 * dp).round();
@@ -1002,7 +1351,7 @@ fn render_rescue(
                     row.x + 14.0 * dp,
                     row.y + ((row.h - isz) * 0.5).round(),
                     isz,
-                    pal.link_primary,
+                    alpha_scale(pal.link_primary, rk),
                 );
 
                 let mb = item.size_bytes as f64 / 1_048_576.0;
@@ -1015,7 +1364,7 @@ fn render_rescue(
                     row.y + 24.0 * dp,
                     FontFace::PlexMonoRegular,
                     (12.0 * dp).round(),
-                    pal.text_secondary,
+                    alpha_scale(pal.text_secondary, rk),
                     Some(clip),
                 );
                 let name_w = (row.w - sz_w - 76.0 * dp).max(80.0);
@@ -1031,7 +1380,7 @@ fn render_rescue(
                     row.y + 12.0 * dp,
                     FontFace::PlexSansMedium,
                     (14.0 * dp).round(),
-                    pal.text_primary,
+                    alpha_scale(pal.text_primary, rk),
                     Some(clip),
                 );
                 draw_text_clipped(
@@ -1046,7 +1395,7 @@ fn render_rescue(
                     row.y + 36.0 * dp,
                     FontFace::PlexMonoRegular,
                     (11.0 * dp).round(),
-                    pal.text_helper,
+                    alpha_scale(pal.text_helper, rk),
                     Some(clip),
                 );
             }
@@ -1071,12 +1420,14 @@ fn render_system(
     let vp = m.content_viewport;
     let x0 = vp.x + pad;
     let cw = (vp.w - pad * 2.0).max(160.0);
+    let vt = app.view_transition.raw_progress();
+    let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
 
     y = draw_page_header(
         pix,
-        x0,
+        x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
         y,
         cw,
         "IBM DESIGN LANGUAGE",
@@ -1085,6 +1436,7 @@ fn render_system(
         pal,
         dp,
         clip,
+        hdr_k,
     );
 
     // 1. Official 4 IBM Carbon Themes (`Gray 100`, `Gray 90`, `Gray 10`, `White`)
@@ -1105,43 +1457,49 @@ fn render_system(
     let tw = (cw - gap * (t_cols as f32 - 1.0)) / t_cols as f32;
     let th = (76.0 * dp).round();
     for (idx, theme) in ThemeId::ALL.iter().enumerate() {
+        let tk = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
         let r = Rect::new(
             x0 + (idx % t_cols) as f32 * (tw + gap),
-            y + (idx / t_cols) as f32 * (th + gap),
+            y + (idx / t_cols) as f32 * (th + gap) + (1.0 - tk) * (12.0 * dp),
             tw,
             th,
         );
         let active = app.theme == *theme;
-        if is_visible(r, clip) {
+        let pressed = app.pressed_action.as_ref() == Some(&UiAction::SetTheme(*theme));
+        if tk > 0.01 && is_visible(r, clip) {
             let tp = theme.palette();
-            fill_rect_clipped(pix, r, pal.layer_01, clip);
+            let bg = if pressed {
+                pal.layer_hover
+            } else {
+                pal.layer_01
+            };
+            fill_rect_clipped(pix, r, alpha_scale(bg, tk), clip);
             if active {
                 fill_rect_clipped(
                     pix,
                     Rect::new(r.x, r.y, r.w, (3.0 * dp).round()),
-                    pal.interactive,
+                    alpha_scale(pal.interactive, tk),
                     clip,
                 );
             }
-            // Live 3-swatch IBM Color Palette strip (bg / layer-01 / Blue 60)
             let sw = (16.0 * dp).round();
             let sy = r.y + 14.0 * dp;
             fill_rect_clipped(
                 pix,
                 Rect::new(r.x + 14.0 * dp, sy, sw, sw),
-                tp.background,
+                alpha_scale(tp.background, tk),
                 clip,
             );
             fill_rect_clipped(
                 pix,
                 Rect::new(r.x + 14.0 * dp + sw, sy, sw, sw),
-                tp.layer_01,
+                alpha_scale(tp.layer_01, tk),
                 clip,
             );
             fill_rect_clipped(
                 pix,
                 Rect::new(r.x + 14.0 * dp + sw * 2.0, sy, sw, sw),
-                tp.interactive,
+                alpha_scale(tp.interactive, tk),
                 clip,
             );
 
@@ -1156,7 +1514,7 @@ fn render_system(
                     FontFace::PlexSansRegular
                 },
                 (14.0 * dp).round(),
-                pal.text_primary,
+                alpha_scale(pal.text_primary, tk),
                 Some(clip),
             );
             draw_text_clipped(
@@ -1166,11 +1524,14 @@ fn render_system(
                 r.y + 14.0 * dp,
                 FontFace::PlexMonoRegular,
                 (11.0 * dp).round(),
-                if active {
-                    pal.link_primary
-                } else {
-                    pal.text_helper
-                },
+                alpha_scale(
+                    if active {
+                        pal.link_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    tk,
+                ),
                 Some(clip),
             );
             hits.push((clip_rect(r, clip), UiAction::SetTheme(*theme)));
@@ -1196,17 +1557,16 @@ fn render_system(
     for (idx, rot) in Rotation::ALL.iter().enumerate() {
         let r = Rect::new(x0 + idx as f32 * (rw + gap), y, rw, rh);
         let active = app.rotation == *rot;
+        let pressed = app.pressed_action.as_ref() == Some(&UiAction::SetRotation(*rot));
         if is_visible(r, clip) {
-            fill_rect_clipped(
-                pix,
-                r,
-                if active {
-                    pal.interactive
-                } else {
-                    pal.layer_01
-                },
-                clip,
-            );
+            let bg = if pressed {
+                pal.interactive_hover
+            } else if active {
+                pal.interactive
+            } else {
+                pal.layer_01
+            };
+            fill_rect_clipped(pix, r, bg, clip);
             let lbl = format!("{}°", rot.degrees());
             let lw = measure_text(&lbl, FontFace::PlexMonoRegular, (13.5 * dp).round());
             draw_text_clipped(
@@ -1216,7 +1576,7 @@ fn render_system(
                 r.y + 15.0 * dp,
                 FontFace::PlexMonoRegular,
                 (13.5 * dp).round(),
-                if active {
+                if active || pressed {
                     pal.text_on_color
                 } else {
                     pal.text_primary
@@ -1323,14 +1683,33 @@ fn render_system(
     }
     y += rh + 24.0 * dp;
 
-    // 4. IBM Carbon Danger Exit Button (`Red 60 #da1e28`)
-    let exit_rect = Rect::new(x0, y, cw.min(280.0 * dp), (48.0 * dp).round());
+    // 4. Bottom Action Row: Replay Playful IBM Splash + IBM Carbon Danger Exit
+    let act_gap = (8.0 * dp).round();
+    let act_w = ((cw - act_gap) * 0.5).min(260.0 * dp);
+    let replay_rect = Rect::new(x0, y, act_w, (48.0 * dp).round());
+    let exit_rect = Rect::new(x0 + act_w + act_gap, y, act_w, (48.0 * dp).round());
     draw_carbon_button(
         pix,
+        app,
+        replay_rect,
+        s.replay_splash,
+        CarbonIcon::ArrowRight,
+        pal.button_secondary,
+        pal.layer_hover,
+        pal.text_on_color,
+        dp,
+        clip,
+        hits,
+        UiAction::ReplaySplash,
+    );
+    draw_carbon_button(
+        pix,
+        app,
         exit_rect,
         s.exit_aura,
         CarbonIcon::Power,
         pal.button_danger,
+        ibm::RED_50,
         pal.text_on_color,
         dp,
         clip,
@@ -1354,6 +1733,7 @@ fn draw_page_header(
     pal: Palette,
     dp: f32,
     clip: (f32, f32),
+    alpha: f32,
 ) -> f32 {
     draw_text_clipped(
         pix,
@@ -1362,7 +1742,7 @@ fn draw_page_header(
         y,
         FontFace::PlexMonoRegular,
         (11.0 * dp).round(),
-        pal.link_primary,
+        alpha_scale(pal.link_primary, alpha),
         Some(clip),
     );
     y += 18.0 * dp;
@@ -1374,7 +1754,7 @@ fn draw_page_header(
         y,
         FontFace::PlexSansLight,
         (28.0 * dp).round(),
-        pal.text_primary,
+        alpha_scale(pal.text_primary, alpha),
         Some(clip),
     );
     y += 38.0 * dp;
@@ -1387,7 +1767,7 @@ fn draw_page_header(
         w,
         FontFace::PlexSansRegular,
         (13.5 * dp).round(),
-        pal.text_secondary,
+        alpha_scale(pal.text_secondary, alpha),
         Some(2),
         Some(clip),
     );
@@ -1395,8 +1775,8 @@ fn draw_page_header(
 
     fill_rect_clipped(
         pix,
-        Rect::new(x, y, w, (1.0 * dp).max(1.0)),
-        pal.border_subtle,
+        Rect::new(x, y, w * alpha, (1.0 * dp).max(1.0)),
+        alpha_scale(pal.border_subtle, alpha),
         clip,
     );
     y + 16.0 * dp
@@ -1443,10 +1823,12 @@ fn draw_inline_notice(
 #[allow(clippy::too_many_arguments)]
 fn draw_carbon_button(
     pix: &mut Pixmap,
+    app: &AuraApp,
     rect: Rect,
     label: &str,
     icon: CarbonIcon,
     bg: Rgba,
+    pressed_bg: Rgba,
     fg: Rgba,
     dp: f32,
     clip: (f32, f32),
@@ -1456,7 +1838,8 @@ fn draw_carbon_button(
     if !is_visible(rect, clip) {
         return;
     }
-    fill_rect_clipped(pix, rect, bg, clip);
+    let is_pressed = app.pressed_action.as_ref() == Some(&action);
+    fill_rect_clipped(pix, rect, if is_pressed { pressed_bg } else { bg }, clip);
     let lsz = (14.0 * dp).round();
     let isz = (18.0 * dp).round();
     let max_lw = (rect.w - 48.0 * dp).max(40.0);

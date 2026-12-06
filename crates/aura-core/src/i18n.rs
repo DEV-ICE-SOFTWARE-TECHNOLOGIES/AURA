@@ -56,6 +56,7 @@ pub struct Strings {
     pub scale_section: &'static str,
     pub language_section: &'static str,
     pub exit_aura: &'static str,
+    pub replay_splash: &'static str,
     pub no_modules: &'static str,
     pub no_downloads: &'static str,
 }
@@ -87,6 +88,7 @@ impl Strings {
                 scale_section: "Interface Scale",
                 language_section: "Language",
                 exit_aura: "Exit AURA runtime",
+                replay_splash: "Replay IBM splash",
                 no_modules: "No systemless modules detected in /data/adb/modules.",
                 no_downloads: "No flashable ZIP archives found in /sdcard/Download.",
             },
@@ -114,6 +116,7 @@ impl Strings {
                 scale_section: "UI-Skalierung",
                 language_section: "Sprache",
                 exit_aura: "AURA beenden",
+                replay_splash: "IBM-Splash abspielen",
                 no_modules: "Keine systemlosen Module in /data/adb/modules gefunden.",
                 no_downloads: "Keine ZIP-Archive in /sdcard/Download gefunden.",
             },

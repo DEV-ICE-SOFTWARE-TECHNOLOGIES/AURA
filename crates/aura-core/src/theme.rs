@@ -23,6 +23,21 @@ impl Rgba {
         Self { a, ..self }
     }
 
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Self {
+            r: mix(self.r, other.r),
+            g: mix(self.g, other.g),
+            b: mix(self.b, other.b),
+            a: mix(self.a, other.a),
+        }
+    }
+
     pub fn to_skia(self) -> Color {
         Color::from_rgba8(self.r, self.g, self.b, self.a)
     }
@@ -280,4 +295,46 @@ pub struct Palette {
     pub tag_green_fg: Rgba,
     pub tag_gray_bg: Rgba,
     pub tag_gray_fg: Rgba,
+}
+
+impl Palette {
+    /// Smoothly interpolate every IBM Carbon semantic token between two palettes.
+    pub fn lerp(from: Self, to: Self, t: f32) -> Self {
+        if t <= 0.0 {
+            return from;
+        }
+        if t >= 1.0 {
+            return to;
+        }
+        Self {
+            background: from.background.lerp(to.background, t),
+            layer_01: from.layer_01.lerp(to.layer_01, t),
+            layer_02: from.layer_02.lerp(to.layer_02, t),
+            layer_hover: from.layer_hover.lerp(to.layer_hover, t),
+            layer_selected: from.layer_selected.lerp(to.layer_selected, t),
+            shell_header: from.shell_header.lerp(to.shell_header, t),
+            shell_border: from.shell_border.lerp(to.shell_border, t),
+            border_subtle: from.border_subtle.lerp(to.border_subtle, t),
+            border_strong: from.border_strong.lerp(to.border_strong, t),
+            text_primary: from.text_primary.lerp(to.text_primary, t),
+            text_secondary: from.text_secondary.lerp(to.text_secondary, t),
+            text_helper: from.text_helper.lerp(to.text_helper, t),
+            text_on_color: from.text_on_color.lerp(to.text_on_color, t),
+            interactive: from.interactive.lerp(to.interactive, t),
+            interactive_hover: from.interactive_hover.lerp(to.interactive_hover, t),
+            link_primary: from.link_primary.lerp(to.link_primary, t),
+            button_secondary: from.button_secondary.lerp(to.button_secondary, t),
+            button_danger: from.button_danger.lerp(to.button_danger, t),
+            support_success: from.support_success.lerp(to.support_success, t),
+            support_warning: from.support_warning.lerp(to.support_warning, t),
+            support_error: from.support_error.lerp(to.support_error, t),
+            support_info: from.support_info.lerp(to.support_info, t),
+            tag_blue_bg: from.tag_blue_bg.lerp(to.tag_blue_bg, t),
+            tag_blue_fg: from.tag_blue_fg.lerp(to.tag_blue_fg, t),
+            tag_green_bg: from.tag_green_bg.lerp(to.tag_green_bg, t),
+            tag_green_fg: from.tag_green_fg.lerp(to.tag_green_fg, t),
+            tag_gray_bg: from.tag_gray_bg.lerp(to.tag_gray_bg, t),
+            tag_gray_fg: from.tag_gray_fg.lerp(to.tag_gray_fg, t),
+        }
+    }
 }

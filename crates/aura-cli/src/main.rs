@@ -138,7 +138,9 @@ mod live_linux {
         let mut app =
             AuraApp::new(WizardManifest::builtin_demo(), log_w, log_h).with_telemetry(telemetry);
         app.theme = theme;
+        app.theme_from = theme.palette();
         app.rotation = rotation;
+        app.start_splash();
 
         println!(
             "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={})",
@@ -155,7 +157,7 @@ mod live_linux {
         let frame_budget = Duration::from_millis((1000 / hz.clamp(30, 120)) as u64);
 
         while !EXIT_REQUESTED.load(Ordering::SeqCst) {
-            let poll_ms = if dirty || app.is_animating() { 4 } else { 32 };
+            let poll_ms = if dirty || app.is_animating() { 2 } else { 32 };
             input.pump(poll_ms);
 
             while let Some(ev) = input.poll_event() {
@@ -229,6 +231,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut theme_override: Option<ThemeId> = None;
     let mut tab = NavTab::Overview;
     let mut scale: f32 = 1.0;
+    let mut splash_frac: Option<f32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -279,6 +282,15 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid --scale")?;
             }
+            "--splash" => {
+                i += 1;
+                splash_frac = Some(
+                    args.get(i)
+                        .ok_or("--splash requires a value (0.0..1.0)")?
+                        .parse()
+                        .map_err(|_| "invalid --splash")?,
+                );
+            }
             other => return Err(format!("unknown option '{other}'")),
         }
         i += 1;
@@ -292,10 +304,16 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut app = AuraApp::new(manifest, width, height).with_telemetry(collect_telemetry(120));
     if let Some(t) = theme_override {
         app.theme = t;
+        app.theme_from = t.palette();
     }
     app.set_scale(scale);
     app.switch_tab(tab);
-    app.tick(1.0); // Settle IBM animations cleanly for deterministic screenshot
+    for _ in 0..25 {
+        app.tick(0.05);
+    }
+    if let Some(frac) = splash_frac {
+        app.splash.set_fraction(frac);
+    }
 
     let frame = app.render().ok_or("failed to allocate pixmap")?;
     save_pixmap_png(&frame, &out_path).map_err(|e| e.to_string())?;
