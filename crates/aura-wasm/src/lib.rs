@@ -48,7 +48,20 @@ pub extern "C" fn aura_wasm_init(width: u32, height: u32) {
 pub extern "C" fn aura_wasm_tap(x: i32, y: i32) -> u32 {
     with_state(|st| {
         let outcome = st.app.handle_event(InputEvent::TouchUp { x, y });
-        if outcome == FrameOutcome::Redraw {
+        if outcome != FrameOutcome::Idle {
+            st.redraw();
+            1
+        } else {
+            0
+        }
+    })
+}
+
+/// Advance IBM animations & kinetic scroll by `dt_ms`; returns 1 if a redraw occurred.
+#[unsafe(no_mangle)]
+pub extern "C" fn aura_wasm_tick(dt_ms: u32) -> u32 {
+    with_state(|st| {
+        if st.app.tick(dt_ms as f32 / 1000.0) {
             st.redraw();
             1
         } else {

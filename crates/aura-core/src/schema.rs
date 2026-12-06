@@ -104,7 +104,7 @@ impl WizardManifest {
             version: env!("CARGO_PKG_VERSION").into(),
             author: "DEV-ICE SOFTWARE TECHNOLOGIES".into(),
             description: "All-in-One Universal Runtime for Android".into(),
-            default_theme: ThemeId::CarbonDark,
+            default_theme: ThemeId::Gray100,
             ed25519_public_key: None,
             pages: vec![
                 WizardPage {

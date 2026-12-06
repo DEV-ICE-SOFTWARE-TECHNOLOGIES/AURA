@@ -1,8 +1,14 @@
-//! AURA Platform Abstraction — Clean trait boundaries for Recovery, Android, Desktop, and WASM.
+//! AURA Platform Abstraction — Clean trait boundaries for Recovery, Android 10-17, Desktop, and WASM.
 
+#[cfg(target_os = "linux")]
+pub mod android_bridge;
 pub mod headless;
 #[cfg(target_os = "linux")]
+pub mod linux_evdev;
+#[cfg(target_os = "linux")]
 pub mod linux_recovery;
+pub mod rotation;
+pub mod telemetry;
 
 use aura_core::InputEvent;
 use thiserror::Error;

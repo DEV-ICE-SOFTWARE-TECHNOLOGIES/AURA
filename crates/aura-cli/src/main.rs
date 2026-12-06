@@ -3,16 +3,19 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use aura_core::{AuraApp, ThemeId, WizardManifest};
+use aura_core::{AuraApp, NavTab, ThemeId, WizardManifest};
 use aura_pkg::{PackageArchive, sha256_hex, verify_ed25519, verify_sha256};
 use aura_platform::headless::save_pixmap_png;
+use aura_platform::telemetry::collect_telemetry;
 
 fn print_usage() {
     println!(
         "AURA {} — All-in-One Universal Runtime for Android\n\
-         Inspired by amarullz's AROMA Installer (MIT OR Apache-2.0)\n\n\
+         IBM Design Language · Pure Rust (MIT OR Apache-2.0)\n\
+         Inspired by amarullz's AROMA Installer\n\n\
          USAGE:\n  \
-         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme carbon-dark] [--page 0]\n  \
+         aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--bridge-dex <path>]\n  \
+         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|modules|rescue|system] [--scale 1.0]\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
          aura version",
@@ -45,13 +48,187 @@ fn load_manifest_from_path(path: &Path) -> Result<WizardManifest, String> {
     }
 }
 
+fn parse_tab(s: &str) -> Result<NavTab, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "overview" | "0" => Ok(NavTab::Overview),
+        "modules" | "1" => Ok(NavTab::Modules),
+        "rescue" | "2" => Ok(NavTab::Rescue),
+        "system" | "3" => Ok(NavTab::System),
+        other => Err(format!(
+            "unknown --tab '{other}' (expected overview|modules|rescue|system)"
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod live_linux {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use aura_core::{AuraApp, FrameOutcome, Rotation, ThemeId, WizardManifest};
+    use aura_platform::android_bridge::AndroidBridgeDisplay;
+    use aura_platform::linux_evdev::LinuxEvdevInput;
+    use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
+    use aura_platform::{DisplayBackend, InputBackend};
+
+    static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn handle_signal(_sig: libc::c_int) {
+        EXIT_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    pub fn run(args: &[String]) -> Result<(), String> {
+        let mut theme = ThemeId::Gray100;
+        let mut rotation = Rotation::Deg0;
+        let mut bridge_dex: Option<String> = None;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--theme" | "-t" => {
+                    i += 1;
+                    let slug = args.get(i).ok_or("--theme requires a value")?;
+                    theme = ThemeId::from_slug(slug).ok_or_else(|| {
+                        format!("unknown IBM theme '{slug}' (use g100|g90|g10|white)")
+                    })?;
+                }
+                "--rot" | "--rotation" => {
+                    i += 1;
+                    let deg: u16 = args
+                        .get(i)
+                        .ok_or("--rot requires degrees (0|90|180|270)")?
+                        .parse()
+                        .map_err(|_| "invalid --rot value")?;
+                    rotation = Rotation::from_degrees(deg)
+                        .ok_or_else(|| format!("unsupported rotation {deg} (use 0|90|180|270)"))?;
+                }
+                "--bridge-dex" => {
+                    i += 1;
+                    bridge_dex = args.get(i).cloned();
+                }
+                other => return Err(format!("unknown option '{other}'")),
+            }
+            i += 1;
+        }
+
+        EXIT_REQUESTED.store(false, Ordering::SeqCst);
+        unsafe {
+            libc::signal(
+                libc::SIGTERM,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGINT,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+        }
+
+        let mut display = AndroidBridgeDisplay::start(bridge_dex.as_deref().map(Path::new))
+            .map_err(|e| e.to_string())?;
+        display.set_rotation(rotation);
+        let (phys_w, phys_h) = display.physical_dimensions();
+        let (log_w, log_h) = display.dimensions();
+        let hz = display.refresh_hz();
+
+        let mut input = LinuxEvdevInput::open(phys_w, phys_h, true);
+        input.set_rotation(rotation);
+
+        let telemetry = collect_telemetry(hz);
+        let mut app =
+            AuraApp::new(WizardManifest::builtin_demo(), log_w, log_h).with_telemetry(telemetry);
+        app.theme = theme;
+        app.rotation = rotation;
+
+        println!(
+            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={})",
+            env!("CARGO_PKG_VERSION"),
+            log_w,
+            log_h,
+            hz,
+            rotation.degrees(),
+            theme.label()
+        );
+
+        let mut dirty = true;
+        let mut last_tick = Instant::now();
+        let frame_budget = Duration::from_millis((1000 / hz.clamp(30, 120)) as u64);
+
+        while !EXIT_REQUESTED.load(Ordering::SeqCst) {
+            let poll_ms = if dirty || app.is_animating() { 4 } else { 32 };
+            input.pump(poll_ms);
+
+            while let Some(ev) = input.poll_event() {
+                display.poke_wake();
+                match app.handle_event(ev) {
+                    FrameOutcome::Idle => {}
+                    FrameOutcome::Redraw => dirty = true,
+                    FrameOutcome::RotationChanged(new_rot) => {
+                        display.set_rotation(new_rot);
+                        input.set_rotation(new_rot);
+                        let (nw, nh) = display.dimensions();
+                        app.resize(nw, nh);
+                        dirty = true;
+                    }
+                    FrameOutcome::ModuleToggled { id, enabled } => {
+                        if let Err(err) = apply_module_toggle(&id, enabled) {
+                            app.status_banner = Some(format!("Toggle failed: {err}"));
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::Exit => {
+                        EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
+
+            if EXIT_REQUESTED.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let now = Instant::now();
+            let dt = now.duration_since(last_tick).as_secs_f32();
+            if app.is_animating() && now.duration_since(last_tick) >= frame_budget {
+                last_tick = now;
+                if app.tick(dt) {
+                    dirty = true;
+                }
+            } else if !app.is_animating() {
+                last_tick = now;
+            }
+
+            if dirty {
+                if let Some(frame) = app.render() {
+                    display.present(&frame).map_err(|e| e.to_string())?;
+                }
+                dirty = false;
+            }
+        }
+
+        println!("AURA exited cleanly.");
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod live_linux {
+    pub fn run(_args: &[String]) -> Result<(), String> {
+        Err(
+            "`aura run` requires Linux/Android hardware (use `aura render` on desktop hosts)"
+                .into(),
+        )
+    }
+}
+
 fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut manifest_path: Option<String> = None;
     let mut out_path = String::from("aura-preview.png");
-    let mut width: u32 = 1080;
-    let mut height: u32 = 2400;
+    let mut width: u32 = 1440;
+    let mut height: u32 = 3120;
     let mut theme_override: Option<ThemeId> = None;
-    let mut page_index: usize = 0;
+    let mut tab = NavTab::Overview;
+    let mut scale: f32 = 1.0;
 
     let mut i = 0;
     while i < args.len() {
@@ -85,17 +262,22 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "--theme" | "-t" => {
                 i += 1;
                 let slug = args.get(i).ok_or("--theme requires a value")?;
-                theme_override = Some(
-                    ThemeId::from_slug(slug).ok_or_else(|| format!("unknown theme '{slug}'"))?,
-                );
+                theme_override = Some(ThemeId::from_slug(slug).ok_or_else(|| {
+                    format!("unknown IBM theme '{slug}' (use g100|g90|g10|white)")
+                })?);
             }
-            "--page" | "-p" => {
+            "--tab" | "--page" | "-p" => {
                 i += 1;
-                page_index = args
+                let raw = args.get(i).ok_or("--tab requires a value")?;
+                tab = parse_tab(raw)?;
+            }
+            "--scale" => {
+                i += 1;
+                scale = args
                     .get(i)
-                    .ok_or("--page requires a value")?
+                    .ok_or("--scale requires a value")?
                     .parse()
-                    .map_err(|_| "invalid --page")?;
+                    .map_err(|_| "invalid --scale")?;
             }
             other => return Err(format!("unknown option '{other}'")),
         }
@@ -107,23 +289,23 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         None => WizardManifest::builtin_demo(),
     };
 
-    let mut app = AuraApp::new(manifest, width, height);
+    let mut app = AuraApp::new(manifest, width, height).with_telemetry(collect_telemetry(120));
     if let Some(t) = theme_override {
         app.theme = t;
     }
-    app.page_index = page_index.min(app.manifest.pages.len().saturating_sub(1));
-    app.install_phase = 2;
-    app.install_progress = 0.62;
+    app.set_scale(scale);
+    app.switch_tab(tab);
+    app.tick(1.0); // Settle IBM animations cleanly for deterministic screenshot
 
     let frame = app.render().ok_or("failed to allocate pixmap")?;
     save_pixmap_png(&frame, &out_path).map_err(|e| e.to_string())?;
     println!(
-        "Rendered {} ({}x{}, theme={}, page={}) -> {}",
-        app.manifest.name,
+        "Rendered AURA ({}x{}, {:?}, theme={}, tab={:?}) -> {}",
         width,
         height,
+        app.metrics.viewport,
         app.theme.label(),
-        app.page_index,
+        tab,
         out_path
     );
     Ok(())
@@ -194,6 +376,7 @@ fn main() -> ExitCode {
     };
 
     let res = match cmd {
+        "run" => live_linux::run(&args[1..]),
         "render" => cmd_render(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),

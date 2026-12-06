@@ -1,4 +1,6 @@
-/// Axis-aligned pixel rectangle for layout & hit-testing.
+use serde::{Deserialize, Serialize};
+
+/// Axis-aligned pixel rectangle for IBM 2x Grid layout & exact hit-testing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -26,113 +28,276 @@ impl Rect {
     }
 }
 
-/// Responsive form-factor classification derived from canvas dimensions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceClass {
-    PhonePortrait,
-    FoldableSquare,
-    TabletOrLandscape,
+/// Supported live display orientations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
 }
 
-/// Computed layout metrics scaled cleanly to any display resolution (720p..QHD+..4K).
+impl Rotation {
+    pub const ALL: [Rotation; 4] = [
+        Rotation::Deg0,
+        Rotation::Deg90,
+        Rotation::Deg180,
+        Rotation::Deg270,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            Rotation::Deg0 => Rotation::Deg90,
+            Rotation::Deg90 => Rotation::Deg180,
+            Rotation::Deg180 => Rotation::Deg270,
+            Rotation::Deg270 => Rotation::Deg0,
+        }
+    }
+
+    pub fn degrees(self) -> u16 {
+        match self {
+            Rotation::Deg0 => 0,
+            Rotation::Deg90 => 90,
+            Rotation::Deg180 => 180,
+            Rotation::Deg270 => 270,
+        }
+    }
+
+    pub fn from_degrees(d: u16) -> Option<Self> {
+        match d % 360 {
+            0 => Some(Rotation::Deg0),
+            90 => Some(Rotation::Deg90),
+            180 => Some(Rotation::Deg180),
+            270 => Some(Rotation::Deg270),
+            _ => None,
+        }
+    }
+
+    pub fn is_swapped(self) -> bool {
+        matches!(self, Rotation::Deg90 | Rotation::Deg270)
+    }
+}
+
+/// Responsive IBM Carbon viewport classification covering all display shapes & orientations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportClass {
+    /// Phones in portrait (e.g. Pixel 7 Pro 1440x3120) -> Bottom Carbon Nav Bar.
+    CompactPortrait,
+    /// Phones rotated to landscape (e.g. 3120x1440) -> Compact Left Icon Rail + 2-col Grid.
+    CompactLandscape,
+    /// Unfolded foldables / small tablets (e.g. 2208x1840) -> Left Icon Rail + 2-col Grid.
+    MediumFoldable,
+    /// Large tablets / desktop (e.g. 2560x1600) -> Expanded 224dp Carbon Side Nav + Master-Detail.
+    ExpandedTablet,
+}
+
+/// Placement of primary shell navigation derived from [`ViewportClass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavPlacement {
+    BottomBar,
+    LeftCompactRail,
+    LeftExpandedSideNav,
+}
+
+/// Computed IBM 2x Grid shell metrics scaled dynamically for any display shape & density.
 #[derive(Debug, Clone, Copy)]
-pub struct UiMetrics {
+pub struct ShellMetrics {
     pub width: u32,
     pub height: u32,
+    /// Pixels per logical IBM dp (1 mini-unit = 8 * dp).
     pub dp: f32,
-    pub device_class: DeviceClass,
-    pub status_bar: Rect,
-    pub header_bar: Rect,
-    pub content_area: Rect,
-    pub footer_bar: Rect,
-    pub theme_btn: Rect,
-    pub lang_btn: Rect,
-    pub primary_btn: Rect,
-    pub secondary_btn: Rect,
+    pub unit: f32,
+    pub viewport: ViewportClass,
+    pub nav_placement: NavPlacement,
+    /// Number of metric columns inside the 2x Grid content area (2, 3, or 4).
+    pub grid_cols: usize,
+    /// Whether views like Modules render a side-by-side Master-Detail inspector.
+    pub split_detail: bool,
+    pub top_bar: Rect,
+    pub nav_bar: Rect,
+    pub content_viewport: Rect,
+    pub top_theme_btn: Rect,
+    pub top_rotate_btn: Rect,
+    pub top_exit_btn: Rect,
 }
 
-impl UiMetrics {
-    pub fn compute(width: u32, height: u32) -> Self {
+impl ShellMetrics {
+    pub fn compute(width: u32, height: u32, user_scale: f32) -> Self {
         let w = width.max(320) as f32;
         let h = height.max(320) as f32;
-        let short_side = w.min(h);
-        let dp = (short_side / 412.0).clamp(0.75, 4.5);
-
-        let aspect = w / h;
-        let device_class = if aspect > 1.15 {
-            DeviceClass::TabletOrLandscape
-        } else if aspect > 0.78 {
-            DeviceClass::FoldableSquare
+        let short = w.min(h);
+        // Baseline: 412dp phone width -> 3.495px/dp on 1440px QHD+, ~2.62px/dp on 1080p, ~2.0px/dp on tablets.
+        let base_dp = if short >= 1500.0 && w.max(h) / short < 1.75 {
+            // Tablet / unfolded foldable high-res panel
+            (short / 760.0).clamp(1.25, 3.2)
         } else {
-            DeviceClass::PhonePortrait
+            (short / 412.0).clamp(0.85, 4.2)
+        };
+        let dp = (base_dp * user_scale.clamp(0.8, 1.3)).max(0.75);
+        let unit = (8.0 * dp).round(); // IBM 8dp mini-unit
+
+        let w_dp = w / dp;
+        let h_dp = h / dp;
+
+        let viewport = if w_dp >= 960.0 && h_dp >= 540.0 {
+            ViewportClass::ExpandedTablet
+        } else if w_dp >= 580.0 && h_dp >= 480.0 {
+            ViewportClass::MediumFoldable
+        } else if w > h {
+            ViewportClass::CompactLandscape
+        } else {
+            ViewportClass::CompactPortrait
         };
 
-        let status_h = (32.0 * dp).round();
-        let header_h = (60.0 * dp).round();
-        let footer_h = (84.0 * dp).round();
-        let pad = (20.0 * dp).round();
-
-        // Center content column cleanly on wide tablets / landscape displays.
-        let max_content_w = match device_class {
-            DeviceClass::PhonePortrait => w - pad * 2.0,
-            DeviceClass::FoldableSquare => (w - pad * 2.0).min(680.0 * dp),
-            DeviceClass::TabletOrLandscape => (w - pad * 2.0).min(820.0 * dp),
+        let nav_placement = match viewport {
+            ViewportClass::CompactPortrait => NavPlacement::BottomBar,
+            ViewportClass::CompactLandscape | ViewportClass::MediumFoldable => {
+                NavPlacement::LeftCompactRail
+            }
+            ViewportClass::ExpandedTablet => NavPlacement::LeftExpandedSideNav,
         };
-        let content_x = ((w - max_content_w) * 0.5).round();
 
-        let status_bar = Rect::new(0.0, 0.0, w, status_h);
-        let header_bar = Rect::new(0.0, status_h, w, header_h);
-        let content_y = status_h + header_h + pad;
-        let content_h = (h - content_y - footer_h - pad).max(120.0);
-        let content_area = Rect::new(content_x, content_y, max_content_w, content_h);
-        let footer_bar = Rect::new(0.0, h - footer_h, w, footer_h);
+        let top_h = match viewport {
+            ViewportClass::CompactLandscape => (44.0 * dp).round(),
+            _ => (48.0 * dp).round(),
+        };
+        let top_bar = Rect::new(0.0, 0.0, w, top_h);
 
-        let pill_h = (36.0 * dp).round();
-        let pill_y = header_bar.y + ((header_h - pill_h) * 0.5).round();
-        let theme_w = (96.0 * dp).round();
-        let lang_w = (54.0 * dp).round();
-        let gap = (8.0 * dp).round();
+        let (nav_bar, content_viewport) = match nav_placement {
+            NavPlacement::BottomBar => {
+                let nav_h = (60.0 * dp).round();
+                (
+                    Rect::new(0.0, h - nav_h, w, nav_h),
+                    Rect::new(0.0, top_h, w, (h - top_h - nav_h).max(100.0)),
+                )
+            }
+            NavPlacement::LeftCompactRail => {
+                let rail_w = (72.0 * dp).round();
+                (
+                    Rect::new(0.0, top_h, rail_w, (h - top_h).max(100.0)),
+                    Rect::new(
+                        rail_w,
+                        top_h,
+                        (w - rail_w).max(160.0),
+                        (h - top_h).max(100.0),
+                    ),
+                )
+            }
+            NavPlacement::LeftExpandedSideNav => {
+                let rail_w = (224.0 * dp).round();
+                (
+                    Rect::new(0.0, top_h, rail_w, (h - top_h).max(100.0)),
+                    Rect::new(
+                        rail_w,
+                        top_h,
+                        (w - rail_w).max(200.0),
+                        (h - top_h).max(100.0),
+                    ),
+                )
+            }
+        };
 
-        let theme_btn = Rect::new(w - pad - theme_w, pill_y, theme_w, pill_h);
-        let lang_btn = Rect::new(theme_btn.x - gap - lang_w, pill_y, lang_w, pill_h);
+        let content_w_dp = content_viewport.w / dp;
+        let grid_cols = if content_w_dp >= 760.0 {
+            4
+        } else if content_w_dp >= 520.0 {
+            3
+        } else {
+            2
+        };
+        let split_detail = content_w_dp >= 560.0;
 
-        let btn_h = (52.0 * dp).round();
-        let btn_y = footer_bar.y + ((footer_h - btn_h) * 0.5).round();
-        let btn_w = ((max_content_w - gap * 2.0) * 0.46).min(240.0 * dp).round();
-
-        let primary_btn = Rect::new(content_x + max_content_w - btn_w, btn_y, btn_w, btn_h);
-        let secondary_btn = Rect::new(content_x, btn_y, btn_w, btn_h);
+        // IBM Carbon UI Shell right-aligned 48dp square utility actions
+        let act_w = top_h;
+        let top_exit_btn = Rect::new(w - act_w, 0.0, act_w, top_h);
+        let top_rotate_btn = Rect::new(w - act_w * 2.0, 0.0, act_w, top_h);
+        let top_theme_btn = Rect::new(w - act_w * 3.0, 0.0, act_w, top_h);
 
         Self {
             width,
             height,
             dp,
-            device_class,
-            status_bar,
-            header_bar,
-            content_area,
-            footer_bar,
-            theme_btn,
-            lang_btn,
-            primary_btn,
-            secondary_btn,
+            unit,
+            viewport,
+            nav_placement,
+            grid_cols,
+            split_detail,
+            top_bar,
+            nav_bar,
+            content_viewport,
+            top_theme_btn,
+            top_rotate_btn,
+            top_exit_btn,
         }
     }
 
-    /// Compute card bounding boxes for list/menu/checklist items inside `content_area`.
-    pub fn list_item_rects(&self, count: usize, top_offset: f32) -> Vec<Rect> {
-        let gap = (12.0 * self.dp).round();
-        let item_h = (96.0 * self.dp).round();
-        let mut rects = Vec::with_capacity(count);
-        for idx in 0..count {
-            let y = self.content_area.y + top_offset + (idx as f32) * (item_h + gap);
-            rects.push(Rect::new(
-                self.content_area.x,
-                y,
-                self.content_area.w,
-                item_h,
-            ));
+    /// Compute the 4 navigation item slots inside `nav_bar`.
+    pub fn nav_item_rects(&self, count: usize) -> Vec<Rect> {
+        let count = count.max(1);
+        let mut out = Vec::with_capacity(count);
+        match self.nav_placement {
+            NavPlacement::BottomBar => {
+                let item_w = self.nav_bar.w / count as f32;
+                for i in 0..count {
+                    out.push(Rect::new(
+                        self.nav_bar.x + i as f32 * item_w,
+                        self.nav_bar.y,
+                        item_w,
+                        self.nav_bar.h,
+                    ));
+                }
+            }
+            NavPlacement::LeftCompactRail => {
+                let item_h = (60.0 * self.dp).round();
+                for i in 0..count {
+                    out.push(Rect::new(
+                        self.nav_bar.x,
+                        self.nav_bar.y + i as f32 * item_h,
+                        self.nav_bar.w,
+                        item_h,
+                    ));
+                }
+            }
+            NavPlacement::LeftExpandedSideNav => {
+                let item_h = (48.0 * self.dp).round();
+                let top_pad = self.unit * 2.0;
+                for i in 0..count {
+                    out.push(Rect::new(
+                        self.nav_bar.x,
+                        self.nav_bar.y + top_pad + i as f32 * item_h,
+                        self.nav_bar.w,
+                        item_h,
+                    ));
+                }
+            }
         }
-        rects
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_all_four_form_factors() {
+        let phone_p = ShellMetrics::compute(1440, 3120, 1.0);
+        assert_eq!(phone_p.viewport, ViewportClass::CompactPortrait);
+        assert_eq!(phone_p.nav_placement, NavPlacement::BottomBar);
+
+        let phone_l = ShellMetrics::compute(3120, 1440, 1.0);
+        assert_eq!(phone_l.viewport, ViewportClass::CompactLandscape);
+        assert_eq!(phone_l.nav_placement, NavPlacement::LeftCompactRail);
+        assert!(phone_l.split_detail);
+
+        let foldable = ShellMetrics::compute(2208, 1840, 1.0);
+        assert_eq!(foldable.viewport, ViewportClass::MediumFoldable);
+        assert_eq!(foldable.nav_placement, NavPlacement::LeftCompactRail);
+
+        let tablet = ShellMetrics::compute(2560, 1600, 1.0);
+        assert_eq!(tablet.viewport, ViewportClass::ExpandedTablet);
+        assert_eq!(tablet.nav_placement, NavPlacement::LeftExpandedSideNav);
+        assert!(tablet.split_detail);
     }
 }

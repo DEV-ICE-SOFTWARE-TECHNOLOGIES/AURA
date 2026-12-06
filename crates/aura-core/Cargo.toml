@@ -12,3 +12,4 @@ serde_json.workspace = true
 toml.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
+fontdue.workspace = true

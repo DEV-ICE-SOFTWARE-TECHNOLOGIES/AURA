@@ -1,31 +1,97 @@
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
-use crate::layout::UiMetrics;
-use crate::renderer::render_app;
-use crate::schema::{PageKind, WizardManifest, WizardPage};
+use crate::layout::{Rect, Rotation, ShellMetrics};
+use crate::motion::{IbmCurve, KineticScroll, Tween};
+use crate::renderer::render_shell;
+use crate::schema::WizardManifest;
+use crate::telemetry::DeviceTelemetry;
 use crate::theme::ThemeId;
 use tiny_skia::Pixmap;
 
-/// Result of handling an input event or tick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Primary navigation sections inside the IBM Carbon UI Shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavTab {
+    #[default]
+    Overview,
+    Modules,
+    Rescue,
+    System,
+}
+
+impl NavTab {
+    pub const ALL: [NavTab; 4] = [
+        NavTab::Overview,
+        NavTab::Modules,
+        NavTab::Rescue,
+        NavTab::System,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            NavTab::Overview => 0,
+            NavTab::Modules => 1,
+            NavTab::Rescue => 2,
+            NavTab::System => 3,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL[i % Self::ALL.len()]
+    }
+}
+
+/// Interactive action bound to a rendered IBM Carbon hit region.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    SelectTab(NavTab),
+    CycleTheme,
+    SetTheme(ThemeId),
+    CycleRotation,
+    SetRotation(Rotation),
+    SetScale(f32),
+    SetLanguage(Language),
+    SelectModule(usize),
+    ToggleModule(usize),
+    ExitRuntime,
+}
+
+/// Side-effect emitted to the platform runtime loop after handling input or a frame tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameOutcome {
     Idle,
     Redraw,
+    RotationChanged(Rotation),
+    ModuleToggled { id: String, enabled: bool },
     Exit,
 }
 
-/// Core interactive AURA 0.1 application state machine.
+/// Core IBM Design Language runtime state machine for AURA.
 #[derive(Debug, Clone)]
 pub struct AuraApp {
     pub manifest: WizardManifest,
-    pub page_index: usize,
+    pub telemetry: DeviceTelemetry,
+    pub active_tab: NavTab,
+    pub selected_module: usize,
     pub theme: ThemeId,
     pub language: Language,
-    pub metrics: UiMetrics,
-    pub install_phase: usize,
-    pub install_progress: f32,
-    pub slot_label: String,
-    pub status_hint: String,
+    pub rotation: Rotation,
+    pub ui_scale: f32,
+    pub metrics: ShellMetrics,
+    /// IBM Productive glide for active nav indicator (`0.0..3.0`).
+    pub nav_indicator: Tween,
+    /// IBM Expressive fade/slide for view transitions (`0.0..1.0`).
+    pub view_transition: Tween,
+    /// 60–120 Hz kinetic vertical scroll state.
+    pub scroll: KineticScroll,
+    /// Cached hit-test regions generated directly by the last render pass.
+    pub hit_regions: Vec<(Rect, UiAction)>,
+    /// Last user status feedback banner inside the shell.
+    pub status_banner: Option<String>,
+    // Pointer gesture tracking
+    touch_down_pos: Option<(i32, i32)>,
+    touch_last_pos: Option<(i32, i32)>,
+    touch_dragging: bool,
+    last_drag_vy: f32,
 }
 
 impl AuraApp {
@@ -33,132 +99,221 @@ impl AuraApp {
         let theme = manifest.default_theme;
         Self {
             manifest,
-            page_index: 0,
+            telemetry: DeviceTelemetry::simulated(),
+            active_tab: NavTab::Overview,
+            selected_module: 0,
             theme,
             language: Language::En,
-            metrics: UiMetrics::compute(width, height),
-            install_phase: 0,
-            install_progress: 0.0,
-            slot_label: "SLOT A · RUST".into(),
-            status_hint: "AURA 0.1".into(),
+            rotation: Rotation::Deg0,
+            ui_scale: 1.0,
+            metrics: ShellMetrics::compute(width, height, 1.0),
+            nav_indicator: Tween::settled(0.0),
+            view_transition: Tween::settled(1.0),
+            scroll: KineticScroll::default(),
+            hit_regions: Vec::new(),
+            status_banner: None,
+            touch_down_pos: None,
+            touch_last_pos: None,
+            touch_dragging: false,
+            last_drag_vy: 0.0,
         }
     }
 
+    pub fn with_telemetry(mut self, telemetry: DeviceTelemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.metrics = UiMetrics::compute(width, height);
+        self.metrics = ShellMetrics::compute(width, height, self.ui_scale);
+        self.scroll.reset();
     }
 
-    pub fn current_page(&self) -> &WizardPage {
-        &self.manifest.pages[self.page_index.min(self.manifest.pages.len() - 1)]
-    }
-
-    pub fn current_page_mut(&mut self) -> &mut WizardPage {
-        let idx = self.page_index.min(self.manifest.pages.len() - 1);
-        &mut self.manifest.pages[idx]
+    pub fn set_scale(&mut self, scale: f32) {
+        self.ui_scale = scale.clamp(0.85, 1.2);
+        self.metrics =
+            ShellMetrics::compute(self.metrics.width, self.metrics.height, self.ui_scale);
+        self.scroll.reset();
     }
 
     pub fn strings(&self) -> Strings {
         Strings::for_lang(self.language)
     }
 
-    pub fn advance_install(&mut self, delta: f32) -> FrameOutcome {
-        if self.current_page().kind != PageKind::Install {
-            return FrameOutcome::Idle;
+    pub fn is_animating(&self) -> bool {
+        self.nav_indicator.is_active()
+            || self.view_transition.is_active()
+            || self.scroll.is_moving()
+    }
+
+    /// Advance IBM Productive/Expressive animations and kinetic scroll physics.
+    pub fn tick(&mut self, dt_sec: f32) -> bool {
+        let dt = dt_sec.clamp(0.001, 0.1);
+        let a = self.nav_indicator.advance(dt);
+        let b = self.view_transition.advance(dt);
+        let c = self.scroll.tick(dt);
+        a || b || c
+    }
+
+    pub fn switch_tab(&mut self, tab: NavTab) {
+        if self.active_tab == tab {
+            return;
         }
-        if self.install_progress >= 1.0 {
-            return FrameOutcome::Idle;
-        }
-        let phases = self.current_page().phases.len().max(1);
-        self.install_progress = (self.install_progress + delta).clamp(0.0, 1.0);
-        self.install_phase = ((self.install_progress * phases as f32) as usize).min(phases - 1);
-        FrameOutcome::Redraw
+        self.active_tab = tab;
+        self.scroll.reset();
+        self.nav_indicator
+            .start(tab.index() as f32, 0.14, IbmCurve::ProductiveStandard);
+        self.view_transition = Tween::settled(0.0);
+        self.view_transition
+            .start(1.0, 0.24, IbmCurve::ExpressiveEntrance);
     }
 
     pub fn handle_event(&mut self, event: InputEvent) -> FrameOutcome {
         match event {
-            InputEvent::TouchUp { x, y } => self.handle_tap(x as f32, y as f32),
+            InputEvent::TouchDown { x, y } => {
+                self.touch_down_pos = Some((x, y));
+                self.touch_last_pos = Some((x, y));
+                self.touch_dragging = false;
+                self.last_drag_vy = 0.0;
+                self.scroll.velocity = 0.0;
+                FrameOutcome::Idle
+            }
+            InputEvent::TouchMove { x, y } => {
+                let Some((sx, sy)) = self.touch_down_pos else {
+                    return FrameOutcome::Idle;
+                };
+                let (_lx, ly) = self.touch_last_pos.unwrap_or((sx, sy));
+                let total_dist = ((x - sx) as f32).hypot((y - sy) as f32);
+                let drag_threshold = (12.0 * self.metrics.dp).max(10.0);
+                if total_dist >= drag_threshold {
+                    self.touch_dragging = true;
+                }
+                self.touch_last_pos = Some((x, y));
+                if self.touch_dragging
+                    && self.metrics.content_viewport.contains(sx as f32, sy as f32)
+                {
+                    let dy = (y - ly) as f32;
+                    self.scroll.drag_by(dy);
+                    self.last_drag_vy = dy * 60.0;
+                    return FrameOutcome::Redraw;
+                }
+                FrameOutcome::Idle
+            }
+            InputEvent::TouchUp { x, y } => {
+                let was_drag = self.touch_dragging;
+                self.touch_down_pos = None;
+                self.touch_last_pos = None;
+                self.touch_dragging = false;
+                if was_drag {
+                    self.scroll.fling(self.last_drag_vy);
+                    return FrameOutcome::Redraw;
+                }
+                self.handle_tap(x as f32, y as f32)
+            }
             InputEvent::KeyPress(KeyCode::Back) => {
-                if self.page_index > 0 {
-                    self.page_index -= 1;
+                if self.active_tab != NavTab::Overview {
+                    self.switch_tab(NavTab::Overview);
                     FrameOutcome::Redraw
                 } else {
                     FrameOutcome::Exit
                 }
             }
-            InputEvent::KeyPress(KeyCode::Select) => self.trigger_primary(),
             InputEvent::KeyPress(KeyCode::VolumeUp) => {
-                self.theme = self.theme.next();
+                let next = NavTab::from_index(self.active_tab.index() + 1);
+                self.switch_tab(next);
                 FrameOutcome::Redraw
             }
             InputEvent::KeyPress(KeyCode::VolumeDown) => {
-                self.language = self.language.toggle();
+                self.theme = self.theme.next();
                 FrameOutcome::Redraw
             }
+            InputEvent::KeyPress(KeyCode::Power) => FrameOutcome::Exit,
             _ => FrameOutcome::Idle,
         }
     }
 
     fn handle_tap(&mut self, x: f32, y: f32) -> FrameOutcome {
-        if self.metrics.theme_btn.contains(x, y) {
-            self.theme = self.theme.next();
-            return FrameOutcome::Redraw;
+        // Ensure hit regions exist even if handle_tap is called before first render (tests).
+        if self.hit_regions.is_empty() {
+            let _ = self.render();
         }
-        if self.metrics.lang_btn.contains(x, y) {
-            self.language = self.language.toggle();
-            return FrameOutcome::Redraw;
-        }
-        if self.metrics.primary_btn.contains(x, y) {
-            return self.trigger_primary();
-        }
-        let has_secondary = self.page_index > 0 && self.current_page().kind != PageKind::Install;
-        if has_secondary && self.metrics.secondary_btn.contains(x, y) {
-            self.page_index -= 1;
-            return FrameOutcome::Redraw;
-        }
+        // Check in reverse order so topmost interactive regions win.
+        let matched = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, action)| action.clone());
 
-        // Check menu / checklist item taps.
-        let kind = self.current_page().kind;
-        if matches!(kind, PageKind::Menu | PageKind::Checklist) {
-            let count = self.current_page().items.len();
-            let top_offset = (76.0 * self.metrics.dp).round();
-            let rects = self.metrics.list_item_rects(count, top_offset);
-            for (idx, rect) in rects.iter().enumerate() {
-                if rect.contains(x, y) {
-                    let page = self.current_page_mut();
-                    match kind {
-                        PageKind::Menu => {
-                            for (i, item) in page.items.iter_mut().enumerate() {
-                                item.selected = i == idx;
-                            }
-                        }
-                        PageKind::Checklist => {
-                            page.items[idx].selected = !page.items[idx].selected;
-                        }
-                        _ => {}
-                    }
-                    return FrameOutcome::Redraw;
+        let Some(action) = matched else {
+            return FrameOutcome::Idle;
+        };
+
+        match action {
+            UiAction::SelectTab(tab) => {
+                self.switch_tab(tab);
+                FrameOutcome::Redraw
+            }
+            UiAction::CycleTheme => {
+                self.theme = self.theme.next();
+                self.status_banner = Some(format!("IBM Carbon theme: {}", self.theme.label()));
+                FrameOutcome::Redraw
+            }
+            UiAction::SetTheme(theme) => {
+                self.theme = theme;
+                self.status_banner = Some(format!("IBM Carbon theme: {}", theme.label()));
+                FrameOutcome::Redraw
+            }
+            UiAction::CycleRotation => {
+                self.rotation = self.rotation.next();
+                self.status_banner = Some(format!("Orientation: {}°", self.rotation.degrees()));
+                FrameOutcome::RotationChanged(self.rotation)
+            }
+            UiAction::SetRotation(rot) => {
+                self.rotation = rot;
+                self.status_banner = Some(format!("Orientation: {}°", rot.degrees()));
+                FrameOutcome::RotationChanged(rot)
+            }
+            UiAction::SetScale(scale) => {
+                self.set_scale(scale);
+                self.status_banner = Some(format!("Interface scale: {:.0}%", scale * 100.0));
+                FrameOutcome::Redraw
+            }
+            UiAction::SetLanguage(lang) => {
+                self.language = lang;
+                self.status_banner = Some(format!("Language: {}", lang.label()));
+                FrameOutcome::Redraw
+            }
+            UiAction::SelectModule(idx) => {
+                if idx < self.telemetry.modules.len() {
+                    self.selected_module = idx;
                 }
+                FrameOutcome::Redraw
             }
+            UiAction::ToggleModule(idx) => {
+                if let Some(m) = self.telemetry.modules.get_mut(idx) {
+                    m.enabled = !m.enabled;
+                    let id = m.id.clone();
+                    let enabled = m.enabled;
+                    self.status_banner = Some(format!(
+                        "{}: {}",
+                        m.name,
+                        if enabled { "ACTIVE" } else { "DISABLED" }
+                    ));
+                    return FrameOutcome::ModuleToggled { id, enabled };
+                }
+                FrameOutcome::Idle
+            }
+            UiAction::ExitRuntime => FrameOutcome::Exit,
         }
-        FrameOutcome::Idle
     }
 
-    fn trigger_primary(&mut self) -> FrameOutcome {
-        if self.page_index + 1 < self.manifest.pages.len() {
-            self.page_index += 1;
-            if self.current_page().kind == PageKind::Install {
-                self.install_phase = 0;
-                self.install_progress = 0.25;
-            }
-            FrameOutcome::Redraw
-        } else {
-            FrameOutcome::Exit
-        }
-    }
-
-    /// Render the current UI state into a fresh RGBA8888 `tiny_skia::Pixmap`.
-    pub fn render(&self) -> Option<Pixmap> {
-        render_app(self)
+    /// Render the current IBM Carbon UI frame into a `Pixmap` and update exact hit regions.
+    pub fn render(&mut self) -> Option<Pixmap> {
+        let (pix, hits, max_scroll) = render_shell(self)?;
+        self.hit_regions = hits;
+        self.scroll.set_bounds(max_scroll);
+        Some(pix)
     }
 }
 
@@ -167,32 +322,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn navigates_and_cycles_themes() {
-        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1080, 2400);
-        assert_eq!(app.page_index, 0);
-        let initial_theme = app.theme;
+    fn renders_all_tabs_and_switches_ibm_themes() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        let pix0 = app.render().expect("render overview");
+        assert_eq!(pix0.width(), 1440);
+        assert_eq!(pix0.height(), 3120);
 
-        // Tap theme button
-        let tx = (app.metrics.theme_btn.x + 10.0) as i32;
-        let ty = (app.metrics.theme_btn.y + 10.0) as i32;
+        // Tap top IBM theme toggle
+        let tx = (app.metrics.top_theme_btn.x + 20.0) as i32;
+        let ty = (app.metrics.top_theme_btn.y + 20.0) as i32;
         assert_eq!(
             app.handle_event(InputEvent::TouchUp { x: tx, y: ty }),
             FrameOutcome::Redraw
         );
-        assert_ne!(app.theme, initial_theme);
+        assert_eq!(app.theme, ThemeId::Gray90);
 
-        // Tap primary button -> advances to hub
-        let px = (app.metrics.primary_btn.x + 20.0) as i32;
-        let py = (app.metrics.primary_btn.y + 20.0) as i32;
-        assert_eq!(
-            app.handle_event(InputEvent::TouchUp { x: px, y: py }),
-            FrameOutcome::Redraw
-        );
-        assert_eq!(app.page_index, 1);
-
-        // Render must produce a non-empty pixmap
-        let pix = app.render().expect("render pixmap");
-        assert_eq!(pix.width(), 1080);
-        assert_eq!(pix.height(), 2400);
+        // Switch across all 4 tabs and render cleanly
+        for tab in NavTab::ALL {
+            app.switch_tab(tab);
+            app.tick(0.3);
+            assert!(app.render().is_some());
+        }
     }
 }

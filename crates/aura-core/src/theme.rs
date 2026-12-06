@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tiny_skia::Color;
 
-/// Simple sRGB8 + alpha color token.
+/// Exact sRGB8 + alpha color token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba {
     pub r: u8,
@@ -19,32 +19,70 @@ impl Rgba {
         Self { r, g, b, a }
     }
 
+    pub const fn with_alpha(self, a: u8) -> Self {
+        Self { a, ..self }
+    }
+
     pub fn to_skia(self) -> Color {
         Color::from_rgba8(self.r, self.g, self.b, self.a)
     }
 }
 
-/// Built-in AURA 0.1 visual themes.
+/// Official IBM Design Language Color Palette (<https://www.ibm.com/design/language/color>).
+pub mod ibm {
+    use super::Rgba;
+
+    // Neutral Gray family
+    pub const WHITE: Rgba = Rgba::rgb(0xFF, 0xFF, 0xFF);
+    pub const GRAY_10: Rgba = Rgba::rgb(0xF4, 0xF4, 0xF4);
+    pub const GRAY_20: Rgba = Rgba::rgb(0xE0, 0xE0, 0xE0);
+    pub const GRAY_30: Rgba = Rgba::rgb(0xC6, 0xC6, 0xC6);
+    pub const GRAY_40: Rgba = Rgba::rgb(0xA8, 0xA8, 0xA8);
+    pub const GRAY_50: Rgba = Rgba::rgb(0x8D, 0x8D, 0x8D);
+    pub const GRAY_60: Rgba = Rgba::rgb(0x6F, 0x6F, 0x6F);
+    pub const GRAY_70: Rgba = Rgba::rgb(0x52, 0x52, 0x52);
+    pub const GRAY_80: Rgba = Rgba::rgb(0x39, 0x39, 0x39);
+    pub const GRAY_90: Rgba = Rgba::rgb(0x26, 0x26, 0x26);
+    pub const GRAY_100: Rgba = Rgba::rgb(0x16, 0x16, 0x16);
+
+    // IBM Blue family
+    pub const BLUE_20: Rgba = Rgba::rgb(0xD0, 0xE2, 0xFF);
+    pub const BLUE_40: Rgba = Rgba::rgb(0x78, 0xA9, 0xFF);
+    pub const BLUE_50: Rgba = Rgba::rgb(0x45, 0x89, 0xFF);
+    pub const BLUE_60: Rgba = Rgba::rgb(0x0F, 0x62, 0xFE);
+    pub const BLUE_70: Rgba = Rgba::rgb(0x00, 0x43, 0xCE);
+    pub const BLUE_80: Rgba = Rgba::rgb(0x00, 0x2D, 0x9C);
+
+    // Support & Data Visualization families (IBM Color Palette)
+    pub const CYAN_40: Rgba = Rgba::rgb(0x33, 0xB1, 0xFF);
+    pub const TEAL_40: Rgba = Rgba::rgb(0x08, 0xBD, 0xBA);
+    pub const TEAL_60: Rgba = Rgba::rgb(0x00, 0x7D, 0x79);
+    pub const GREEN_40: Rgba = Rgba::rgb(0x42, 0xBE, 0x65);
+    pub const GREEN_60: Rgba = Rgba::rgb(0x19, 0x80, 0x38);
+    pub const YELLOW_30: Rgba = Rgba::rgb(0xF1, 0xC2, 0x1B);
+    pub const ORANGE_40: Rgba = Rgba::rgb(0xFF, 0x83, 0x2B);
+    pub const RED_50: Rgba = Rgba::rgb(0xFA, 0x4D, 0x56);
+    pub const RED_60: Rgba = Rgba::rgb(0xDA, 0x1E, 0x28);
+    pub const PURPLE_50: Rgba = Rgba::rgb(0xA5, 0x6E, 0xFF);
+}
+
+/// The four official IBM Carbon v11 themes — zero non-IBM deviations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeId {
     #[default]
-    CarbonDark,
-    CarbonWhite,
-    AmoledPure,
-    MaterialYou,
-    CyberSlate,
-    RecoveryClassic,
+    Gray100,
+    Gray90,
+    Gray10,
+    White,
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 6] = [
-        ThemeId::CarbonDark,
-        ThemeId::CarbonWhite,
-        ThemeId::AmoledPure,
-        ThemeId::MaterialYou,
-        ThemeId::CyberSlate,
-        ThemeId::RecoveryClassic,
+    pub const ALL: [ThemeId; 4] = [
+        ThemeId::Gray100,
+        ThemeId::Gray90,
+        ThemeId::Gray10,
+        ThemeId::White,
     ];
 
     pub fn next(self) -> Self {
@@ -54,130 +92,192 @@ impl ThemeId {
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeId::CarbonDark => "IBM Carbon Dark",
-            ThemeId::CarbonWhite => "IBM Carbon White",
-            ThemeId::AmoledPure => "AMOLED Pure",
-            ThemeId::MaterialYou => "Material You",
-            ThemeId::CyberSlate => "Cyber Slate",
-            ThemeId::RecoveryClassic => "Recovery Classic",
+            ThemeId::Gray100 => "Gray 100",
+            ThemeId::Gray90 => "Gray 90",
+            ThemeId::Gray10 => "Gray 10",
+            ThemeId::White => "White",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            ThemeId::Gray100 => "g100",
+            ThemeId::Gray90 => "g90",
+            ThemeId::Gray10 => "g10",
+            ThemeId::White => "white",
         }
     }
 
     pub fn from_slug(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "carbon-dark" | "g100" | "dark" => Some(Self::CarbonDark),
-            "carbon-white" | "white" | "light" => Some(Self::CarbonWhite),
-            "amoled-pure" | "amoled" | "oled" => Some(Self::AmoledPure),
-            "material-you" | "material" => Some(Self::MaterialYou),
-            "cyber-slate" | "cyber" => Some(Self::CyberSlate),
-            "recovery-classic" | "classic" => Some(Self::RecoveryClassic),
+            "g100" | "gray100" | "gray-100" | "carbon-dark" | "dark" => Some(Self::Gray100),
+            "g90" | "gray90" | "gray-90" => Some(Self::Gray90),
+            "g10" | "gray10" | "gray-10" => Some(Self::Gray10),
+            "white" | "carbon-white" | "light" => Some(Self::White),
             _ => None,
         }
     }
 
+    pub const fn is_dark(self) -> bool {
+        matches!(self, ThemeId::Gray100 | ThemeId::Gray90)
+    }
+
     pub const fn palette(self) -> Palette {
         match self {
-            ThemeId::CarbonDark => Palette {
-                bg: Rgba::rgb(22, 22, 22),
-                surface: Rgba::rgb(38, 38, 38),
-                surface_active: Rgba::rgb(53, 53, 53),
-                header_bg: Rgba::rgb(18, 18, 18),
-                border: Rgba::rgb(64, 64, 64),
-                text_primary: Rgba::rgb(244, 244, 244),
-                text_secondary: Rgba::rgb(198, 198, 198),
-                accent: Rgba::rgb(15, 98, 254),
-                accent_text: Rgba::rgb(255, 255, 255),
-                success: Rgba::rgb(66, 190, 101),
-                warning: Rgba::rgb(241, 194, 27),
-                danger: Rgba::rgb(250, 77, 86),
+            ThemeId::Gray100 => Palette {
+                background: ibm::GRAY_100,
+                layer_01: ibm::GRAY_90,
+                layer_02: ibm::GRAY_80,
+                layer_hover: Rgba::rgb(0x33, 0x33, 0x33),
+                layer_selected: Rgba::rgb(0x35, 0x35, 0x35),
+                shell_header: ibm::GRAY_100,
+                shell_border: ibm::GRAY_80,
+                border_subtle: ibm::GRAY_80,
+                border_strong: ibm::GRAY_60,
+                text_primary: ibm::GRAY_10,
+                text_secondary: ibm::GRAY_30,
+                text_helper: ibm::GRAY_40,
+                text_on_color: ibm::WHITE,
+                interactive: ibm::BLUE_60,
+                interactive_hover: ibm::BLUE_70,
+                link_primary: ibm::BLUE_40,
+                button_secondary: ibm::GRAY_70,
+                button_danger: ibm::RED_60,
+                support_success: ibm::GREEN_40,
+                support_warning: ibm::YELLOW_30,
+                support_error: ibm::RED_50,
+                support_info: ibm::BLUE_50,
+                tag_blue_bg: ibm::BLUE_80,
+                tag_blue_fg: ibm::BLUE_20,
+                tag_green_bg: Rgba::rgb(0x0E, 0x60, 0x27),
+                tag_green_fg: Rgba::rgb(0xA7, 0xF0, 0xBA),
+                tag_gray_bg: ibm::GRAY_80,
+                tag_gray_fg: ibm::GRAY_20,
             },
-            ThemeId::CarbonWhite => Palette {
-                bg: Rgba::rgb(244, 244, 244),
-                surface: Rgba::rgb(255, 255, 255),
-                surface_active: Rgba::rgb(224, 232, 248),
-                header_bg: Rgba::rgb(255, 255, 255),
-                border: Rgba::rgb(208, 208, 208),
-                text_primary: Rgba::rgb(22, 22, 22),
-                text_secondary: Rgba::rgb(82, 82, 82),
-                accent: Rgba::rgb(15, 98, 254),
-                accent_text: Rgba::rgb(255, 255, 255),
-                success: Rgba::rgb(25, 128, 56),
-                warning: Rgba::rgb(178, 134, 0),
-                danger: Rgba::rgb(218, 30, 40),
+            ThemeId::Gray90 => Palette {
+                background: ibm::GRAY_90,
+                layer_01: ibm::GRAY_80,
+                layer_02: ibm::GRAY_70,
+                layer_hover: Rgba::rgb(0x47, 0x47, 0x47),
+                layer_selected: Rgba::rgb(0x4C, 0x4C, 0x4C),
+                shell_header: ibm::GRAY_100,
+                shell_border: ibm::GRAY_80,
+                border_subtle: ibm::GRAY_70,
+                border_strong: ibm::GRAY_50,
+                text_primary: ibm::GRAY_10,
+                text_secondary: ibm::GRAY_30,
+                text_helper: ibm::GRAY_40,
+                text_on_color: ibm::WHITE,
+                interactive: ibm::BLUE_60,
+                interactive_hover: ibm::BLUE_70,
+                link_primary: ibm::BLUE_40,
+                button_secondary: ibm::GRAY_60,
+                button_danger: ibm::RED_60,
+                support_success: ibm::GREEN_40,
+                support_warning: ibm::YELLOW_30,
+                support_error: ibm::RED_50,
+                support_info: ibm::BLUE_50,
+                tag_blue_bg: ibm::BLUE_80,
+                tag_blue_fg: ibm::BLUE_20,
+                tag_green_bg: Rgba::rgb(0x0E, 0x60, 0x27),
+                tag_green_fg: Rgba::rgb(0xA7, 0xF0, 0xBA),
+                tag_gray_bg: ibm::GRAY_70,
+                tag_gray_fg: ibm::GRAY_10,
             },
-            ThemeId::AmoledPure => Palette {
-                bg: Rgba::rgb(0, 0, 0),
-                surface: Rgba::rgb(18, 18, 22),
-                surface_active: Rgba::rgb(28, 34, 48),
-                header_bg: Rgba::rgb(0, 0, 0),
-                border: Rgba::rgb(44, 48, 58),
-                text_primary: Rgba::rgb(250, 250, 255),
-                text_secondary: Rgba::rgb(168, 176, 190),
-                accent: Rgba::rgb(69, 137, 255),
-                accent_text: Rgba::rgb(255, 255, 255),
-                success: Rgba::rgb(66, 190, 101),
-                warning: Rgba::rgb(241, 194, 27),
-                danger: Rgba::rgb(255, 92, 92),
+            ThemeId::Gray10 => Palette {
+                background: ibm::GRAY_10,
+                layer_01: ibm::WHITE,
+                layer_02: ibm::GRAY_10,
+                layer_hover: Rgba::rgb(0xE8, 0xE8, 0xE8),
+                layer_selected: ibm::GRAY_20,
+                shell_header: ibm::GRAY_100,
+                shell_border: ibm::GRAY_80,
+                border_subtle: ibm::GRAY_20,
+                border_strong: ibm::GRAY_50,
+                text_primary: ibm::GRAY_100,
+                text_secondary: ibm::GRAY_70,
+                text_helper: ibm::GRAY_60,
+                text_on_color: ibm::WHITE,
+                interactive: ibm::BLUE_60,
+                interactive_hover: ibm::BLUE_70,
+                link_primary: ibm::BLUE_60,
+                button_secondary: ibm::GRAY_80,
+                button_danger: ibm::RED_60,
+                support_success: ibm::GREEN_60,
+                support_warning: ibm::YELLOW_30,
+                support_error: ibm::RED_60,
+                support_info: ibm::BLUE_60,
+                tag_blue_bg: ibm::BLUE_20,
+                tag_blue_fg: ibm::BLUE_80,
+                tag_green_bg: Rgba::rgb(0xA7, 0xF0, 0xBA),
+                tag_green_fg: Rgba::rgb(0x0E, 0x60, 0x27),
+                tag_gray_bg: ibm::GRAY_20,
+                tag_gray_fg: ibm::GRAY_100,
             },
-            ThemeId::MaterialYou => Palette {
-                bg: Rgba::rgb(20, 18, 24),
-                surface: Rgba::rgb(33, 31, 38),
-                surface_active: Rgba::rgb(56, 48, 76),
-                header_bg: Rgba::rgb(29, 27, 32),
-                border: Rgba::rgb(73, 69, 79),
-                text_primary: Rgba::rgb(230, 224, 233),
-                text_secondary: Rgba::rgb(202, 196, 208),
-                accent: Rgba::rgb(208, 188, 255),
-                accent_text: Rgba::rgb(56, 30, 114),
-                success: Rgba::rgb(129, 212, 149),
-                warning: Rgba::rgb(247, 210, 116),
-                danger: Rgba::rgb(242, 184, 181),
-            },
-            ThemeId::CyberSlate => Palette {
-                bg: Rgba::rgb(11, 16, 26),
-                surface: Rgba::rgb(20, 29, 46),
-                surface_active: Rgba::rgb(29, 46, 72),
-                header_bg: Rgba::rgb(8, 12, 20),
-                border: Rgba::rgb(46, 68, 98),
-                text_primary: Rgba::rgb(232, 244, 255),
-                text_secondary: Rgba::rgb(148, 176, 208),
-                accent: Rgba::rgb(0, 212, 170),
-                accent_text: Rgba::rgb(8, 20, 24),
-                success: Rgba::rgb(0, 212, 170),
-                warning: Rgba::rgb(255, 196, 61),
-                danger: Rgba::rgb(255, 86, 120),
-            },
-            ThemeId::RecoveryClassic => Palette {
-                bg: Rgba::rgb(16, 20, 24),
-                surface: Rgba::rgb(28, 34, 42),
-                surface_active: Rgba::rgb(40, 52, 66),
-                header_bg: Rgba::rgb(12, 16, 20),
-                border: Rgba::rgb(62, 74, 88),
-                text_primary: Rgba::rgb(238, 242, 246),
-                text_secondary: Rgba::rgb(164, 176, 190),
-                accent: Rgba::rgb(255, 131, 43),
-                accent_text: Rgba::rgb(20, 14, 10),
-                success: Rgba::rgb(66, 190, 101),
-                warning: Rgba::rgb(255, 180, 50),
-                danger: Rgba::rgb(240, 72, 72),
+            ThemeId::White => Palette {
+                background: ibm::WHITE,
+                layer_01: ibm::GRAY_10,
+                layer_02: ibm::WHITE,
+                layer_hover: Rgba::rgb(0xE8, 0xE8, 0xE8),
+                layer_selected: ibm::GRAY_20,
+                shell_header: ibm::GRAY_100,
+                shell_border: ibm::GRAY_80,
+                border_subtle: ibm::GRAY_20,
+                border_strong: ibm::GRAY_50,
+                text_primary: ibm::GRAY_100,
+                text_secondary: ibm::GRAY_70,
+                text_helper: ibm::GRAY_60,
+                text_on_color: ibm::WHITE,
+                interactive: ibm::BLUE_60,
+                interactive_hover: ibm::BLUE_70,
+                link_primary: ibm::BLUE_60,
+                button_secondary: ibm::GRAY_80,
+                button_danger: ibm::RED_60,
+                support_success: ibm::GREEN_60,
+                support_warning: ibm::YELLOW_30,
+                support_error: ibm::RED_60,
+                support_info: ibm::BLUE_60,
+                tag_blue_bg: ibm::BLUE_20,
+                tag_blue_fg: ibm::BLUE_80,
+                tag_green_bg: Rgba::rgb(0xA7, 0xF0, 0xBA),
+                tag_green_fg: Rgba::rgb(0x0E, 0x60, 0x27),
+                tag_gray_bg: ibm::GRAY_20,
+                tag_gray_fg: ibm::GRAY_100,
             },
         }
     }
 }
 
-/// Complete semantic color palette for rendering all UI primitives.
+/// Official IBM Carbon v11 semantic color token set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
-    pub bg: Rgba,
-    pub surface: Rgba,
-    pub surface_active: Rgba,
-    pub header_bg: Rgba,
-    pub border: Rgba,
+    pub background: Rgba,
+    pub layer_01: Rgba,
+    pub layer_02: Rgba,
+    pub layer_hover: Rgba,
+    pub layer_selected: Rgba,
+    /// IBM Carbon UI Shell Header stays Gray 100 (`#161616`) across all 4 themes!
+    pub shell_header: Rgba,
+    pub shell_border: Rgba,
+    pub border_subtle: Rgba,
+    pub border_strong: Rgba,
     pub text_primary: Rgba,
     pub text_secondary: Rgba,
-    pub accent: Rgba,
-    pub accent_text: Rgba,
-    pub success: Rgba,
-    pub warning: Rgba,
-    pub danger: Rgba,
+    pub text_helper: Rgba,
+    pub text_on_color: Rgba,
+    pub interactive: Rgba,
+    pub interactive_hover: Rgba,
+    pub link_primary: Rgba,
+    pub button_secondary: Rgba,
+    pub button_danger: Rgba,
+    pub support_success: Rgba,
+    pub support_warning: Rgba,
+    pub support_error: Rgba,
+    pub support_info: Rgba,
+    pub tag_blue_bg: Rgba,
+    pub tag_blue_fg: Rgba,
+    pub tag_green_bg: Rgba,
+    pub tag_green_fg: Rgba,
+    pub tag_gray_bg: Rgba,
+    pub tag_gray_fg: Rgba,
 }

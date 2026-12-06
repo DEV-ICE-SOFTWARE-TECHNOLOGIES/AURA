@@ -1,488 +1,1519 @@
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect as SkiaRect, Stroke, Transform};
+//! Pure IBM Design Language / Carbon v11 Vector Renderer (`tiny-skia` + IBM Plex `ab_glyph`).
+//!
+//! Strictly architectural `0px` corners, IBM 2x Grid (`8dp` mini-unit), `3dp` IBM Blue 60 active
+//! indicator rails, official IBM Color Palette layers, and synchronized touch hit-regions.
 
-use crate::app::AuraApp;
-use crate::layout::Rect;
-use crate::schema::PageKind;
-use crate::theme::Rgba;
+use tiny_skia::{Paint, Pixmap, Rect as SkiaRect, Transform};
 
-/// Render the entire AURA 0.1 screen using anti-aliased `tiny-skia` vector primitives.
-pub fn render_app(app: &AuraApp) -> Option<Pixmap> {
+use crate::app::{AuraApp, NavTab, UiAction};
+use crate::i18n::Language;
+use crate::icons::{CarbonIcon, draw_icon};
+use crate::layout::{NavPlacement, Rect, Rotation};
+use crate::theme::{Palette, Rgba, ThemeId, ibm};
+use crate::typography::{
+    FontFace, draw_text, draw_text_clipped, draw_text_wrapped, measure_text, truncate_to_width,
+};
+
+/// Complete rendered frame plus exact hit-test regions & scroll ceiling.
+pub type RenderOutput = (Pixmap, Vec<(Rect, UiAction)>, f32);
+
+/// Render the entire IBM Carbon UI Shell and return `(Pixmap, hit_regions, max_scroll_px)`.
+pub fn render_shell(app: &AuraApp) -> Option<RenderOutput> {
     let m = app.metrics;
     let pal = app.theme.palette();
     let mut pix = Pixmap::new(m.width, m.height)?;
-    pix.fill(pal.bg.to_skia());
+    pix.fill(pal.background.to_skia());
 
+    let mut hits: Vec<(Rect, UiAction)> = Vec::with_capacity(48);
     let dp = m.dp;
-    let pad = (20.0 * dp).round();
-
-    // 1. Status bar
-    fill_rect(&mut pix, m.status_bar, pal.header_bg);
-    draw_text(
-        &mut pix,
-        &app.status_hint,
-        pad,
-        m.status_bar.y + 10.0 * dp,
-        (1.6 * dp).max(1.0),
-        pal.text_secondary,
-    );
-    let slot_w = measure_text(&app.slot_label, (1.6 * dp).max(1.0));
-    draw_text(
-        &mut pix,
-        &app.slot_label,
-        m.width as f32 - pad - slot_w,
-        m.status_bar.y + 10.0 * dp,
-        (1.6 * dp).max(1.0),
-        pal.text_secondary,
+    let clip_content = (
+        m.content_viewport.y,
+        m.content_viewport.y + m.content_viewport.h,
     );
 
-    // 2. Header bar + 2dp accent bottom divider
-    fill_rect(&mut pix, m.header_bar, pal.header_bg);
+    // Subtle IBM Expressive entrance slide (`14dp -> 0dp`) on view transition
+    let slide_y = (1.0 - app.view_transition.value()) * (14.0 * dp);
+    let scroll_y = app.scroll.offset;
+
+    // 1. Main scrollable content view (clipped strictly inside `content_viewport`)
+    let content_total_h = match app.active_tab {
+        NavTab::Overview => render_overview(
+            &mut pix,
+            app,
+            pal,
+            scroll_y - slide_y,
+            clip_content,
+            &mut hits,
+        ),
+        NavTab::Modules => render_modules(
+            &mut pix,
+            app,
+            pal,
+            scroll_y - slide_y,
+            clip_content,
+            &mut hits,
+        ),
+        NavTab::Rescue => render_rescue(
+            &mut pix,
+            app,
+            pal,
+            scroll_y - slide_y,
+            clip_content,
+            &mut hits,
+        ),
+        NavTab::System => render_system(
+            &mut pix,
+            app,
+            pal,
+            scroll_y - slide_y,
+            clip_content,
+            &mut hits,
+        ),
+    };
+    let max_scroll = (content_total_h - m.content_viewport.h).max(0.0);
+
+    // 2. Crisp Carbon scrollbar indicator when scrollable
+    if max_scroll > 4.0 {
+        let sb_w = (3.0 * dp).max(2.0);
+        let track_h = m.content_viewport.h - 16.0 * dp;
+        let thumb_h =
+            (track_h * (m.content_viewport.h / content_total_h)).clamp(28.0 * dp, track_h);
+        let ratio = (app.scroll.offset / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = m.content_viewport.y + 8.0 * dp + (track_h - thumb_h) * ratio;
+        fill_rect(
+            &mut pix,
+            Rect::new(
+                m.content_viewport.x + m.content_viewport.w - sb_w - 2.0 * dp,
+                thumb_y,
+                sb_w,
+                thumb_h,
+            ),
+            pal.border_strong,
+        );
+    }
+
+    // 3. IBM Carbon UI Shell Navigation (Bottom Bar on Portrait, Left Rail/SideNav on Landscape/Foldable/Tablet)
+    render_navigation(&mut pix, app, pal, &mut hits);
+
+    // 4. IBM Carbon UI Shell Top Header (always Gray 100 `#161616` per IBM Carbon spec!)
+    render_top_shell(&mut pix, app, pal, &mut hits);
+
+    Some((pix, hits, max_scroll))
+}
+
+fn render_top_shell(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let m = app.metrics;
+    let dp = m.dp;
+    fill_rect(pix, m.top_bar, pal.shell_header);
     fill_rect(
-        &mut pix,
+        pix,
         Rect::new(
             0.0,
-            m.header_bar.y + m.header_bar.h - 2.0 * dp,
-            m.width as f32,
-            2.0 * dp,
+            m.top_bar.h - (1.0 * dp).max(1.0),
+            m.top_bar.w,
+            (1.0 * dp).max(1.0),
         ),
-        pal.accent,
+        pal.shell_border,
     );
 
-    // Brand square badge + title
-    let brand_sz = (32.0 * dp).round();
-    let brand_rect = Rect::new(
+    // IBM-style product lockup: "DEV-ICE  AURA" (Regular prefix + Medium product name)
+    let pad = (16.0 * dp).round();
+    let text_sz = (14.5 * dp).round();
+    let ty = ((m.top_bar.h - text_sz * 1.25) * 0.5).round();
+    let x1 = draw_text(
+        pix,
+        "DEV-ICE",
         pad,
-        m.header_bar.y + ((m.header_bar.h - brand_sz) * 0.5).round(),
-        brand_sz,
-        brand_sz,
+        ty,
+        FontFace::PlexSansRegular,
+        text_sz,
+        ibm::GRAY_30,
     );
-    fill_rounded_rect(&mut pix, brand_rect, 4.0 * dp, pal.accent);
-    draw_aura_spark(&mut pix, brand_rect, pal.accent_text, dp);
-
-    let page = app.current_page();
-    let hdr_x = brand_rect.x + brand_rect.w + 12.0 * dp;
-    let hdr_max_w = (m.lang_btn.x - hdr_x - 10.0 * dp).max(40.0);
-    let hdr_scale = (1.9 * dp).max(1.2);
-    let hdr_title = truncate_text(&page.title, hdr_max_w, hdr_scale);
-    draw_text(
-        &mut pix,
-        &hdr_title,
-        hdr_x,
-        m.header_bar.y + ((m.header_bar.h - 7.0 * hdr_scale) * 0.5).round(),
-        hdr_scale,
-        pal.text_primary,
-    );
-
-    // Header Lang & Theme pill buttons
-    draw_pill_button(
-        &mut pix,
-        m.lang_btn,
-        app.language.code(),
-        pal.surface,
-        pal.border,
-        pal.text_primary,
-        dp,
-    );
-    draw_pill_button(
-        &mut pix,
-        m.theme_btn,
-        app.strings().theme,
-        pal.surface,
-        pal.border,
-        pal.text_primary,
-        dp,
-    );
-
-    // 3. Page body content
-    match page.kind {
-        PageKind::Welcome => render_welcome(&mut pix, app, dp),
-        PageKind::Menu | PageKind::Checklist => render_list_page(&mut pix, app, dp),
-        PageKind::Install => render_install_page(&mut pix, app, dp),
-    }
-
-    // 4. Footer bar + primary / secondary buttons
-    fill_rect(&mut pix, m.footer_bar, pal.header_bg);
-    fill_rect(
-        &mut pix,
-        Rect::new(0.0, m.footer_bar.y, m.width as f32, (1.0 * dp).max(1.0)),
-        pal.border,
-    );
-
-    let strings = app.strings();
-    let primary_label =
-        page.primary_action
-            .as_deref()
-            .unwrap_or(if page.kind == PageKind::Install {
-                strings.finish
-            } else {
-                strings.next
-            });
-    draw_action_button(
-        &mut pix,
-        m.primary_btn,
-        primary_label,
-        pal.accent,
-        pal.accent,
-        pal.accent_text,
-        dp,
-    );
-
-    if app.page_index > 0 && page.kind != PageKind::Install {
-        let sec_label = page.secondary_action.as_deref().unwrap_or(strings.back);
-        draw_action_button(
-            &mut pix,
-            m.secondary_btn,
-            sec_label,
-            pal.surface,
-            pal.border,
-            pal.text_primary,
-            dp,
-        );
-    }
-
-    Some(pix)
-}
-
-fn render_welcome(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
-    let pal = app.theme.palette();
-    let page = app.current_page();
-    let area = app.metrics.content_area;
-
-    let hero = Rect::new(area.x, area.y, area.w, (area.h * 0.72).min(460.0 * dp));
-    fill_rounded_rect(pix, hero, 8.0 * dp, pal.surface);
-    stroke_rounded_rect(pix, hero, 8.0 * dp, (1.5 * dp).max(1.0), pal.border);
-    // Top Carbon accent stripe
-    fill_rect(pix, Rect::new(hero.x, hero.y, hero.w, 4.0 * dp), pal.accent);
-
-    let inner = hero.inset(24.0 * dp);
-    let badge_sz = (64.0 * dp).round();
-    let badge = Rect::new(
-        inner.x + ((inner.w - badge_sz) * 0.5).round(),
-        inner.y + 8.0 * dp,
-        badge_sz,
-        badge_sz,
-    );
-    fill_rounded_rect(pix, badge, 10.0 * dp, pal.bg);
-    stroke_rounded_rect(pix, badge, 10.0 * dp, (1.5 * dp).max(1.0), pal.accent);
-    draw_aura_spark(pix, badge, pal.accent, dp * 1.4);
-
-    let title_scale = (2.1 * dp).max(1.3);
-    let title_text = format!("{} v{}", app.manifest.name, app.manifest.version);
-    let mut cursor_y = draw_text_wrapped(
+    let x2 = draw_text(
         pix,
-        &title_text,
-        inner.x,
-        badge.y + badge.h + 20.0 * dp,
-        inner.w,
-        title_scale,
-        pal.text_primary,
-    );
-    cursor_y += 10.0 * dp;
-
-    let sub_scale = (1.6 * dp).max(1.1);
-    if !page.subtitle.is_empty() {
-        cursor_y = draw_text_wrapped(
-            pix,
-            &page.subtitle,
-            inner.x,
-            cursor_y,
-            inner.w,
-            sub_scale,
-            pal.accent,
-        );
-        cursor_y += 16.0 * dp;
-    }
-
-    let body_scale = (1.5 * dp).max(1.0);
-    for line in &page.body {
-        let bullet = format!("* {line}");
-        cursor_y = draw_text_wrapped(
-            pix,
-            &bullet,
-            inner.x,
-            cursor_y,
-            inner.w,
-            body_scale,
-            pal.text_secondary,
-        );
-        cursor_y += 12.0 * dp;
-    }
-
-    // Active theme status chip below hero card
-    let chip = Rect::new(
-        area.x,
-        hero.y + hero.h + 16.0 * dp,
-        area.w,
-        (48.0 * dp).round(),
-    );
-    fill_rounded_rect(pix, chip, 6.0 * dp, pal.surface);
-    stroke_rounded_rect(pix, chip, 6.0 * dp, (1.0 * dp).max(1.0), pal.border);
-    let chip_scale = (1.35 * dp).max(1.0);
-    let info = truncate_text(
-        &format!("THEME: {} | PURE RUST", app.theme.label().to_uppercase()),
-        chip.w - 32.0 * dp,
-        chip_scale,
-    );
-    draw_text(
-        pix,
-        &info,
-        chip.x + 16.0 * dp,
-        chip.y + ((chip.h - 7.0 * chip_scale) * 0.5).round(),
-        chip_scale,
-        pal.text_secondary,
-    );
-}
-
-fn render_list_page(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
-    let pal = app.theme.palette();
-    let page = app.current_page();
-    let area = app.metrics.content_area;
-
-    if !page.subtitle.is_empty() {
-        draw_text_wrapped(
-            pix,
-            &page.subtitle,
-            area.x,
-            area.y + 6.0 * dp,
-            area.w,
-            (2.0 * dp).max(1.2),
-            pal.text_secondary,
-        );
-    }
-
-    let top_offset = (76.0 * dp).round();
-    let rects = app.metrics.list_item_rects(page.items.len(), top_offset);
-
-    for (item, rect) in page.items.iter().zip(rects.iter()) {
-        if rect.y + rect.h > area.y + area.h + 4.0 * dp {
-            break;
-        }
-        let bg = if item.selected {
-            pal.surface_active
-        } else {
-            pal.surface
-        };
-        fill_rounded_rect(pix, *rect, 6.0 * dp, bg);
-        stroke_rounded_rect(
-            pix,
-            *rect,
-            6.0 * dp,
-            (1.2 * dp).max(1.0),
-            if item.selected {
-                pal.accent
-            } else {
-                pal.border
-            },
-        );
-        if item.selected {
-            fill_rect(pix, Rect::new(rect.x, rect.y, 4.0 * dp, rect.h), pal.accent);
-        }
-
-        // Indicator box (radio / checkbox)
-        let box_sz = (24.0 * dp).round();
-        let ind = Rect::new(
-            rect.x + 18.0 * dp,
-            rect.y + ((rect.h - box_sz) * 0.5).round(),
-            box_sz,
-            box_sz,
-        );
-        let r = if page.kind == PageKind::Menu {
-            box_sz * 0.5
-        } else {
-            4.0 * dp
-        };
-        if item.selected {
-            fill_rounded_rect(pix, ind, r, pal.accent);
-            fill_rounded_rect(pix, ind.inset(6.0 * dp), r * 0.5, pal.accent_text);
-        } else {
-            stroke_rounded_rect(pix, ind, r, (1.8 * dp).max(1.2), pal.border);
-        }
-
-        let tx = ind.x + ind.w + 14.0 * dp;
-        let max_tw = (rect.w - (tx - rect.x) - 86.0 * dp).max(80.0);
-        let t_scale = (1.55 * dp).max(1.1);
-        let next_y = draw_text_wrapped(
-            pix,
-            &item.title,
-            tx,
-            rect.y + 14.0 * dp,
-            max_tw,
-            t_scale,
-            pal.text_primary,
-        );
-        if !item.subtitle.is_empty() {
-            let s_scale = (1.18 * dp).max(1.0);
-            draw_text_wrapped(
-                pix,
-                &item.subtitle,
-                tx,
-                next_y + 4.0 * dp,
-                max_tw,
-                s_scale,
-                pal.text_secondary,
-            );
-        }
-
-        if let Some(badge) = &item.badge {
-            let bw = (62.0 * dp).round();
-            let bh = (24.0 * dp).round();
-            let brect = Rect::new(rect.x + rect.w - bw - 14.0 * dp, rect.y + 16.0 * dp, bw, bh);
-            fill_rounded_rect(pix, brect, 3.0 * dp, pal.bg);
-            stroke_rounded_rect(pix, brect, 3.0 * dp, (1.0 * dp).max(1.0), pal.border);
-            let ts = (1.3 * dp).max(1.0);
-            let tw = measure_text(badge, ts);
-            draw_text(
-                pix,
-                badge,
-                brect.x + ((brect.w - tw) * 0.5).max(4.0),
-                brect.y + 7.0 * dp,
-                ts,
-                pal.accent,
-            );
-        }
-    }
-}
-
-fn render_install_page(pix: &mut Pixmap, app: &AuraApp, dp: f32) {
-    let pal = app.theme.palette();
-    let page = app.current_page();
-    let area = app.metrics.content_area;
-
-    let pct = (app.install_progress * 100.0).round() as u32;
-    let hdr = format!("{}  ({pct}%)", page.subtitle);
-    draw_text_wrapped(
-        pix,
-        &hdr,
-        area.x,
-        area.y + 6.0 * dp,
-        area.w,
-        (2.0 * dp).max(1.2),
-        pal.text_primary,
+        "AURA",
+        x1 + 8.0 * dp,
+        ty,
+        FontFace::PlexSansMedium,
+        text_sz,
+        ibm::WHITE,
     );
 
-    // Progress bar
-    let track = Rect::new(area.x, area.y + 48.0 * dp, area.w, (14.0 * dp).round());
-    fill_rounded_rect(pix, track, 4.0 * dp, pal.surface);
-    stroke_rounded_rect(pix, track, 4.0 * dp, (1.0 * dp).max(1.0), pal.border);
-    let fill_w = (track.w * app.install_progress.clamp(0.0, 1.0)).max(0.0);
-    if fill_w > 1.0 {
-        fill_rounded_rect(
-            pix,
-            Rect::new(track.x, track.y, fill_w, track.h),
-            4.0 * dp,
-            pal.accent,
-        );
+    // Show live slot + battery mono telemetry chip if space permits
+    let right_limit = m.top_theme_btn.x - 12.0 * dp;
+    let mut meta = format!(
+        "SLOT {}",
+        app.telemetry
+            .active_slot
+            .trim_start_matches('_')
+            .to_uppercase()
+    );
+    if let Some(bat) = app.telemetry.battery_pct {
+        meta.push_str(&format!(" · {bat}%"));
     }
-
-    // 5-phase card list
-    let card_h = (56.0 * dp).round();
-    let gap = (10.0 * dp).round();
-    let base_y = track.y + track.h + 24.0 * dp;
-    for (idx, phase) in page.phases.iter().enumerate() {
-        let r = Rect::new(
-            area.x,
-            base_y + (idx as f32) * (card_h + gap),
-            area.w,
-            card_h,
+    meta.push_str(&format!(" · {}", app.theme.code().to_uppercase()));
+    let meta_sz = (11.5 * dp).round();
+    let meta_w = measure_text(&meta, FontFace::PlexMonoRegular, meta_sz);
+    if x2 + 20.0 * dp + meta_w < right_limit {
+        let div_x = x2 + 12.0 * dp;
+        fill_rect(
+            pix,
+            Rect::new(
+                div_x,
+                (14.0 * dp).round(),
+                (1.0 * dp).max(1.0),
+                m.top_bar.h - 28.0 * dp,
+            ),
+            ibm::GRAY_70,
         );
-        let done = idx < app.install_phase || app.install_progress >= 1.0;
-        let active = idx == app.install_phase && app.install_progress < 1.0;
-        let border = if done {
-            pal.success
-        } else if active {
-            pal.accent
-        } else {
-            pal.border
-        };
-        fill_rounded_rect(pix, r, 6.0 * dp, pal.surface);
-        stroke_rounded_rect(pix, r, 6.0 * dp, (1.2 * dp).max(1.0), border);
-        fill_rect(pix, Rect::new(r.x, r.y, 4.0 * dp, r.h), border);
-
-        let tag = if done {
-            "[OK]"
-        } else if active {
-            "[..]"
-        } else {
-            "[  ]"
-        };
-        let label = format!("{tag}  {}", phase);
         draw_text(
             pix,
-            &label,
-            r.x + 18.0 * dp,
-            r.y + 20.0 * dp,
-            (1.85 * dp).max(1.1),
-            if done || active {
-                pal.text_primary
-            } else {
-                pal.text_secondary
-            },
+            &meta,
+            div_x + 12.0 * dp,
+            ((m.top_bar.h - meta_sz * 1.25) * 0.5).round(),
+            FontFace::PlexMonoRegular,
+            meta_sz,
+            ibm::GRAY_30,
         );
     }
-}
 
-fn draw_pill_button(
-    pix: &mut Pixmap,
-    rect: Rect,
-    label: &str,
-    bg: Rgba,
-    border: Rgba,
-    fg: Rgba,
-    dp: f32,
-) {
-    fill_rounded_rect(pix, rect, 4.0 * dp, bg);
-    stroke_rounded_rect(pix, rect, 4.0 * dp, (1.2 * dp).max(1.0), border);
-    let scale = (1.6 * dp).max(1.0);
-    let tw = measure_text(label, scale);
-    let tx = rect.x + ((rect.w - tw) * 0.5).max(4.0);
-    let ty = rect.y + ((rect.h - 7.0 * scale) * 0.5).max(2.0);
-    draw_text(pix, label, tx, ty, scale, fg);
-}
-
-fn draw_action_button(
-    pix: &mut Pixmap,
-    rect: Rect,
-    label: &str,
-    bg: Rgba,
-    border: Rgba,
-    fg: Rgba,
-    dp: f32,
-) {
-    fill_rounded_rect(pix, rect, 4.0 * dp, bg);
-    stroke_rounded_rect(pix, rect, 4.0 * dp, (1.4 * dp).max(1.0), border);
-    let scale = (2.1 * dp).max(1.2);
-    let tw = measure_text(label, scale);
-    let tx = rect.x + ((rect.w - tw) * 0.5).max(8.0);
-    let ty = rect.y + ((rect.h - 7.0 * scale) * 0.5).max(4.0);
-    draw_text(pix, label, tx, ty, scale, fg);
-}
-
-fn draw_aura_spark(pix: &mut Pixmap, rect: Rect, color: Rgba, dp: f32) {
-    let cx = rect.x + rect.w * 0.5;
-    let cy = rect.y + rect.h * 0.5;
-    let arm = rect.w * 0.28;
-    let mut pb = PathBuilder::new();
-    // Vertical, horizontal, and diagonal star strokes
-    pb.move_to(cx, cy - arm);
-    pb.line_to(cx, cy + arm);
-    pb.move_to(cx - arm, cy);
-    pb.line_to(cx + arm, cy);
-    let d = arm * 0.7;
-    pb.move_to(cx - d, cy - d);
-    pb.line_to(cx + d, cy + d);
-    pb.move_to(cx + d, cy - d);
-    pb.line_to(cx - d, cy + d);
-
-    if let Some(path) = pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(color.to_skia());
-        paint.anti_alias = true;
-        let stroke = Stroke {
-            width: (2.2 * dp).max(1.5),
-            ..Stroke::default()
-        };
-        pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    // 3 IBM Shell right utility actions: Theme Contrast, Rotate Orientation, Power/Exit
+    let icon_sz = (20.0 * dp).round();
+    for (rect, icon, action, color) in [
+        (
+            m.top_theme_btn,
+            CarbonIcon::Contrast,
+            UiAction::CycleTheme,
+            ibm::GRAY_10,
+        ),
+        (
+            m.top_rotate_btn,
+            CarbonIcon::Rotate,
+            UiAction::CycleRotation,
+            ibm::GRAY_10,
+        ),
+        (
+            m.top_exit_btn,
+            CarbonIcon::Power,
+            UiAction::ExitRuntime,
+            ibm::RED_50,
+        ),
+    ] {
+        fill_rect(
+            pix,
+            Rect::new(rect.x, 0.0, (1.0 * dp).max(1.0), rect.h),
+            ibm::GRAY_80,
+        );
+        draw_icon(
+            pix,
+            icon,
+            rect.x + ((rect.w - icon_sz) * 0.5).round(),
+            rect.y + ((rect.h - icon_sz) * 0.5).round(),
+            icon_sz,
+            color,
+        );
+        hits.push((rect, action));
     }
+}
+
+fn render_navigation(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let m = app.metrics;
+    let dp = m.dp;
+    let s = app.strings();
+
+    // Navigation bar uses layer_01 with crisp 1dp border
+    fill_rect(pix, m.nav_bar, pal.layer_01);
+    match m.nav_placement {
+        NavPlacement::BottomBar => {
+            fill_rect(
+                pix,
+                Rect::new(m.nav_bar.x, m.nav_bar.y, m.nav_bar.w, (1.0 * dp).max(1.0)),
+                pal.border_subtle,
+            );
+        }
+        NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
+            fill_rect(
+                pix,
+                Rect::new(
+                    m.nav_bar.x + m.nav_bar.w - (1.0 * dp).max(1.0),
+                    m.nav_bar.y,
+                    (1.0 * dp).max(1.0),
+                    m.nav_bar.h,
+                ),
+                pal.border_subtle,
+            );
+        }
+    }
+
+    let tabs = [
+        (NavTab::Overview, s.nav_overview, CarbonIcon::Dashboard),
+        (NavTab::Modules, s.nav_modules, CarbonIcon::Modules),
+        (NavTab::Rescue, s.nav_rescue, CarbonIcon::Rescue),
+        (NavTab::System, s.nav_system, CarbonIcon::Settings),
+    ];
+    let rects = m.nav_item_rects(tabs.len());
+
+    // Draw smooth IBM Productive animated active indicator rail (`3dp` IBM Blue 60 `#0f62fe`)
+    let pos = app
+        .nav_indicator
+        .value()
+        .clamp(0.0, (tabs.len() - 1) as f32);
+    let idx_a = pos.floor() as usize;
+    let idx_b = (idx_a + 1).min(tabs.len() - 1);
+    let frac = pos - idx_a as f32;
+    let ra = rects[idx_a];
+    let rb = rects[idx_b];
+    let ind_thick = (3.0 * dp).round();
+
+    for ((tab, label, icon), rect) in tabs.iter().zip(rects.iter()) {
+        let active = app.active_tab == *tab;
+        if active {
+            fill_rect(pix, *rect, pal.layer_selected);
+        }
+        let fg = if active {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+        let icon_color = if active {
+            pal.link_primary
+        } else {
+            pal.text_secondary
+        };
+
+        match m.nav_placement {
+            NavPlacement::BottomBar => {
+                let isz = (20.0 * dp).round();
+                draw_icon(
+                    pix,
+                    *icon,
+                    rect.x + ((rect.w - isz) * 0.5).round(),
+                    rect.y + 10.0 * dp,
+                    isz,
+                    icon_color,
+                );
+                let lsz = (11.5 * dp).round();
+                let lw = measure_text(label, FontFace::PlexSansMedium, lsz);
+                draw_text(
+                    pix,
+                    label,
+                    rect.x + ((rect.w - lw) * 0.5).round(),
+                    rect.y + 35.0 * dp,
+                    if active {
+                        FontFace::PlexSansMedium
+                    } else {
+                        FontFace::PlexSansRegular
+                    },
+                    lsz,
+                    fg,
+                );
+            }
+            NavPlacement::LeftCompactRail => {
+                let isz = (20.0 * dp).round();
+                draw_icon(
+                    pix,
+                    *icon,
+                    rect.x + ((rect.w - isz) * 0.5).round(),
+                    rect.y + 10.0 * dp,
+                    isz,
+                    icon_color,
+                );
+                let lsz = (10.5 * dp).round();
+                let lw = measure_text(label, FontFace::PlexSansRegular, lsz);
+                draw_text(
+                    pix,
+                    label,
+                    rect.x + ((rect.w - lw) * 0.5).round(),
+                    rect.y + 36.0 * dp,
+                    if active {
+                        FontFace::PlexSansMedium
+                    } else {
+                        FontFace::PlexSansRegular
+                    },
+                    lsz,
+                    fg,
+                );
+            }
+            NavPlacement::LeftExpandedSideNav => {
+                let isz = (18.0 * dp).round();
+                draw_icon(
+                    pix,
+                    *icon,
+                    rect.x + 16.0 * dp,
+                    rect.y + ((rect.h - isz) * 0.5).round(),
+                    isz,
+                    icon_color,
+                );
+                let lsz = (14.0 * dp).round();
+                draw_text(
+                    pix,
+                    label,
+                    rect.x + 46.0 * dp,
+                    rect.y + ((rect.h - lsz * 1.25) * 0.5).round(),
+                    if active {
+                        FontFace::PlexSansMedium
+                    } else {
+                        FontFace::PlexSansRegular
+                    },
+                    lsz,
+                    fg,
+                );
+            }
+        }
+        hits.push((*rect, UiAction::SelectTab(*tab)));
+    }
+
+    // Active 3dp IBM Blue 60 rail interpolated along IBM Productive curve
+    match m.nav_placement {
+        NavPlacement::BottomBar => {
+            let ix = ra.x + (rb.x - ra.x) * frac;
+            fill_rect(pix, Rect::new(ix, ra.y, ra.w, ind_thick), pal.interactive);
+        }
+        NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
+            let iy = ra.y + (rb.y - ra.y) * frac;
+            fill_rect(pix, Rect::new(ra.x, iy, ind_thick, ra.h), pal.interactive);
+        }
+    }
+}
+
+fn render_overview(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let mut y = vp.y + pad - scroll_y;
+    let s = app.strings();
+    let t = &app.telemetry;
+
+    // 1. IBM Carbon Hero Header Block
+    y = draw_page_header(
+        pix,
+        x0,
+        y,
+        cw,
+        s.overview_eyebrow,
+        s.overview_title,
+        s.overview_sub,
+        pal,
+        dp,
+        clip,
+    );
+
+    // Optional live feedback inline notification
+    if let Some(msg) = &app.status_banner {
+        y = draw_inline_notice(pix, x0, y, cw, msg, pal.support_info, pal, dp, clip);
+        y += 12.0 * dp;
+    }
+
+    // 2. IBM 2x Grid Metric Tiles (1dp structural hairline grid, sharp 0px corners!)
+    let metrics_data: [(&str, String, String, CarbonIcon, Rgba); 8] = [
+        (
+            "DEVICE",
+            t.model.clone(),
+            format!("{} · {}", t.codename, t.abi),
+            CarbonIcon::Chip,
+            pal.link_primary,
+        ),
+        (
+            "ANDROID RUNTIME",
+            format!("Android {}", t.android_version),
+            format!("API {} · {}", t.api_level, t.runtime_env),
+            CarbonIcon::Dashboard,
+            pal.link_primary,
+        ),
+        (
+            "ROOT & SLOT",
+            t.root_provider.clone(),
+            format!("Active slot {}", t.active_slot),
+            CarbonIcon::Shield,
+            pal.support_success,
+        ),
+        (
+            "DISPLAY",
+            format!("{}×{}", m.width, m.height),
+            format!(
+                "{} Hz · {}° · {:?}",
+                t.refresh_hz,
+                app.rotation.degrees(),
+                m.viewport
+            ),
+            CarbonIcon::Rotate,
+            pal.link_primary,
+        ),
+        (
+            "BATTERY",
+            t.battery_pct.map_or("N/A".into(), |b| format!("{b}%")),
+            "PowerManager WakeLock active".into(),
+            CarbonIcon::Power,
+            pal.support_success,
+        ),
+        (
+            "MODULES",
+            format!("{} installed", t.modules.len()),
+            format!("{} active", t.modules.iter().filter(|x| x.enabled).count()),
+            CarbonIcon::Modules,
+            pal.link_primary,
+        ),
+        (
+            "STORAGE",
+            format!("{} / {} GB", t.storage_used_gb, t.storage_total_gb),
+            "Internal /data partition".into(),
+            CarbonIcon::Storage,
+            pal.link_primary,
+        ),
+        (
+            "KERNEL",
+            truncate_to_width(
+                &t.kernel_release,
+                FontFace::PlexMonoRegular,
+                (13.0 * dp).round(),
+                cw / m.grid_cols as f32 - 32.0 * dp,
+            ),
+            "Pure-Rust musl static binary".into(),
+            CarbonIcon::Settings,
+            pal.text_secondary,
+        ),
+    ];
+
+    let cols = m.grid_cols;
+    let gap = (2.0 * dp).max(1.0); // Authentic IBM Carbon 1px/2px structured tile grid
+    let tile_w = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
+    let tile_h = (104.0 * dp).round();
+
+    for (idx, (eyebrow, big_val, sub, icon, accent)) in metrics_data.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let rx = x0 + col as f32 * (tile_w + gap);
+        let ry = y + row as f32 * (tile_h + gap);
+        let rect = Rect::new(rx, ry, tile_w, tile_h);
+        if is_visible(rect, clip) {
+            fill_rect_clipped(pix, rect, pal.layer_01, clip);
+            // Crisp 2dp top accent bar on first highlight tiles
+            if idx < 2 {
+                fill_rect_clipped(
+                    pix,
+                    Rect::new(rect.x, rect.y, rect.w, (2.0 * dp).max(1.0)),
+                    *accent,
+                    clip,
+                );
+            }
+            let ip = 14.0 * dp;
+            draw_text_clipped(
+                pix,
+                eyebrow,
+                rect.x + ip,
+                rect.y + 12.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                pal.text_helper,
+                Some(clip),
+            );
+            let isz = (16.0 * dp).round();
+            draw_icon(
+                pix,
+                *icon,
+                rect.x + rect.w - ip - isz,
+                rect.y + 12.0 * dp,
+                isz,
+                *accent,
+            );
+
+            let val_sz = (18.5 * dp).round();
+            let val_fit =
+                truncate_to_width(big_val, FontFace::PlexSansLight, val_sz, rect.w - ip * 2.0);
+            draw_text_clipped(
+                pix,
+                &val_fit,
+                rect.x + ip,
+                rect.y + 34.0 * dp,
+                FontFace::PlexSansLight,
+                val_sz,
+                pal.text_primary,
+                Some(clip),
+            );
+            let sub_sz = (11.5 * dp).round();
+            let sub_fit =
+                truncate_to_width(sub, FontFace::PlexSansRegular, sub_sz, rect.w - ip * 2.0);
+            draw_text_clipped(
+                pix,
+                &sub_fit,
+                rect.x + ip,
+                rect.y + 68.0 * dp,
+                FontFace::PlexSansRegular,
+                sub_sz,
+                pal.text_secondary,
+                Some(clip),
+            );
+        }
+    }
+
+    let rows = metrics_data.len().div_ceil(cols);
+    y += rows as f32 * (tile_h + gap) + 16.0 * dp;
+
+    // 3. Storage bar tile (full width)
+    let bar_tile = Rect::new(x0, y, cw, (64.0 * dp).round());
+    if is_visible(bar_tile, clip) {
+        fill_rect_clipped(pix, bar_tile, pal.layer_01, clip);
+        let pct = if t.storage_total_gb > 0 {
+            (t.storage_used_gb as f32 / t.storage_total_gb as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let lbl = format!(
+            "DATA PARTITION UTILIZATION — {} GB / {} GB ({:.0}%)",
+            t.storage_used_gb,
+            t.storage_total_gb,
+            pct * 100.0
+        );
+        draw_text_clipped(
+            pix,
+            &truncate_to_width(
+                &lbl,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                cw - 28.0 * dp,
+            ),
+            bar_tile.x + 14.0 * dp,
+            bar_tile.y + 14.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            pal.text_secondary,
+            Some(clip),
+        );
+        let track = Rect::new(
+            bar_tile.x + 14.0 * dp,
+            bar_tile.y + 40.0 * dp,
+            bar_tile.w - 28.0 * dp,
+            (6.0 * dp).round(),
+        );
+        fill_rect_clipped(pix, track, pal.layer_02, clip);
+        fill_rect_clipped(
+            pix,
+            Rect::new(track.x, track.y, track.w * pct, track.h),
+            pal.interactive,
+            clip,
+        );
+    }
+    y += bar_tile.h + 20.0 * dp;
+
+    // 4. IBM Carbon Primary + Secondary Action Buttons (left-aligned text, right-aligned arrow icon!)
+    let btn_h = (48.0 * dp).round();
+    let btn_gap = (8.0 * dp).round();
+    let btn_w = if cw >= 420.0 * dp {
+        ((cw - btn_gap) * 0.5).min(260.0 * dp)
+    } else {
+        (cw - btn_gap) * 0.5
+    };
+    let b1 = Rect::new(x0, y, btn_w, btn_h);
+    let b2 = Rect::new(x0 + btn_w + btn_gap, y, btn_w, btn_h);
+    draw_carbon_button(
+        pix,
+        b1,
+        s.inspect_modules,
+        CarbonIcon::ArrowRight,
+        pal.interactive,
+        pal.text_on_color,
+        dp,
+        clip,
+        hits,
+        UiAction::SelectTab(NavTab::Modules),
+    );
+    draw_carbon_button(
+        pix,
+        b2,
+        s.open_system,
+        CarbonIcon::Settings,
+        pal.button_secondary,
+        pal.text_on_color,
+        dp,
+        clip,
+        hits,
+        UiAction::SelectTab(NavTab::System),
+    );
+    y += btn_h + 24.0 * dp;
+
+    (y + scroll_y) - vp.y
+}
+
+fn render_modules(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let mut y = vp.y + pad - scroll_y;
+    let s = app.strings();
+
+    y = draw_page_header(
+        pix,
+        x0,
+        y,
+        cw,
+        "MAGISK / KSU / APATCH",
+        s.modules_title,
+        s.modules_sub,
+        pal,
+        dp,
+        clip,
+    );
+
+    if app.telemetry.modules.is_empty() {
+        y = draw_inline_notice(
+            pix,
+            x0,
+            y,
+            cw,
+            s.no_modules,
+            pal.support_info,
+            pal,
+            dp,
+            clip,
+        );
+        return (y + 24.0 * dp + scroll_y) - vp.y;
+    }
+
+    let list_w = if m.split_detail {
+        (cw * 0.54).round()
+    } else {
+        cw
+    };
+    let detail_x = x0 + list_w + 16.0 * dp;
+    let detail_w = (cw - list_w - 16.0 * dp).max(120.0);
+    let start_y = y;
+
+    // Structured IBM Carbon Data List
+    let row_h = (74.0 * dp).round();
+    for (idx, module) in app.telemetry.modules.iter().enumerate() {
+        let row = Rect::new(x0, y, list_w, row_h);
+        let selected = idx == app.selected_module;
+        if is_visible(row, clip) {
+            fill_rect_clipped(
+                pix,
+                row,
+                if selected {
+                    pal.layer_selected
+                } else {
+                    pal.layer_01
+                },
+                clip,
+            );
+            // 1dp Carbon bottom hairline
+            fill_rect_clipped(
+                pix,
+                Rect::new(
+                    row.x,
+                    row.y + row.h - (1.0 * dp).max(1.0),
+                    row.w,
+                    (1.0 * dp).max(1.0),
+                ),
+                pal.border_subtle,
+                clip,
+            );
+            if selected {
+                fill_rect_clipped(
+                    pix,
+                    Rect::new(row.x, row.y, (3.0 * dp).round(), row.h),
+                    pal.interactive,
+                    clip,
+                );
+            }
+
+            let tag_lbl = if module.enabled { s.active } else { s.disabled };
+            let (tbg, tfg) = if module.enabled {
+                (pal.tag_green_bg, pal.tag_green_fg)
+            } else {
+                (pal.tag_gray_bg, pal.tag_gray_fg)
+            };
+            let tag_w = (72.0 * dp).round();
+            let tag_h = (22.0 * dp).round();
+            let tag_rect = Rect::new(
+                row.x + row.w - tag_w - 14.0 * dp,
+                row.y + 14.0 * dp,
+                tag_w,
+                tag_h,
+            );
+            draw_carbon_tag(pix, tag_rect, tag_lbl, tbg, tfg, dp, clip);
+
+            let text_w = (tag_rect.x - row.x - 26.0 * dp).max(80.0);
+            let name_fit = truncate_to_width(
+                &module.name,
+                FontFace::PlexSansMedium,
+                (14.5 * dp).round(),
+                text_w,
+            );
+            draw_text_clipped(
+                pix,
+                &name_fit,
+                row.x + 16.0 * dp,
+                row.y + 14.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.5 * dp).round(),
+                pal.text_primary,
+                Some(clip),
+            );
+            let meta = format!("{} · {}", module.version, module.author);
+            let meta_fit = truncate_to_width(
+                &meta,
+                FontFace::PlexMonoRegular,
+                (11.5 * dp).round(),
+                text_w,
+            );
+            draw_text_clipped(
+                pix,
+                &meta_fit,
+                row.x + 16.0 * dp,
+                row.y + 40.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.5 * dp).round(),
+                pal.text_secondary,
+                Some(clip),
+            );
+            hits.push((clip_rect(row, clip), UiAction::SelectModule(idx)));
+        }
+        y += row_h;
+    }
+
+    // Master-Detail Inspector (side-by-side on Landscape/Foldable/Tablet, stacked below on Portrait)
+    let sel_idx = app.selected_module.min(app.telemetry.modules.len() - 1);
+    let mod_ref = &app.telemetry.modules[sel_idx];
+    let (dx, dy, dw) = if m.split_detail {
+        (detail_x, start_y, detail_w)
+    } else {
+        (x0, y + 16.0 * dp, cw)
+    };
+    let panel_h = (224.0 * dp).round();
+    let panel = Rect::new(dx, dy, dw, panel_h);
+    if is_visible(panel, clip) {
+        fill_rect_clipped(pix, panel, pal.layer_01, clip);
+        fill_rect_clipped(
+            pix,
+            Rect::new(panel.x, panel.y, panel.w, (2.0 * dp).max(1.0)),
+            pal.interactive,
+            clip,
+        );
+
+        let ip = 16.0 * dp;
+        draw_text_clipped(
+            pix,
+            "MODULE INSPECTOR",
+            panel.x + ip,
+            panel.y + 14.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            pal.text_helper,
+            Some(clip),
+        );
+        draw_text_clipped(
+            pix,
+            &truncate_to_width(
+                &mod_ref.name,
+                FontFace::PlexSansLight,
+                (20.0 * dp).round(),
+                dw - ip * 2.0,
+            ),
+            panel.x + ip,
+            panel.y + 34.0 * dp,
+            FontFace::PlexSansLight,
+            (20.0 * dp).round(),
+            pal.text_primary,
+            Some(clip),
+        );
+        let id_line = format!("ID: {}  |  VERSION: {}", mod_ref.id, mod_ref.version);
+        draw_text_clipped(
+            pix,
+            &truncate_to_width(
+                &id_line,
+                FontFace::PlexMonoRegular,
+                (11.5 * dp).round(),
+                dw - ip * 2.0,
+            ),
+            panel.x + ip,
+            panel.y + 66.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.5 * dp).round(),
+            pal.link_primary,
+            Some(clip),
+        );
+        draw_text_wrapped(
+            pix,
+            &mod_ref.description,
+            panel.x + ip,
+            panel.y + 92.0 * dp,
+            dw - ip * 2.0,
+            FontFace::PlexSansRegular,
+            (13.5 * dp).round(),
+            pal.text_secondary,
+            Some(3),
+            Some(clip),
+        );
+
+        let btn = Rect::new(
+            panel.x + ip,
+            panel.y + panel.h - 60.0 * dp,
+            dw - ip * 2.0,
+            (44.0 * dp).round(),
+        );
+        let btn_bg = if mod_ref.enabled {
+            pal.button_secondary
+        } else {
+            pal.interactive
+        };
+        draw_carbon_button(
+            pix,
+            btn,
+            s.toggle_module,
+            CarbonIcon::Checkmark,
+            btn_bg,
+            pal.text_on_color,
+            dp,
+            clip,
+            hits,
+            UiAction::ToggleModule(sel_idx),
+        );
+    }
+
+    let bottom = if m.split_detail {
+        y.max(dy + panel_h)
+    } else {
+        dy + panel_h
+    };
+    (bottom + 24.0 * dp + scroll_y) - vp.y
+}
+
+fn render_rescue(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    _hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let mut y = vp.y + pad - scroll_y;
+    let s = app.strings();
+
+    y = draw_page_header(
+        pix,
+        x0,
+        y,
+        cw,
+        "RECOVERY & STORAGE",
+        s.rescue_title,
+        s.rescue_sub,
+        pal,
+        dp,
+        clip,
+    );
+
+    let guard_msg = format!(
+        "A/B Slot Guard active — booted on slot {} ({}) with Ed25519 + SHA-256 verification ready.",
+        app.telemetry.active_slot, app.telemetry.root_provider
+    );
+    y = draw_inline_notice(
+        pix,
+        x0,
+        y,
+        cw,
+        &guard_msg,
+        pal.support_success,
+        pal,
+        dp,
+        clip,
+    );
+    y += 16.0 * dp;
+
+    draw_text_clipped(
+        pix,
+        "PACKAGES IN /SDCARD/DOWNLOAD",
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        pal.text_helper,
+        Some(clip),
+    );
+    y += 22.0 * dp;
+
+    if app.telemetry.downloads.is_empty() {
+        y = draw_inline_notice(
+            pix,
+            x0,
+            y,
+            cw,
+            s.no_downloads,
+            pal.support_warning,
+            pal,
+            dp,
+            clip,
+        );
+    } else {
+        let row_h = (64.0 * dp).round();
+        for item in &app.telemetry.downloads {
+            let row = Rect::new(x0, y, cw, row_h);
+            if is_visible(row, clip) {
+                fill_rect_clipped(pix, row, pal.layer_01, clip);
+                fill_rect_clipped(
+                    pix,
+                    Rect::new(
+                        row.x,
+                        row.y + row.h - (1.0 * dp).max(1.0),
+                        row.w,
+                        (1.0 * dp).max(1.0),
+                    ),
+                    pal.border_subtle,
+                    clip,
+                );
+                let isz = (18.0 * dp).round();
+                draw_icon(
+                    pix,
+                    CarbonIcon::Storage,
+                    row.x + 14.0 * dp,
+                    row.y + ((row.h - isz) * 0.5).round(),
+                    isz,
+                    pal.link_primary,
+                );
+
+                let mb = item.size_bytes as f64 / 1_048_576.0;
+                let size_str = format!("{mb:.2} MB");
+                let sz_w = measure_text(&size_str, FontFace::PlexMonoRegular, (12.0 * dp).round());
+                draw_text_clipped(
+                    pix,
+                    &size_str,
+                    row.x + row.w - sz_w - 16.0 * dp,
+                    row.y + 24.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (12.0 * dp).round(),
+                    pal.text_secondary,
+                    Some(clip),
+                );
+                let name_w = (row.w - sz_w - 76.0 * dp).max(80.0);
+                draw_text_clipped(
+                    pix,
+                    &truncate_to_width(
+                        &item.name,
+                        FontFace::PlexSansMedium,
+                        (14.0 * dp).round(),
+                        name_w,
+                    ),
+                    row.x + 44.0 * dp,
+                    row.y + 12.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (14.0 * dp).round(),
+                    pal.text_primary,
+                    Some(clip),
+                );
+                draw_text_clipped(
+                    pix,
+                    &truncate_to_width(
+                        &item.path,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        name_w,
+                    ),
+                    row.x + 44.0 * dp,
+                    row.y + 36.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    pal.text_helper,
+                    Some(clip),
+                );
+            }
+            y += row_h;
+        }
+    }
+
+    (y + 24.0 * dp + scroll_y) - vp.y
+}
+
+fn render_system(
+    pix: &mut Pixmap,
+    app: &AuraApp,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let mut y = vp.y + pad - scroll_y;
+    let s = app.strings();
+
+    y = draw_page_header(
+        pix,
+        x0,
+        y,
+        cw,
+        "IBM DESIGN LANGUAGE",
+        s.system_title,
+        s.system_sub,
+        pal,
+        dp,
+        clip,
+    );
+
+    // 1. Official 4 IBM Carbon Themes (`Gray 100`, `Gray 90`, `Gray 10`, `White`)
+    draw_text_clipped(
+        pix,
+        &s.theme_section.to_uppercase(),
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        pal.text_helper,
+        Some(clip),
+    );
+    y += 22.0 * dp;
+
+    let t_cols = if cw >= 520.0 * dp { 4 } else { 2 };
+    let gap = (4.0 * dp).round();
+    let tw = (cw - gap * (t_cols as f32 - 1.0)) / t_cols as f32;
+    let th = (76.0 * dp).round();
+    for (idx, theme) in ThemeId::ALL.iter().enumerate() {
+        let r = Rect::new(
+            x0 + (idx % t_cols) as f32 * (tw + gap),
+            y + (idx / t_cols) as f32 * (th + gap),
+            tw,
+            th,
+        );
+        let active = app.theme == *theme;
+        if is_visible(r, clip) {
+            let tp = theme.palette();
+            fill_rect_clipped(pix, r, pal.layer_01, clip);
+            if active {
+                fill_rect_clipped(
+                    pix,
+                    Rect::new(r.x, r.y, r.w, (3.0 * dp).round()),
+                    pal.interactive,
+                    clip,
+                );
+            }
+            // Live 3-swatch IBM Color Palette strip (bg / layer-01 / Blue 60)
+            let sw = (16.0 * dp).round();
+            let sy = r.y + 14.0 * dp;
+            fill_rect_clipped(
+                pix,
+                Rect::new(r.x + 14.0 * dp, sy, sw, sw),
+                tp.background,
+                clip,
+            );
+            fill_rect_clipped(
+                pix,
+                Rect::new(r.x + 14.0 * dp + sw, sy, sw, sw),
+                tp.layer_01,
+                clip,
+            );
+            fill_rect_clipped(
+                pix,
+                Rect::new(r.x + 14.0 * dp + sw * 2.0, sy, sw, sw),
+                tp.interactive,
+                clip,
+            );
+
+            draw_text_clipped(
+                pix,
+                theme.label(),
+                r.x + 14.0 * dp,
+                r.y + 40.0 * dp,
+                if active {
+                    FontFace::PlexSansMedium
+                } else {
+                    FontFace::PlexSansRegular
+                },
+                (14.0 * dp).round(),
+                pal.text_primary,
+                Some(clip),
+            );
+            draw_text_clipped(
+                pix,
+                theme.code(),
+                r.x + r.w - 48.0 * dp,
+                r.y + 14.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                if active {
+                    pal.link_primary
+                } else {
+                    pal.text_helper
+                },
+                Some(clip),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetTheme(*theme)));
+        }
+    }
+    y += ThemeId::ALL.len().div_ceil(t_cols) as f32 * (th + gap) + 20.0 * dp;
+
+    // 2. Live Orientation Selector (`0°`, `90°`, `180°`, `270°`)
+    draw_text_clipped(
+        pix,
+        &s.rotation_section.to_uppercase(),
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        pal.text_helper,
+        Some(clip),
+    );
+    y += 22.0 * dp;
+
+    let rw = (cw - gap * 3.0) / 4.0;
+    let rh = (48.0 * dp).round();
+    for (idx, rot) in Rotation::ALL.iter().enumerate() {
+        let r = Rect::new(x0 + idx as f32 * (rw + gap), y, rw, rh);
+        let active = app.rotation == *rot;
+        if is_visible(r, clip) {
+            fill_rect_clipped(
+                pix,
+                r,
+                if active {
+                    pal.interactive
+                } else {
+                    pal.layer_01
+                },
+                clip,
+            );
+            let lbl = format!("{}°", rot.degrees());
+            let lw = measure_text(&lbl, FontFace::PlexMonoRegular, (13.5 * dp).round());
+            draw_text_clipped(
+                pix,
+                &lbl,
+                r.x + ((r.w - lw) * 0.5).round(),
+                r.y + 15.0 * dp,
+                FontFace::PlexMonoRegular,
+                (13.5 * dp).round(),
+                if active {
+                    pal.text_on_color
+                } else {
+                    pal.text_primary
+                },
+                Some(clip),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetRotation(*rot)));
+        }
+    }
+    y += rh + 20.0 * dp;
+
+    // 3. UI Scale (`85%`, `100%`, `115%`) + Language (`EN`, `DE`)
+    draw_text_clipped(
+        pix,
+        &s.scale_section.to_uppercase(),
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        pal.text_helper,
+        Some(clip),
+    );
+    y += 22.0 * dp;
+
+    let scales = [(0.85f32, "85%"), (1.0f32, "100%"), (1.15f32, "115%")];
+    let sw = (cw - gap * 2.0) / 3.0;
+    for (idx, (val, lbl)) in scales.iter().enumerate() {
+        let r = Rect::new(x0 + idx as f32 * (sw + gap), y, sw, rh);
+        let active = (app.ui_scale - *val).abs() < 0.05;
+        if is_visible(r, clip) {
+            fill_rect_clipped(
+                pix,
+                r,
+                if active {
+                    pal.interactive
+                } else {
+                    pal.layer_01
+                },
+                clip,
+            );
+            let lw = measure_text(lbl, FontFace::PlexMonoRegular, (13.5 * dp).round());
+            draw_text_clipped(
+                pix,
+                lbl,
+                r.x + ((r.w - lw) * 0.5).round(),
+                r.y + 15.0 * dp,
+                FontFace::PlexMonoRegular,
+                (13.5 * dp).round(),
+                if active {
+                    pal.text_on_color
+                } else {
+                    pal.text_primary
+                },
+                Some(clip),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetScale(*val)));
+        }
+    }
+    y += rh + 20.0 * dp;
+
+    draw_text_clipped(
+        pix,
+        &s.language_section.to_uppercase(),
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        pal.text_helper,
+        Some(clip),
+    );
+    y += 22.0 * dp;
+
+    let lw_btn = (cw - gap) * 0.5;
+    for (idx, lang) in [Language::En, Language::De].iter().enumerate() {
+        let r = Rect::new(x0 + idx as f32 * (lw_btn + gap), y, lw_btn, rh);
+        let active = app.language == *lang;
+        if is_visible(r, clip) {
+            fill_rect_clipped(
+                pix,
+                r,
+                if active {
+                    pal.interactive
+                } else {
+                    pal.layer_01
+                },
+                clip,
+            );
+            draw_text_clipped(
+                pix,
+                lang.label(),
+                r.x + 16.0 * dp,
+                r.y + 15.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.0 * dp).round(),
+                if active {
+                    pal.text_on_color
+                } else {
+                    pal.text_primary
+                },
+                Some(clip),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetLanguage(*lang)));
+        }
+    }
+    y += rh + 24.0 * dp;
+
+    // 4. IBM Carbon Danger Exit Button (`Red 60 #da1e28`)
+    let exit_rect = Rect::new(x0, y, cw.min(280.0 * dp), (48.0 * dp).round());
+    draw_carbon_button(
+        pix,
+        exit_rect,
+        s.exit_aura,
+        CarbonIcon::Power,
+        pal.button_danger,
+        pal.text_on_color,
+        dp,
+        clip,
+        hits,
+        UiAction::ExitRuntime,
+    );
+    y += exit_rect.h + 24.0 * dp;
+
+    (y + scroll_y) - vp.y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_page_header(
+    pix: &mut Pixmap,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    eyebrow: &str,
+    title: &str,
+    subtitle: &str,
+    pal: Palette,
+    dp: f32,
+    clip: (f32, f32),
+) -> f32 {
+    draw_text_clipped(
+        pix,
+        &truncate_to_width(eyebrow, FontFace::PlexMonoRegular, (11.0 * dp).round(), w),
+        x,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.0 * dp).round(),
+        pal.link_primary,
+        Some(clip),
+    );
+    y += 18.0 * dp;
+
+    draw_text_clipped(
+        pix,
+        &truncate_to_width(title, FontFace::PlexSansLight, (28.0 * dp).round(), w),
+        x,
+        y,
+        FontFace::PlexSansLight,
+        (28.0 * dp).round(),
+        pal.text_primary,
+        Some(clip),
+    );
+    y += 38.0 * dp;
+
+    y = draw_text_wrapped(
+        pix,
+        subtitle,
+        x,
+        y,
+        w,
+        FontFace::PlexSansRegular,
+        (13.5 * dp).round(),
+        pal.text_secondary,
+        Some(2),
+        Some(clip),
+    );
+    y += 10.0 * dp;
+
+    fill_rect_clipped(
+        pix,
+        Rect::new(x, y, w, (1.0 * dp).max(1.0)),
+        pal.border_subtle,
+        clip,
+    );
+    y + 16.0 * dp
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_notice(
+    pix: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    message: &str,
+    support_color: Rgba,
+    pal: Palette,
+    dp: f32,
+    clip: (f32, f32),
+) -> f32 {
+    let h = (52.0 * dp).round();
+    let r = Rect::new(x, y, w, h);
+    if is_visible(r, clip) {
+        fill_rect_clipped(pix, r, pal.layer_01, clip);
+        fill_rect_clipped(
+            pix,
+            Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+            support_color,
+            clip,
+        );
+        draw_text_wrapped(
+            pix,
+            message,
+            r.x + 14.0 * dp,
+            r.y + 10.0 * dp,
+            r.w - 28.0 * dp,
+            FontFace::PlexSansRegular,
+            (12.5 * dp).round(),
+            pal.text_primary,
+            Some(2),
+            Some(clip),
+        );
+    }
+    y + h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_carbon_button(
+    pix: &mut Pixmap,
+    rect: Rect,
+    label: &str,
+    icon: CarbonIcon,
+    bg: Rgba,
+    fg: Rgba,
+    dp: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+    action: UiAction,
+) {
+    if !is_visible(rect, clip) {
+        return;
+    }
+    fill_rect_clipped(pix, rect, bg, clip);
+    let lsz = (14.0 * dp).round();
+    let isz = (18.0 * dp).round();
+    let max_lw = (rect.w - 48.0 * dp).max(40.0);
+    let fit = truncate_to_width(label, FontFace::PlexSansRegular, lsz, max_lw);
+    draw_text_clipped(
+        pix,
+        &fit,
+        rect.x + 16.0 * dp,
+        rect.y + ((rect.h - lsz * 1.25) * 0.5).round(),
+        FontFace::PlexSansRegular,
+        lsz,
+        fg,
+        Some(clip),
+    );
+    draw_icon(
+        pix,
+        icon,
+        rect.x + rect.w - isz - 14.0 * dp,
+        rect.y + ((rect.h - isz) * 0.5).round(),
+        isz,
+        fg,
+    );
+    hits.push((clip_rect(rect, clip), action));
+}
+
+fn draw_carbon_tag(
+    pix: &mut Pixmap,
+    rect: Rect,
+    label: &str,
+    bg: Rgba,
+    fg: Rgba,
+    dp: f32,
+    clip: (f32, f32),
+) {
+    fill_rect_clipped(pix, rect, bg, clip);
+    let sz = (10.5 * dp).round();
+    let tw = measure_text(label, FontFace::PlexMonoRegular, sz);
+    draw_text_clipped(
+        pix,
+        label,
+        rect.x + ((rect.w - tw) * 0.5).max(4.0),
+        rect.y + ((rect.h - sz * 1.25) * 0.5).round(),
+        FontFace::PlexMonoRegular,
+        sz,
+        fg,
+        Some(clip),
+    );
+}
+
+fn is_visible(r: Rect, clip: (f32, f32)) -> bool {
+    r.y + r.h > clip.0 && r.y < clip.1
+}
+
+fn clip_rect(r: Rect, clip: (f32, f32)) -> Rect {
+    let y0 = r.y.max(clip.0);
+    let y1 = (r.y + r.h).min(clip.1);
+    Rect::new(r.x, y0, r.w, (y1 - y0).max(0.0))
 }
 
 fn fill_rect(pix: &mut Pixmap, rect: Rect, color: Rgba) {
@@ -495,192 +1526,10 @@ fn fill_rect(pix: &mut Pixmap, rect: Rect, color: Rgba) {
     pix.fill_rect(sr, &paint, Transform::identity(), None);
 }
 
-fn rounded_rect_path(rect: Rect, radius: f32) -> Option<tiny_skia::Path> {
-    let r = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.w;
-    let y1 = rect.y + rect.h;
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0 + r, y0);
-    pb.line_to(x1 - r, y0);
-    pb.quad_to(x1, y0, x1, y0 + r);
-    pb.line_to(x1, y1 - r);
-    pb.quad_to(x1, y1, x1 - r, y1);
-    pb.line_to(x0 + r, y1);
-    pb.quad_to(x0, y1, x0, y1 - r);
-    pb.line_to(x0, y0 + r);
-    pb.quad_to(x0, y0, x0 + r, y0);
-    pb.close();
-    pb.finish()
-}
-
-fn fill_rounded_rect(pix: &mut Pixmap, rect: Rect, radius: f32, color: Rgba) {
-    let Some(path) = rounded_rect_path(rect, radius) else {
+fn fill_rect_clipped(pix: &mut Pixmap, rect: Rect, color: Rgba, clip: (f32, f32)) {
+    let clipped = clip_rect(rect, clip);
+    if clipped.w <= 0.0 || clipped.h <= 0.0 {
         return;
-    };
-    let mut paint = Paint::default();
-    paint.set_color(color.to_skia());
-    paint.anti_alias = true;
-    pix.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-}
-
-fn stroke_rounded_rect(pix: &mut Pixmap, rect: Rect, radius: f32, width: f32, color: Rgba) {
-    let Some(path) = rounded_rect_path(rect, radius) else {
-        return;
-    };
-    let mut paint = Paint::default();
-    paint.set_color(color.to_skia());
-    paint.anti_alias = true;
-    let stroke = Stroke {
-        width,
-        ..Stroke::default()
-    };
-    pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-}
-
-/* ---- Zero-dependency crisp 5x7 pixel-grid font renderer (placeholder until cosmic-text TTF) ---- */
-
-fn measure_text(text: &str, scale: f32) -> f32 {
-    text.chars().count() as f32 * (6.0 * scale)
-}
-
-fn truncate_text(text: &str, max_w: f32, scale: f32) -> String {
-    let char_w = 6.0 * scale;
-    let max_chars = ((max_w / char_w).floor() as usize).max(3);
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_string();
     }
-    let keep = max_chars.saturating_sub(2);
-    let mut out: String = text.chars().take(keep).collect();
-    out.push_str("..");
-    out
-}
-
-fn draw_text_wrapped(
-    pix: &mut Pixmap,
-    text: &str,
-    x: f32,
-    mut y: f32,
-    max_w: f32,
-    scale: f32,
-    color: Rgba,
-) -> f32 {
-    let char_w = 6.0 * scale;
-    let max_chars = ((max_w / char_w).floor() as usize).max(8);
-    let line_h = 10.0 * scale;
-
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let candidate_len = if line.is_empty() {
-            word.chars().count()
-        } else {
-            line.chars().count() + 1 + word.chars().count()
-        };
-        if !line.is_empty() && candidate_len > max_chars {
-            draw_text(pix, &line, x, y, scale, color);
-            y += line_h;
-            line.clear();
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    if !line.is_empty() {
-        draw_text(pix, &line, x, y, scale, color);
-        y += line_h;
-    }
-    y
-}
-
-fn draw_text(pix: &mut Pixmap, text: &str, mut x: f32, y: f32, scale: f32, color: Rgba) {
-    let mut paint = Paint::default();
-    paint.set_color(color.to_skia());
-    paint.anti_alias = false;
-    let cell = scale.max(1.0);
-
-    for ch in text.chars() {
-        let rows = glyph_5x7(ch);
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..5 {
-                if (bits >> (4 - rx)) & 1 != 0
-                    && let Some(sr) =
-                        SkiaRect::from_xywh(x + rx as f32 * cell, y + ry as f32 * cell, cell, cell)
-                {
-                    pix.fill_rect(sr, &paint, Transform::identity(), None);
-                }
-            }
-        }
-        x += 6.0 * cell;
-    }
-}
-
-/// Compact 5x7 uppercase/ASCII bitmap glyph table so headless & bare-recovery rendering
-/// always produces readable text even when no external `.ttf` font asset is mounted.
-fn glyph_5x7(c: char) -> [u8; 7] {
-    match c.to_ascii_uppercase() {
-        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
-        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
-        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
-        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
-        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
-        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
-        '%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
-        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-        '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
-        ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
-        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        '*' | '·' => [0x00, 0x00, 0x0E, 0x0E, 0x0E, 0x00, 0x00],
-        '—' | '–' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-        '?' => [0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
-        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
-        _ => [0x00; 7],
-    }
+    fill_rect(pix, clipped, color);
 }

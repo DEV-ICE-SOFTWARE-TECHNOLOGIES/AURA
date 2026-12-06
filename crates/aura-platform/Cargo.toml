@@ -4,10 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Platform backend traits, headless PNG renderer, and Linux/Android Recovery hooks for AURA"
+description = "Platform backend traits, headless PNG renderer, Android SurfaceControl bridge, Linux evdev/FIFO input, and live telemetry for AURA"
 
 [dependencies]
 aura-core = { path = "../aura-core" }
 png.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
