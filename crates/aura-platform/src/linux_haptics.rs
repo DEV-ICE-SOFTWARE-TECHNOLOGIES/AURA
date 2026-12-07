@@ -67,7 +67,8 @@ struct FfRumbleEffect {
     weak_magnitude: u16,
 }
 
-/// ABI-compatible Linux `struct ff_effect` (48 bytes on 64-bit Linux).
+/// ABI-compatible Linux `struct ff_effect` (48 bytes on 64-bit Linux; `u` is pointer-aligned
+/// at offset 16 because `ff_periodic_effect` contains `s16 *custom_data`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FfEffect {
@@ -76,7 +77,7 @@ struct FfEffect {
     direction: u16,
     trigger: FfTrigger,
     replay: FfReplay,
-    u: [u8; 32],
+    u: [usize; 4],
 }
 
 impl FfEffect {
@@ -90,7 +91,7 @@ impl FfEffect {
                 length: duration_ms,
                 delay: 0,
             },
-            u: [0u8; 32],
+            u: [0; 4],
         };
         let rumble = FfRumbleEffect {
             strong_magnitude: magnitude,
@@ -99,7 +100,7 @@ impl FfEffect {
         unsafe {
             std::ptr::copy_nonoverlapping(
                 &rumble as *const FfRumbleEffect as *const u8,
-                eff.u.as_mut_ptr(),
+                eff.u.as_mut_ptr() as *mut u8,
                 std::mem::size_of::<FfRumbleEffect>(),
             );
         }
@@ -313,6 +314,10 @@ mod tests {
 
     #[test]
     fn evdev_ff_effect_struct_size_matches_linux_uapi() {
-        assert_eq!(std::mem::size_of::<FfEffect>(), 48);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::offset_of!(FfEffect, u), 16);
+            assert_eq!(std::mem::size_of::<FfEffect>(), 48);
+        }
     }
 }
