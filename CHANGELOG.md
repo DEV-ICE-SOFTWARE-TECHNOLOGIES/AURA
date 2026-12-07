@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261204] — 2026-12-07
+
+### Changes
+- feat(recovery): add AERA Recovery audio bridge backend and volume sync (`262ad4a`)
+
+---
+
 ## [V261203] — 2026-12-07
 
 ### Changes
