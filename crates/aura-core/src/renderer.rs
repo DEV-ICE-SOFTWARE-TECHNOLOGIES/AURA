@@ -2107,6 +2107,183 @@ fn render_rescue(
         }
     }
 
+    // ── Section 3: AURA Online Hub (Ecosystem Registry) ────────────────────────
+    y += (20.0 * dp).round();
+    let hub_hdr_h = (36.0 * dp).round();
+    let hub_hdr = Rect::new(x0, y, cw, hub_hdr_h);
+    if g_fade > 0.01 && is_visible(hub_hdr, clip) {
+        dl.draw_text(
+            "ONLINE HUB · AURA ECOSYSTEM",
+            x0,
+            y + (9.0 * dp).round(),
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.text_secondary, g_fade),
+        );
+
+        let sync_w = (88.0 * dp).round();
+        let sync_h = (26.0 * dp).round();
+        let sync_btn = Rect::new(x0 + cw - sync_w, y + (3.0 * dp).round(), sync_w, sync_h);
+        let sync_pressed = app.pressed_action.as_ref() == Some(&UiAction::RefreshOnlineHub);
+        dl.fill_rect(
+            sync_btn,
+            alpha_scale(
+                if sync_pressed {
+                    pal.interactive_hover
+                } else {
+                    pal.interactive
+                },
+                g_fade,
+            ),
+        );
+        let sync_lbl = "SYNC HUB";
+        let sw = measure_text(sync_lbl, FontFace::PlexMonoRegular, (10.5 * dp).round());
+        dl.draw_text(
+            sync_lbl,
+            sync_btn.x + ((sync_btn.w - sw) * 0.5).round(),
+            sync_btn.y + (7.0 * dp).round(),
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_on_color, g_fade),
+        );
+        hits.push((clip_rect(sync_btn, clip), UiAction::RefreshOnlineHub));
+
+        let badge_w = (64.0 * dp).round();
+        let badge_h = (22.0 * dp).round();
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                sync_btn.x - badge_w - (8.0 * dp).round(),
+                y + (5.0 * dp).round(),
+                badge_w,
+                badge_h,
+            ),
+            if app.hub_synced_online {
+                "ONLINE"
+            } else {
+                "CACHED"
+            },
+            alpha_scale(
+                if app.hub_synced_online {
+                    pal.support_success
+                } else {
+                    pal.layer_02
+                },
+                g_fade,
+            ),
+            alpha_scale(
+                if app.hub_synced_online {
+                    pal.text_on_color
+                } else {
+                    pal.text_secondary
+                },
+                g_fade,
+            ),
+            dp,
+        );
+    }
+    y += hub_hdr_h;
+
+    let hub_row_h = (82.0 * dp).round();
+    for (idx, proj) in app.hub_projects.iter().enumerate() {
+        let rk_in = stagger_progress(vt, idx.min(8) + 6, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+        let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 3);
+        let rk = rk_in * part_fade;
+        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
+        let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, hub_row_h);
+        let pressed = app.pressed_action.as_ref() == Some(&UiAction::InstallHubProject(idx));
+        if rk > 0.01 && is_visible(row, clip) {
+            dl.fill_rect(
+                row,
+                alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
+            );
+            dl.fill_rect(
+                Rect::new(row.x, row.y, (3.0 * dp).max(2.0), row.h),
+                alpha_scale(pal.interactive, rk),
+            );
+            dl.fill_rect(
+                Rect::new(
+                    row.x,
+                    row.y + row.h - (1.0 * dp).max(1.0),
+                    row.w,
+                    (1.0 * dp).max(1.0),
+                ),
+                alpha_scale(pal.border_subtle, rk),
+            );
+
+            let tag_w = (72.0 * dp).round();
+            let tag_h = (22.0 * dp).round();
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    row.x + row.w - tag_w - 14.0 * dp,
+                    row.y + 12.0 * dp,
+                    tag_w,
+                    tag_h,
+                ),
+                "GET ZIP",
+                alpha_scale(pal.interactive, rk),
+                alpha_scale(pal.text_on_color, rk),
+                dp,
+            );
+
+            let meta_right = format!("{} · {} MB", proj.tag, proj.size_mb);
+            let mr_w = measure_text(&meta_right, FontFace::PlexMonoRegular, (10.5 * dp).round());
+            dl.draw_text(
+                &meta_right,
+                row.x + row.w - mr_w - 14.0 * dp,
+                row.y + 42.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                alpha_scale(pal.text_secondary, rk),
+            );
+
+            let title_w = (row.w - tag_w - 42.0 * dp).max(80.0);
+            let title_line = format!("{}  [{}]", proj.name, proj.template.to_uppercase());
+            dl.draw_text(
+                &truncate_to_width(
+                    &title_line,
+                    FontFace::PlexSansMedium,
+                    (14.0 * dp).round(),
+                    title_w,
+                ),
+                row.x + 16.0 * dp,
+                row.y + 11.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.0 * dp).round(),
+                alpha_scale(pal.text_primary, rk),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &proj.repo,
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    title_w,
+                ),
+                row.x + 16.0 * dp,
+                row.y + 34.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.link_primary, rk),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &proj.description,
+                    FontFace::PlexSansRegular,
+                    (11.5 * dp).round(),
+                    (row.w - 32.0 * dp).max(80.0),
+                ),
+                row.x + 16.0 * dp,
+                row.y + 56.0 * dp,
+                FontFace::PlexSansRegular,
+                (11.5 * dp).round(),
+                alpha_scale(pal.text_helper, rk),
+            );
+            hits.push((clip_rect(row, clip), UiAction::InstallHubProject(idx)));
+        }
+        y += hub_row_h;
+    }
+
     (y + 24.0 * dp + scroll_y) - vp.y
 }
 

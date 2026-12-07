@@ -6,6 +6,7 @@ on:
     paths:
       - 'site/**'
       - 'docs/WIKI.md'
+      - 'registry/**'
       - 'crates/aura-core/**'
       - 'crates/aura-wasm/**'
       - 'packaging/**'
@@ -79,11 +80,12 @@ jobs:
           PY
           ls -lh _site/releases/
 
-      - name: Stage static site & Developer Wiki
+      - name: Stage static site, Online Hub Registry & Developer Wiki
         run: |
-          mkdir -p _site/docs
+          mkdir -p _site/docs _site/registry
           cp -r site/* _site/
           cp docs/WIKI.md _site/docs/WIKI.md
+          cp registry/registry.json registry/registry.tsv registry/REGISTRY.md _site/registry/
           touch _site/.nojekyll
 
       - name: Setup Pages

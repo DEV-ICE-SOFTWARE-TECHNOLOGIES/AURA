@@ -366,6 +366,43 @@ mod live_linux {
                         }
                         dirty = true;
                     }
+                    FrameOutcome::RefreshOnlineHub => {
+                        match fetch_online_hub_registry() {
+                            Ok(projects) => {
+                                let count = projects.len();
+                                app.hub_projects = projects;
+                                app.hub_synced_online = true;
+                                app.status_banner =
+                                    Some(format!("Online Hub synced: {count} project(s)"));
+                            }
+                            Err(err) => {
+                                app.status_banner =
+                                    Some(format!("Online Hub offline (cached): {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::DownloadHubProject(proj) => {
+                        match download_hub_project(&proj) {
+                            Ok(local_path) => match inspect_zip_package(Path::new(&local_path)) {
+                                Ok((manifest, hash)) => {
+                                    let short_hash = hash.chars().take(16).collect::<String>();
+                                    app.open_installer_session(
+                                        manifest,
+                                        Some(local_path),
+                                        Some(short_hash),
+                                    );
+                                }
+                                Err(err) => {
+                                    app.status_banner = Some(format!("Hub ZIP error: {err}"));
+                                }
+                            },
+                            Err(err) => {
+                                app.status_banner = Some(format!("Hub download failed: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
                     FrameOutcome::ExecuteLiveInstall {
                         zip_path,
                         manifest,
@@ -453,6 +490,87 @@ mod live_linux {
 
         println!("AURA exited cleanly.");
         Ok(())
+    }
+
+    fn fetch_online_hub_registry() -> Result<Vec<aura_core::HubProject>, String> {
+        let url = std::env::var("AURA_HUB_URL")
+            .unwrap_or_else(|_| aura_core::ONLINE_HUB_TSV_URL.to_owned());
+        let output = std::process::Command::new("curl")
+            .args(["-fsSL", "--connect-timeout", "6", "--max-time", "12", &url])
+            .output()
+            .or_else(|_| {
+                std::process::Command::new("wget")
+                    .args(["-qO-", "-T", "10", &url])
+                    .output()
+            })
+            .map_err(|e| format!("no curl/wget available ({e})"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "HTTP fetch failed (exit {:?})",
+                output.status.code()
+            ));
+        }
+        let body = String::from_utf8_lossy(&output.stdout);
+        let parsed = aura_core::parse_registry_tsv(&body);
+        if parsed.is_empty() {
+            return Err("empty registry response".into());
+        }
+        Ok(parsed)
+    }
+
+    fn download_hub_project(proj: &aura_core::HubProject) -> Result<String, String> {
+        let base_dir = if Path::new("/data/local/tmp").is_dir() {
+            "/data/local/tmp/aura-hub"
+        } else {
+            "/tmp/aura-hub"
+        };
+        std::fs::create_dir_all(base_dir).map_err(|e| e.to_string())?;
+        let safe_name: String = proj
+            .zip_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let file_name = if safe_name.ends_with(".zip") {
+            safe_name
+        } else {
+            format!("{safe_name}.zip")
+        };
+        let dest = format!("{base_dir}/{file_name}");
+
+        let status = std::process::Command::new("curl")
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "120",
+                "-o",
+                &dest,
+                &proj.download_url,
+            ])
+            .status()
+            .or_else(|_| {
+                std::process::Command::new("wget")
+                    .args(["-qO", &dest, &proj.download_url])
+                    .status()
+            })
+            .map_err(|e| format!("no curl/wget available ({e})"))?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&dest);
+            return Err(format!("download failed (exit {:?})", status.code()));
+        }
+        let meta = std::fs::metadata(&dest).map_err(|e| e.to_string())?;
+        if meta.len() < 128 {
+            let _ = std::fs::remove_file(&dest);
+            return Err("downloaded file is too small / invalid ZIP".into());
+        }
+        Ok(dest)
     }
 }
 

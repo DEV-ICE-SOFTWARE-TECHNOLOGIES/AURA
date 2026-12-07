@@ -6,6 +6,7 @@ use crate::installer::{InstallerSession, InstallerStep};
 use crate::kinetic_bg::KineticCanvas;
 use crate::layout::{Rect, Rotation, ShellMetrics};
 use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
+use crate::registry::{HubProject, default_hub_projects};
 use crate::renderer::render_shell_to_display_list;
 use crate::schema::{PackageKind, WizardManifest};
 use crate::telemetry::DeviceTelemetry;
@@ -65,6 +66,8 @@ pub enum UiAction {
     ToggleModule(usize),
     OpenTemplate(PackageKind),
     OpenZipPackage(usize),
+    RefreshOnlineHub,
+    InstallHubProject(usize),
     InstallerClose,
     InstallerNext,
     InstallerBack,
@@ -89,6 +92,8 @@ pub enum FrameOutcome {
     },
     VolumeChanged(u32),
     OpenZipPackage(String),
+    RefreshOnlineHub,
+    DownloadHubProject(HubProject),
     ExecuteLiveInstall {
         zip_path: String,
         manifest: Box<WizardManifest>,
@@ -138,6 +143,10 @@ pub struct AuraApp {
     pub exit_confirm_anim: Tween,
     /// Active multi-step AURA Universal Installer session (ROMs, Mods, Systemless Modules).
     pub installer: Option<InstallerSession>,
+    /// AURA Online Hub ecosystem projects (auto-synced from `registry/registry.tsv`).
+    pub hub_projects: Vec<HubProject>,
+    /// True once the Online Hub has been refreshed live over the network in this session.
+    pub hub_synced_online: bool,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
     pub nav_indicator: Tween,
     /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
@@ -205,6 +214,8 @@ impl AuraApp {
             exit_confirm_open: false,
             exit_confirm_anim: Tween::settled(0.0),
             installer: None,
+            hub_projects: default_hub_projects(),
+            hub_synced_online: false,
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
             tab_direction: 1.0,
@@ -902,6 +913,22 @@ impl AuraApp {
                 if let Some(path) = self.telemetry.downloads.get(idx).map(|d| d.path.clone()) {
                     self.emit_sound(SoundCue::TouchPluck);
                     return FrameOutcome::OpenZipPackage(path);
+                }
+                FrameOutcome::Idle
+            }
+            UiAction::RefreshOnlineHub => {
+                self.emit_sound(SoundCue::TouchPluck);
+                self.status_banner = Some("Syncing AURA Online Hub registry...".into());
+                FrameOutcome::RefreshOnlineHub
+            }
+            UiAction::InstallHubProject(idx) => {
+                if let Some(proj) = self.hub_projects.get(idx).cloned() {
+                    self.emit_sound(SoundCue::TouchPluck);
+                    self.status_banner = Some(format!(
+                        "Online Hub: {} ({} · {} MB)",
+                        proj.name, proj.tag, proj.size_mb
+                    ));
+                    return FrameOutcome::DownloadHubProject(proj);
                 }
                 FrameOutcome::Idle
             }

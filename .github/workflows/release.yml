@@ -82,7 +82,7 @@ jobs:
           cp target/aarch64-unknown-linux-musl/release/aura dist/aura-arm64
           ls -lh dist/aura-arm64
 
-      - name: Package versioned & latest dual-mode flashable ZIPs
+      - name: Package dual-mode flashable ZIP (VYYMMXX)
         env:
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
           RELEASE_VCODE: ${{ steps.ver.outputs.vcode }}
@@ -93,19 +93,17 @@ jobs:
           python3 - << 'PY'
           import os
           import re
-          import shutil
           import zipfile
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"]
           vcode = os.environ["RELEASE_VCODE"]
           stage = Path("packaging/flashable-zip")
-          out_latest = Path("dist/AURA-Universal-Installer-arm64.zip")
-          out_versioned = Path(f"dist/AURA-Universal-Installer-arm64-{tag}.zip")
+          out_zip = Path("dist/AURA-Universal-Installer-arm64.zip")
           lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "module.prop"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "aura"}
 
-          with zipfile.ZipFile(out_versioned, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for p in sorted(stage.rglob("*")):
                   if not p.is_file():
                       continue
@@ -127,11 +125,9 @@ jobs:
               zi.external_attr = 0o755 << 16
               zf.writestr(zi, bin_data, compress_type=zipfile.ZIP_DEFLATED)
 
-          shutil.copy2(out_versioned, out_latest)
-          print(f"[OK] Packaged {out_versioned} ({out_versioned.stat().st_size:,} bytes)")
-          print(f"[OK] Mirrored {out_latest}")
+          print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes) for {tag}")
           PY
-          (cd dist && sha256sum AURA-Universal-Installer-arm64-*.zip AURA-Universal-Installer-arm64.zip aura-arm64 > SHA256SUMS.txt)
+          (cd dist && sha256sum AURA-Universal-Installer-arm64.zip aura-arm64 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -140,7 +136,6 @@ jobs:
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
           gh release create "$RELEASE_TAG" \
-            "dist/AURA-Universal-Installer-arm64-${RELEASE_TAG}.zip" \
             "dist/AURA-Universal-Installer-arm64.zip" \
             "dist/aura-arm64" \
             "dist/SHA256SUMS.txt" \

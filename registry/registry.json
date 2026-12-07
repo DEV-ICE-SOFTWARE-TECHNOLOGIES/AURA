@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-07T21:55:00Z",
+  "count": 1,
+  "projects": [
+    {
+      "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA",
+      "name": "AURA Universal Runtime",
+      "owner": "DEV-ICE-SOFTWARE-TECHNOLOGIES",
+      "description": "All-in-One Universal Runtime for Android (IBM Design Language / Carbon v11) — Dual-Mode Recovery DRM/KMS & Magisk/KSU/APatch Installer.",
+      "template": "runtime",
+      "tag": "V261201",
+      "release_name": "AURA V261201",
+      "zip_name": "AURA-Universal-Installer-arm64.zip",
+      "download_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/AURA-Universal-Installer-arm64.zip",
+      "sha256_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/SHA256SUMS.txt",
+      "size_bytes": 1222832,
+      "size_mb": "1.2",
+      "stars": 1,
+      "topics": [
+        "android",
+        "aura-installer",
+        "aura-runtime",
+        "ibm-carbon",
+        "kernelsu",
+        "magisk",
+        "recovery",
+        "rust"
+      ],
+      "updated_at": "2026-12-07T21:55:00Z",
+      "homepage": "https://dev-ice-software-technologies.github.io/AURA/"
+    }
+  ]
+}
