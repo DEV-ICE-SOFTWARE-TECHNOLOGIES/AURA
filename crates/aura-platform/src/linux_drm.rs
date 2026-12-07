@@ -77,6 +77,8 @@ const DRM_FORMAT_ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
 const DRM_FORMAT_XBGR8888: u32 = fourcc(b'X', b'B', b'2', b'4');
 const DRM_FORMAT_ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
 const DRM_FORMAT_XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
+const DRM_FORMAT_RGBA8888: u32 = fourcc(b'R', b'A', b'2', b'4');
+const DRM_FORMAT_BGRA8888: u32 = fourcc(b'B', b'A', b'2', b'4');
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -421,7 +423,18 @@ fn proc_comm_is_blocked(pid: libc::pid_t) -> bool {
         return true;
     };
     let c = comm.trim();
-    c.is_empty() || c == "init" || c == "adbd" || c == "surfaceflinger" || c.contains("composer")
+    c.is_empty()
+        || c == "init"
+        || c == "adbd"
+        || c == "surfaceflinger"
+        || c.contains("composer")
+        || c == "sh"
+        || c == "ash"
+        || c == "bash"
+        || c == "busybox"
+        || c == "toybox"
+        || c == "updater"
+        || c == "update-binary"
 }
 
 fn read_ppid(pid: libc::pid_t) -> Option<libc::pid_t> {
@@ -857,19 +870,38 @@ impl DrmKmsBackend {
             plane_formats = fallback_formats;
         }
 
-        // Choose best pixel format: prefer zero-swap ABGR8888/XBGR8888 (matches tiny-skia [R,G,B,A] directly!)
-        let candidate_formats: [(u32, bool, &'static str); 4] = [
-            (DRM_FORMAT_ABGR8888, false, "ABGR8888"),
-            (DRM_FORMAT_XBGR8888, false, "XBGR8888"),
-            (DRM_FORMAT_ARGB8888, true, "ARGB8888"),
-            (DRM_FORMAT_XRGB8888, true, "XRGB8888"),
-        ];
+        // Choose best pixel format:
+        // On Samsung DPU / Google Tensor (exynos-drm), DRM_FORMAT_ABGR8888 (AB24) reverses
+        // channel order in hardware; DRM_FORMAT_RGBA8888 (RA24) matches tiny-skia [R,G,B,A]
+        // zero-swap 1:1 (true colors & true AMOLED black), with BGRA8888 (BA24) fallback.
+        let is_exynos_drm = Path::new("/sys/bus/platform/drivers/exynos-drm").exists();
+        let candidate_formats: [(u32, bool, &'static str); 4] = if is_exynos_drm {
+            [
+                (DRM_FORMAT_RGBA8888, false, "RGBA8888-exynos"),
+                (DRM_FORMAT_BGRA8888, true, "BGRA8888-exynos"),
+                (DRM_FORMAT_ABGR8888, false, "ABGR8888"),
+                (DRM_FORMAT_XRGB8888, true, "XRGB8888"),
+            ]
+        } else {
+            [
+                (DRM_FORMAT_ABGR8888, false, "ABGR8888"),
+                (DRM_FORMAT_XBGR8888, false, "XBGR8888"),
+                (DRM_FORMAT_ARGB8888, true, "ARGB8888"),
+                (DRM_FORMAT_XRGB8888, true, "XRGB8888"),
+            ]
+        };
         let (pixel_format, swap_rb, format_name) = if !plane_formats.is_empty() {
             candidate_formats
                 .iter()
                 .copied()
                 .find(|(fmt, _, _)| plane_formats.contains(fmt))
-                .unwrap_or((DRM_FORMAT_XRGB8888, true, "XRGB8888"))
+                .unwrap_or(if is_exynos_drm {
+                    (DRM_FORMAT_RGBA8888, false, "RGBA8888-exynos")
+                } else {
+                    (DRM_FORMAT_XRGB8888, true, "XRGB8888")
+                })
+        } else if is_exynos_drm {
+            (DRM_FORMAT_RGBA8888, false, "RGBA8888-exynos")
         } else {
             (DRM_FORMAT_ABGR8888, false, "ABGR8888")
         };

@@ -101,38 +101,32 @@ if [ ! -f "$AURA_BIN" ]; then
 fi
 chmod 0755 "$AURA_BIN"
 
-ui_print "- Launching AURA Recovery DRM/KMS Touch GUI..."
-(
-  unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
-  export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
-  exec "$AURA_BIN" run --theme g100 --backend recovery
-) > /tmp/aura_zip_recovery.log 2>&1
-RC=$?
+if [ "${AURA_GUI_DONE:-0}" != "1" ]; then
+  ui_print "- Launching AURA Recovery DRM/KMS Touch GUI..."
+  (
+    unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
+    export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
+    exec "$AURA_BIN" run --theme g100 --backend recovery
+  ) > /tmp/aura_zip_recovery.log 2>&1
+  RC=$?
 
-if [ "$RC" -ne 0 ]; then
-  ui_print "! AURA Recovery GUI exited with code $RC (see /tmp/aura_zip_recovery.log)."
-  ui_print "- Continuing systemless module installation..."
-else
-  ui_print "- AURA Recovery GUI session completed cleanly."
+  if [ "$RC" -ne 0 ]; then
+    ui_print "! AURA Recovery GUI exited with code $RC (see /tmp/aura_zip_recovery.log)."
+    ui_print "- Continuing systemless module installation..."
+  else
+    ui_print "- AURA Recovery GUI session completed cleanly."
+  fi
 fi
 export AURA_GUI_DONE=1
 
-# Install systemless Magisk / KernelSU / APatch module if /data/adb is mounted & decrypted
+# Install systemless Magisk / KernelSU / APatch module if /data/adb is mounted & decrypted.
+# NOTE: Never source /data/adb/magisk/util_functions.sh in Recovery (BOOTMODE=false):
+# its mount_partitions/install_module re-executes update-binary and over-mounts /system!
 if ! grep -q " /data " /proc/mounts 2>/dev/null; then
   mount /data 2>/dev/null || true
 fi
 
 if [ -d /data/adb ]; then
-  if [ -f /data/adb/magisk/util_functions.sh ]; then
-    ui_print "- Installing AURA module via Magisk util_functions.sh..."
-    . /data/adb/magisk/util_functions.sh
-    install_module
-    INST_RC=$?
-    rm -rf "$TMPDIR"
-    exit "$INST_RC"
-  fi
-
-  # Standalone KernelSU / APatch / decrypted Recovery installation
   mkdir -p /data/adb/modules
   MODPATH="/data/adb/modules/$MODID"
   rm -rf "$MODPATH"
