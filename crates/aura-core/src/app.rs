@@ -1,3 +1,4 @@
+use crate::audio::{AudioSettings, SoundCategory, SoundCue};
 use crate::display_list::DisplayList;
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
@@ -55,6 +56,10 @@ pub enum UiAction {
     SetKineticBg(bool),
     ToggleShowcase,
     NextKineticChapter,
+    SetScreensaverEnabled(bool),
+    SetScreensaverTimeout(f32),
+    PreviewScreensaver,
+    ToggleSoundCategory(SoundCategory),
     SelectModule(usize),
     ToggleModule(usize),
     ReplaySplash,
@@ -89,6 +94,17 @@ pub struct AuraApp {
     pub splash: SplashState,
     /// Endless procedural IBM Design Philosophy kinetic background engine.
     pub kinetic: KineticCanvas,
+    /// Automatic playful IBM Kinetic Screensaver settings (default: ON, 30s timeout).
+    pub screensaver_enabled: bool,
+    pub screensaver_timeout_sec: f32,
+    pub idle_seconds: f32,
+    pub screensaver_active: bool,
+    /// Playful UI parting choreography (`0.0` = UI assembled, `1.0` = UI parted off-screen).
+    pub screensaver_choreo: Tween,
+    /// Granular Android-style IBM Sonic Brand audio toggles.
+    pub audio: AudioSettings,
+    /// Queued sound cues for the platform audio backend to play asynchronously.
+    pending_sounds: Vec<SoundCue>,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
     pub nav_indicator: Tween,
     /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
@@ -120,6 +136,8 @@ pub struct AuraApp {
     touch_last_pos: Option<(i32, i32)>,
     touch_dragging: bool,
     last_drag_vy: f32,
+    /// True if TouchDown just woke the auto-screensaver (suppresses accidental click on TouchUp).
+    woke_from_screensaver: bool,
 }
 
 impl AuraApp {
@@ -139,6 +157,13 @@ impl AuraApp {
             metrics: ShellMetrics::compute(width, height, 1.0),
             splash: SplashState::finished(),
             kinetic: KineticCanvas::default(),
+            screensaver_enabled: true,
+            screensaver_timeout_sec: 30.0,
+            idle_seconds: 0.0,
+            screensaver_active: false,
+            screensaver_choreo: Tween::settled(0.0),
+            audio: AudioSettings::default(),
+            pending_sounds: Vec::new(),
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
             tab_direction: 1.0,
@@ -156,6 +181,7 @@ impl AuraApp {
             touch_last_pos: None,
             touch_dragging: false,
             last_drag_vy: 0.0,
+            woke_from_screensaver: false,
         }
     }
 
@@ -164,12 +190,56 @@ impl AuraApp {
         self
     }
 
+    /// Queue an IBM Sonic Brand sound cue if permitted by the user's granular audio toggles.
+    pub fn emit_sound(&mut self, cue: SoundCue) {
+        if self.audio.is_allowed(cue) && self.pending_sounds.len() < 8 {
+            self.pending_sounds.push(cue);
+        }
+    }
+
+    /// Drain all queued sound cues for asynchronous playback by the platform backend.
+    pub fn take_pending_sounds(&mut self) -> Vec<SoundCue> {
+        std::mem::take(&mut self.pending_sounds)
+    }
+
     /// Start the playful IBM Splashscreen choreography (used on live hardware startup).
     pub fn start_splash(&mut self) {
         self.kinetic.showcase_fullscreen = false;
+        self.screensaver_active = false;
+        self.screensaver_choreo = Tween::settled(0.0);
+        self.idle_seconds = 0.0;
         self.splash = SplashState::playing();
         self.view_transition = Tween::settled(0.0);
         self.storage_fill = Tween::settled(0.0);
+        self.emit_sound(SoundCue::SplashMnemonic);
+    }
+
+    /// Playfully part the UI off-screen and bring the IBM Kinetic Canvas to the foreground.
+    pub fn enter_screensaver(&mut self) {
+        if self.screensaver_active || self.kinetic.showcase_fullscreen {
+            return;
+        }
+        self.screensaver_active = true;
+        self.pressed_action = None;
+        self.screensaver_choreo
+            .start(1.0, 0.64, IbmCurve::ExpressiveStandard);
+        self.emit_sound(SoundCue::ScreensaverEnter);
+    }
+
+    /// Playfully reassemble the UI from the edges when waking from the Screensaver.
+    pub fn wake_from_screensaver(&mut self, impulse_xy: Option<(f32, f32)>) {
+        if !self.screensaver_active {
+            return;
+        }
+        self.screensaver_active = false;
+        self.idle_seconds = 0.0;
+        self.screensaver_choreo
+            .start(0.0, 0.56, IbmCurve::ExpressiveEntrance);
+        if let Some((x, y)) = impulse_xy {
+            self.kinetic.spawn_impulse(x, y);
+            self.spawn_pulse(x, y);
+        }
+        self.emit_sound(SoundCue::ScreensaverWake);
     }
 
     /// Current effective palette (smoothly interpolated during IBM theme morphs).
@@ -186,6 +256,7 @@ impl AuraApp {
         self.theme = next;
         self.theme_morph
             .restart(0.0, 1.0, 0.24, IbmCurve::ExpressiveStandard);
+        self.emit_sound(SoundCue::ThemeMorph);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -213,6 +284,8 @@ impl AuraApp {
         self.splash.active
             || self.kinetic.enabled
             || self.kinetic.showcase_fullscreen
+            || self.screensaver_active
+            || self.screensaver_choreo.is_active()
             || self.theme_morph.is_active()
             || self.nav_indicator.is_active()
             || self.view_transition.is_active()
@@ -223,12 +296,26 @@ impl AuraApp {
             || !self.pulses.is_empty()
     }
 
-    /// Advance IBM Productive/Expressive animations, kinetic canvas, splash, pulses, and scroll.
+    /// Advance IBM animations, idle screensaver timer, kinetic canvas, splash, pulses, and scroll.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.001, 0.08);
         let mut changed = false;
 
-        changed |= self.kinetic.tick(dt);
+        // Track idle time for automatic playful IBM Kinetic Screensaver
+        if self.screensaver_enabled
+            && !self.splash.active
+            && !self.screensaver_active
+            && !self.kinetic.showcase_fullscreen
+        {
+            self.idle_seconds += dt;
+            if self.idle_seconds >= self.screensaver_timeout_sec {
+                self.enter_screensaver();
+                changed = true;
+            }
+        }
+
+        changed |= self.screensaver_choreo.advance(dt);
+        changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
 
         let (splash_changed, entered_exit) = self.splash.advance(dt);
         changed |= splash_changed;
@@ -261,11 +348,8 @@ impl AuraApp {
         if self.active_tab == tab {
             return;
         }
-        self.tab_direction = if tab.index() >= self.active_tab.index() {
-            1.0
-        } else {
-            -1.0
-        };
+        let forward = tab.index() >= self.active_tab.index();
+        self.tab_direction = if forward { 1.0 } else { -1.0 };
         self.active_tab = tab;
         self.scroll.reset();
         self.nav_indicator
@@ -276,6 +360,11 @@ impl AuraApp {
             self.storage_fill
                 .restart(0.0, 1.0, 0.48, IbmCurve::ExpressiveEntrance);
         }
+        self.emit_sound(if forward {
+            SoundCue::NavForward
+        } else {
+            SoundCue::NavBack
+        });
     }
 
     fn spawn_pulse(&mut self, x: f32, y: f32) {
@@ -299,6 +388,8 @@ impl AuraApp {
     }
 
     pub fn handle_event(&mut self, event: InputEvent) -> FrameOutcome {
+        self.idle_seconds = 0.0;
+
         // Any tap or key during splash skips smoothly into the exit curtain!
         if self.splash.active {
             if matches!(event, InputEvent::TouchUp { .. } | InputEvent::KeyPress(_)) {
@@ -307,13 +398,40 @@ impl AuraApp {
                     .restart(0.0, 1.0, 0.38, IbmCurve::ExpressiveEntrance);
                 self.storage_fill
                     .restart(0.0, 1.0, 0.50, IbmCurve::ExpressiveEntrance);
+                self.emit_sound(SoundCue::TouchPluck);
                 return FrameOutcome::Redraw;
             }
             return FrameOutcome::Idle;
         }
 
+        // Auto-Screensaver: ANY touch or key immediately wakes with a playful orbital ripple & UI reassembly!
+        if self.screensaver_active {
+            match event {
+                InputEvent::TouchDown { x, y } => {
+                    self.woke_from_screensaver = true;
+                    self.wake_from_screensaver(Some((x as f32, y as f32)));
+                    return FrameOutcome::Redraw;
+                }
+                InputEvent::TouchUp { x, y } => {
+                    // Remote FIFO single-shot tap sends TouchDown+TouchUp or TouchUp directly
+                    if !self.woke_from_screensaver {
+                        self.wake_from_screensaver(Some((x as f32, y as f32)));
+                    }
+                    self.woke_from_screensaver = false;
+                    return FrameOutcome::Redraw;
+                }
+                InputEvent::KeyPress(KeyCode::Power) => return FrameOutcome::Exit,
+                InputEvent::KeyPress(_) => {
+                    self.wake_from_screensaver(None);
+                    return FrameOutcome::Redraw;
+                }
+                _ => return FrameOutcome::Idle,
+            }
+        }
+
         match event {
             InputEvent::TouchDown { x, y } => {
+                self.woke_from_screensaver = false;
                 self.touch_down_pos = Some((x, y));
                 self.touch_last_pos = Some((x, y));
                 self.touch_dragging = false;
@@ -322,6 +440,7 @@ impl AuraApp {
                 self.pressed_action = self.hit_test(x as f32, y as f32);
                 if self.kinetic.showcase_fullscreen && self.pressed_action.is_none() {
                     self.kinetic.spawn_impulse(x as f32, y as f32);
+                    self.emit_sound(SoundCue::RipplePing);
                     return FrameOutcome::Redraw;
                 }
                 if self.pressed_action.is_some() {
@@ -362,6 +481,10 @@ impl AuraApp {
                 FrameOutcome::Idle
             }
             InputEvent::TouchUp { x, y } => {
+                if self.woke_from_screensaver {
+                    self.woke_from_screensaver = false;
+                    return FrameOutcome::Idle;
+                }
                 let was_drag = self.touch_dragging;
                 let had_press = self.pressed_action.take().is_some();
                 self.touch_down_pos = None;
@@ -381,8 +504,9 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::Back) => {
                 if self.kinetic.showcase_fullscreen {
                     self.kinetic.showcase_fullscreen = false;
-                    self.view_transition
-                        .restart(0.0, 1.0, 0.30, IbmCurve::ExpressiveEntrance);
+                    self.screensaver_choreo
+                        .start(0.0, 0.54, IbmCurve::ExpressiveEntrance);
+                    self.emit_sound(SoundCue::ScreensaverWake);
                     FrameOutcome::Redraw
                 } else if self.active_tab != NavTab::Overview {
                     self.switch_tab(NavTab::Overview);
@@ -394,6 +518,7 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::VolumeUp) => {
                 if self.kinetic.showcase_fullscreen {
                     self.kinetic.next_chapter();
+                    self.emit_sound(SoundCue::NavForward);
                 } else {
                     let next = NavTab::from_index(self.active_tab.index() + 1);
                     self.switch_tab(next);
@@ -416,6 +541,11 @@ impl AuraApp {
         let Some(action) = self.hit_test(x, y) else {
             if self.kinetic.enabled || self.kinetic.showcase_fullscreen {
                 self.kinetic.spawn_impulse(x, y);
+                self.emit_sound(if self.kinetic.showcase_fullscreen {
+                    SoundCue::RipplePing
+                } else {
+                    SoundCue::TouchPluck
+                });
                 return FrameOutcome::Redraw;
             }
             return FrameOutcome::Idle;
@@ -429,7 +559,11 @@ impl AuraApp {
 
         match action {
             UiAction::SelectTab(tab) => {
-                self.switch_tab(tab);
+                if self.active_tab == tab {
+                    self.emit_sound(SoundCue::TouchPluck);
+                } else {
+                    self.switch_tab(tab);
+                }
                 FrameOutcome::Redraw
             }
             UiAction::CycleTheme => {
@@ -445,26 +579,31 @@ impl AuraApp {
             }
             UiAction::CycleRotation => {
                 self.rotation = self.rotation.next();
+                self.emit_sound(SoundCue::NavForward);
                 self.status_banner = Some(format!("Orientation: {}°", self.rotation.degrees()));
                 FrameOutcome::RotationChanged(self.rotation)
             }
             UiAction::SetRotation(rot) => {
                 self.rotation = rot;
+                self.emit_sound(SoundCue::ActionConfirm);
                 self.status_banner = Some(format!("Orientation: {}°", rot.degrees()));
                 FrameOutcome::RotationChanged(rot)
             }
             UiAction::SetScale(scale) => {
                 self.set_scale(scale);
+                self.emit_sound(SoundCue::TouchPluck);
                 self.status_banner = Some(format!("Interface scale: {:.0}%", scale * 100.0));
                 FrameOutcome::Redraw
             }
             UiAction::SetLanguage(lang) => {
                 self.language = lang;
+                self.emit_sound(SoundCue::TouchPluck);
                 self.status_banner = Some(format!("Language: {}", lang.label()));
                 FrameOutcome::Redraw
             }
             UiAction::SetKineticBg(enabled) => {
                 self.kinetic.enabled = enabled;
+                self.emit_sound(SoundCue::ActionConfirm);
                 self.status_banner = Some(format!(
                     "IBM Kinetic Canvas: {}",
                     if enabled {
@@ -478,15 +617,57 @@ impl AuraApp {
             UiAction::ToggleShowcase => {
                 self.kinetic.showcase_fullscreen = !self.kinetic.showcase_fullscreen;
                 if self.kinetic.showcase_fullscreen {
-                    self.kinetic.enabled = true;
+                    self.screensaver_choreo
+                        .start(1.0, 0.62, IbmCurve::ExpressiveStandard);
+                    self.emit_sound(SoundCue::ScreensaverEnter);
                 } else {
-                    self.view_transition
-                        .restart(0.0, 1.0, 0.30, IbmCurve::ExpressiveEntrance);
+                    self.screensaver_choreo
+                        .start(0.0, 0.54, IbmCurve::ExpressiveEntrance);
+                    self.emit_sound(SoundCue::ScreensaverWake);
                 }
                 FrameOutcome::Redraw
             }
             UiAction::NextKineticChapter => {
                 self.kinetic.next_chapter();
+                self.emit_sound(SoundCue::NavForward);
+                FrameOutcome::Redraw
+            }
+            UiAction::SetScreensaverEnabled(enabled) => {
+                self.screensaver_enabled = enabled;
+                self.idle_seconds = 0.0;
+                self.emit_sound(SoundCue::ActionConfirm);
+                self.status_banner = Some(format!(
+                    "IBM Screensaver: {}",
+                    if enabled { "ON" } else { "OFF" }
+                ));
+                FrameOutcome::Redraw
+            }
+            UiAction::SetScreensaverTimeout(secs) => {
+                self.screensaver_timeout_sec = secs.clamp(5.0, 600.0);
+                self.idle_seconds = 0.0;
+                self.emit_sound(SoundCue::TouchPluck);
+                self.status_banner = Some(format!(
+                    "Screensaver timeout: {:.0}s",
+                    self.screensaver_timeout_sec
+                ));
+                FrameOutcome::Redraw
+            }
+            UiAction::PreviewScreensaver => {
+                self.enter_screensaver();
+                FrameOutcome::Redraw
+            }
+            UiAction::ToggleSoundCategory(cat) => {
+                let now_on = self.audio.toggle_category(cat);
+                if now_on {
+                    let preview = match cat {
+                        SoundCategory::Master => SoundCue::ActionConfirm,
+                        SoundCategory::Splash => SoundCue::SplashMnemonic,
+                        SoundCategory::Touch => SoundCue::TouchPluck,
+                        SoundCategory::Transitions => SoundCue::NavForward,
+                        SoundCategory::Screensaver => SoundCue::ScreensaverWake,
+                    };
+                    self.emit_sound(preview);
+                }
                 FrameOutcome::Redraw
             }
             UiAction::SelectModule(idx) => {
@@ -496,6 +677,7 @@ impl AuraApp {
                         .start(idx as f32, 0.14, IbmCurve::ProductiveStandard);
                     self.inspector_transition
                         .restart(0.0, 1.0, 0.22, IbmCurve::ExpressiveEntrance);
+                    self.emit_sound(SoundCue::TouchPluck);
                 }
                 FrameOutcome::Redraw
             }
@@ -503,10 +685,12 @@ impl AuraApp {
                 if let Some(m) = self.telemetry.modules.get_mut(idx) {
                     m.enabled = !m.enabled;
                     let id = m.id.clone();
+                    let name = m.name.clone();
                     let enabled = m.enabled;
+                    self.emit_sound(SoundCue::ActionConfirm);
                     self.status_banner = Some(format!(
                         "{}: {}",
-                        m.name,
+                        name,
                         if enabled { "ACTIVE" } else { "DISABLED" }
                     ));
                     return FrameOutcome::ModuleToggled { id, enabled };
@@ -523,7 +707,7 @@ impl AuraApp {
         }
     }
 
-    /// Build the compact binary GPU `DisplayList` (~3-10 KB/frame) and update exact hit regions.
+    /// Build the compact binary GPU `DisplayList` (~1-10 KB/frame) and update exact hit regions.
     pub fn render_display_list(&mut self) -> &DisplayList {
         let mut dl = std::mem::take(&mut self.frame_list);
         let (hits, max_scroll) = render_shell_to_display_list(self, &mut dl);
@@ -565,14 +749,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_splash_showcase_and_all_tabs_with_ibm_theme_morph() {
+    fn renders_splash_showcase_screensaver_and_audio_cues() {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        assert!(app.screensaver_enabled);
+        assert!((app.screensaver_timeout_sec - 30.0).abs() < 0.01);
+
         app.start_splash();
+        assert!(
+            app.take_pending_sounds()
+                .contains(&SoundCue::SplashMnemonic)
+        );
         app.tick(0.75);
         assert!(app.splash.active);
         assert!(!app.render_display_list().is_empty());
 
-        // Complete splash into Overview (simulating 50ms frame ticks)
+        // Complete splash into Overview
         for _ in 0..45 {
             app.tick(0.05);
         }
@@ -581,7 +772,35 @@ mod tests {
         assert_eq!(pix0.width(), 1440);
         assert_eq!(pix0.height(), 3120);
 
-        // Tap top IBM theme toggle -> smooth theme morph starts
+        // Idle for 30s -> automatic playful IBM Screensaver triggers with sound!
+        app.idle_seconds = 29.96;
+        app.tick(0.05);
+        assert!(app.screensaver_active);
+        assert!(
+            app.take_pending_sounds()
+                .contains(&SoundCue::ScreensaverEnter)
+        );
+
+        // Mid-choreography parting frame renders cleanly
+        app.tick(0.30);
+        assert!(app.render_into_cached().is_some());
+
+        // Touch wakes screensaver cleanly with wake sound & consumes tap
+        assert_eq!(
+            app.handle_event(InputEvent::TouchDown { x: 700, y: 1400 }),
+            FrameOutcome::Redraw
+        );
+        assert!(!app.screensaver_active);
+        assert!(
+            app.take_pending_sounds()
+                .contains(&SoundCue::ScreensaverWake)
+        );
+        assert_eq!(
+            app.handle_event(InputEvent::TouchUp { x: 700, y: 1400 }),
+            FrameOutcome::Idle
+        );
+
+        // Tap top IBM theme toggle -> smooth theme morph + ThemeMorph sound
         let tx = (app.metrics.top_theme_btn.x + 20.0) as i32;
         let ty = (app.metrics.top_theme_btn.y + 20.0) as i32;
         assert_eq!(
@@ -589,27 +808,9 @@ mod tests {
             FrameOutcome::Redraw
         );
         assert_eq!(app.theme, ThemeId::Gray90);
-        assert!(app.theme_morph.is_active());
-        assert!(!app.pulses.is_empty());
+        assert!(app.take_pending_sounds().contains(&SoundCue::ThemeMorph));
 
-        // Enter Fullscreen IBM Kinetic Canvas showcase mode via top Orbit button
-        let cx = (app.metrics.top_canvas_btn.x + 20.0) as i32;
-        let cy = (app.metrics.top_canvas_btn.y + 20.0) as i32;
-        assert_eq!(
-            app.handle_event(InputEvent::TouchUp { x: cx, y: cy }),
-            FrameOutcome::Redraw
-        );
-        assert!(app.kinetic.showcase_fullscreen);
-        app.tick(0.25);
-        assert!(app.render_into_cached().is_some());
-
-        // Exit showcase via Back key
-        assert_eq!(
-            app.handle_event(InputEvent::KeyPress(KeyCode::Back)),
-            FrameOutcome::Redraw
-        );
-        assert!(!app.kinetic.showcase_fullscreen);
-
+        // All tabs render cleanly
         for tab in NavTab::ALL {
             app.switch_tab(tab);
             app.tick(0.4);

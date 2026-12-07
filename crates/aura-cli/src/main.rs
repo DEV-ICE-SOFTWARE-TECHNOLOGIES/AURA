@@ -141,6 +141,9 @@ mod live_linux {
         app.theme_from = theme.palette();
         app.rotation = rotation;
         app.start_splash();
+        for cue in app.take_pending_sounds() {
+            display.play_sound(cue);
+        }
 
         println!(
             "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, mode=GPU-DisplayList)",
@@ -214,6 +217,9 @@ mod live_linux {
             }
 
             if dirty {
+                for cue in app.take_pending_sounds() {
+                    display.play_sound(cue);
+                }
                 let dl = app.render_display_list();
                 let dl_bytes = dl.as_bytes().len();
                 display

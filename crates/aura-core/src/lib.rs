@@ -3,6 +3,7 @@
 //! Inspired by amarullz's AROMA Installer. Clean-room Rust implementation (MIT OR Apache-2.0).
 
 pub mod app;
+pub mod audio;
 pub mod display_list;
 pub mod i18n;
 pub mod icons;
@@ -17,6 +18,7 @@ pub mod theme;
 pub mod typography;
 
 pub use app::{AuraApp, FrameOutcome, NavTab, UiAction};
+pub use audio::{AudioSettings, SAMPLE_RATE, SoundCategory, SoundCue, synthesize_cue_pcm16_le};
 pub use display_list::DisplayList;
 pub use i18n::{Language, Strings};
 pub use icons::CarbonIcon;

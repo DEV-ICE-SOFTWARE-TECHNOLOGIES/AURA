@@ -12,7 +12,9 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::ptr;
 
-use aura_core::{DisplayList, FontFace, Rotation, embedded_font_bytes};
+use aura_core::{
+    DisplayList, FontFace, Rotation, SoundCue, embedded_font_bytes, synthesize_cue_pcm16_le,
+};
 use tiny_skia::Pixmap;
 
 use crate::rotation::{blit_rotated_rgba, logical_dimensions};
@@ -115,7 +117,7 @@ impl AndroidBridgeDisplay {
             .map_err(|_| PlatformError::Display("invalid bridge height".into()))?;
         let refresh_hz: u32 = parts[2].parse().unwrap_or(60);
 
-        Ok(Self {
+        let mut bridge = Self {
             child,
             stdin,
             stdout,
@@ -125,7 +127,30 @@ impl AndroidBridgeDisplay {
             phys_h,
             refresh_hz,
             rotation: Rotation::Deg0,
-        })
+        };
+        bridge.preload_ibm_sounds();
+        Ok(bridge)
+    }
+
+    /// Synthesize and preload all IBM Sonic Brand 48 kHz PCM cues once into AuraBridge AudioTrack pool.
+    fn preload_ibm_sounds(&mut self) {
+        for cue in SoundCue::ALL {
+            let pcm = synthesize_cue_pcm16_le(cue);
+            let mut hdr = [0u8; 6];
+            hdr[0] = b'A';
+            hdr[1] = cue.id();
+            hdr[2..6].copy_from_slice(&(pcm.len() as u32).to_le_bytes());
+            if self.stdin.write_all(&hdr).is_err() || self.stdin.write_all(&pcm).is_err() {
+                break;
+            }
+        }
+        let _ = self.stdin.flush();
+    }
+
+    /// Fire-and-forget asynchronous playback of a preloaded IBM Sonic Brand cue (zero frame stall).
+    pub fn play_sound(&mut self, cue: SoundCue) {
+        let _ = self.stdin.write_all(&[b'P', cue.id()]);
+        let _ = self.stdin.flush();
     }
 
     pub fn physical_dimensions(&self) -> (u32, u32) {

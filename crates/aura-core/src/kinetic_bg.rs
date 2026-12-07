@@ -75,18 +75,13 @@ impl Default for KineticCanvas {
 }
 
 impl KineticCanvas {
-    pub fn tick(&mut self, dt: f32) -> bool {
-        if !self.enabled && !self.showcase_fullscreen && self.impulses.is_empty() {
+    pub fn tick(&mut self, dt: f32, foreground_blend: f32) -> bool {
+        let fg = foreground_blend.clamp(0.0, 1.0);
+        if !self.enabled && !self.showcase_fullscreen && fg <= 0.002 && self.impulses.is_empty() {
             return false;
         }
         self.time += dt as f64;
-        let target = if self.showcase_fullscreen { 1.0 } else { 0.0 };
-        let diff = target - self.showcase_blend;
-        if diff.abs() > 0.002 {
-            self.showcase_blend += diff * (dt * 7.5).min(1.0);
-        } else {
-            self.showcase_blend = target;
-        }
+        self.showcase_blend = fg;
         for imp in &mut self.impulses {
             imp.elapsed += dt;
         }
@@ -128,11 +123,12 @@ impl KineticCanvas {
         pal: Palette,
         is_dark: bool,
     ) {
-        if !self.enabled && !self.showcase_fullscreen {
+        if !self.enabled && self.showcase_blend <= 0.005 {
             return;
         }
-        // Subtle ambient intensity behind UI chrome; full IBM film intensity in Showcase mode.
-        let intensity = 0.34 + 0.66 * self.showcase_blend;
+        // Subtle ambient intensity behind UI chrome; full IBM film intensity in Screensaver / Showcase.
+        let base_amb = if self.enabled { 0.34 } else { 0.0 };
+        let intensity = base_amb + (1.0 - base_amb) * self.showcase_blend;
         let t = self.time as f32;
 
         // Authentic IBM Design video palette: IBM Blue 60 + crisp monochrome ink + subtle Cyan 40 accents

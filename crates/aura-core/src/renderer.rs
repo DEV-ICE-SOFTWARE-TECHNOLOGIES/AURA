@@ -11,6 +11,7 @@
 use tiny_skia::Pixmap;
 
 use crate::app::{AuraApp, NavTab, UiAction};
+use crate::audio::SoundCategory;
 use crate::display_list::DisplayList;
 use crate::i18n::Language;
 use crate::icons::{CarbonIcon, draw_icon};
@@ -53,7 +54,7 @@ pub fn render_shell_to_display_list(
     let mut max_scroll = 0.0f32;
 
     if !splash_opaque {
-        // 0. Endless Generative IBM Design Philosophy Kinetic Canvas behind the UI
+        // 0. Endless Generative IBM Design Philosophy Kinetic Canvas behind/in front of the UI
         app.kinetic.render(
             dl,
             m.width as f32,
@@ -63,27 +64,33 @@ pub fn render_shell_to_display_list(
             app.theme.is_dark(),
         );
 
-        let ui_alpha = (1.0 - app.kinetic.showcase_blend).clamp(0.0, 1.0);
-        if app.kinetic.showcase_fullscreen && ui_alpha <= 0.05 {
-            render_showcase_hud(dl, app, pal, &mut hits);
-        } else {
+        let ss = app.screensaver_choreo.value().clamp(0.0, 1.0);
+        let ui_visible = ss < 0.995;
+
+        if ui_visible {
             let scroll_y = app.scroll.offset;
 
-            // 1. Main scrollable content view (clipped cleanly on both GPU & CPU)
+            // 1. Main scrollable content view (parts playfully outward when ss > 0!)
             dl.push_clip(m.content_viewport);
             let content_total_h = match app.active_tab {
                 NavTab::Overview => {
-                    render_overview(dl, app, pal, scroll_y, clip_content, &mut hits)
+                    render_overview(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
                 }
-                NavTab::Modules => render_modules(dl, app, pal, scroll_y, clip_content, &mut hits),
-                NavTab::Rescue => render_rescue(dl, app, pal, scroll_y, clip_content, &mut hits),
-                NavTab::System => render_system(dl, app, pal, scroll_y, clip_content, &mut hits),
+                NavTab::Modules => {
+                    render_modules(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
+                }
+                NavTab::Rescue => {
+                    render_rescue(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
+                }
+                NavTab::System => {
+                    render_system(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
+                }
             };
             dl.pop_clip();
             max_scroll = (content_total_h - m.content_viewport.h).max(0.0);
 
             // 2. Crisp Carbon scrollbar indicator when scrollable
-            if max_scroll > 4.0 {
+            if max_scroll > 4.0 && ss < 0.2 {
                 let sb_w = (3.0 * dp).max(2.0);
                 let track_h = m.content_viewport.h - 16.0 * dp;
                 let thumb_h =
@@ -97,21 +104,27 @@ pub fn render_shell_to_display_list(
                         sb_w,
                         thumb_h,
                     ),
-                    pal.border_strong,
+                    alpha_scale(pal.border_strong, 1.0 - ss * 5.0),
                 );
             }
 
-            // 3. IBM Carbon UI Shell Navigation (Bottom Bar / Left Rail / Expanded Side Nav)
-            render_navigation(dl, app, pal, &mut hits);
+            // 3. IBM Carbon UI Shell Navigation (glides smoothly off-screen during Screensaver)
+            render_navigation(dl, app, pal, ss, &mut hits);
 
-            // 4. IBM Carbon UI Shell Top Header (always Gray 100 `#161616` per IBM Carbon spec)
-            render_top_shell(dl, app, pal, &mut hits);
+            // 4. IBM Carbon UI Shell Top Header (glides upward off-screen during Screensaver)
+            render_top_shell(dl, app, pal, ss, &mut hits);
 
             // 5. Playful IBM geometric touch feedback pulses
             draw_touch_pulses(dl, app, dp);
+        }
 
+        // Foreground HUD once UI has playfully parted out of the way
+        if ss > 0.55 {
+            let hud_k = ((ss - 0.55) / 0.45).clamp(0.0, 1.0);
             if app.kinetic.showcase_fullscreen {
-                render_showcase_hud(dl, app, pal, &mut hits);
+                render_showcase_hud(dl, app, pal, hud_k, &mut hits);
+            } else if app.screensaver_active {
+                render_screensaver_signature(dl, app, pal, hud_k);
             }
         }
     }
@@ -140,11 +153,46 @@ fn card_surface(pal: Palette, app: &AuraApp) -> Rgba {
     }
 }
 
+/// Ultra-minimal, gently breathing gallery caption for the automatic IBM Kinetic Screensaver.
+fn render_screensaver_signature(dl: &mut DisplayList, app: &AuraApp, pal: Palette, hud_k: f32) {
+    let m = app.metrics;
+    let w = m.width as f32;
+    let h = m.height as f32;
+    let dp = m.dp;
+    let s = app.strings();
+    let rise = (1.0 - hud_k) * (24.0 * dp);
+    let breathe = 0.50 + 0.40 * ((app.kinetic.time as f32) * 1.35).sin().abs();
+
+    let ch_lbl = format!("AURA · {}", app.kinetic.current_chapter_name());
+    let lsz = (11.5 * dp).round();
+    let cw = measure_text(&ch_lbl, FontFace::PlexMonoRegular, lsz);
+    dl.draw_text(
+        &ch_lbl,
+        (w - cw) * 0.5,
+        h - (66.0 * dp) + rise,
+        FontFace::PlexMonoRegular,
+        lsz,
+        alpha_scale(pal.link_primary, hud_k * 0.85),
+    );
+
+    let hsz = (10.5 * dp).round();
+    let hw = measure_text(s.screensaver_wake_hint, FontFace::PlexMonoRegular, hsz);
+    dl.draw_text(
+        s.screensaver_wake_hint,
+        (w - hw) * 0.5,
+        h - (44.0 * dp) + rise,
+        FontFace::PlexMonoRegular,
+        hsz,
+        alpha_scale(pal.text_helper, hud_k * breathe),
+    );
+}
+
 /// Minimal translucent IBM Carbon HUD pills shown in Fullscreen Kinetic Canvas showcase mode.
 fn render_showcase_hud(
     dl: &mut DisplayList,
     app: &AuraApp,
     pal: Palette,
+    hud_k: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) {
     let m = app.metrics;
@@ -154,11 +202,12 @@ fn render_showcase_hud(
     let s = app.strings();
     let pad = (16.0 * dp).round();
     let hud_h = (44.0 * dp).round();
-    let hud_y = h - pad - hud_h;
+    let slide = (1.0 - hud_k) * (hud_h + pad * 2.0);
+    let hud_y = h - pad - hud_h + slide;
     let hud_bg = if app.theme.is_dark() {
-        ibm::GRAY_100.with_alpha(204)
+        alpha_scale(ibm::GRAY_100.with_alpha(204), hud_k)
     } else {
-        ibm::WHITE.with_alpha(214)
+        alpha_scale(ibm::WHITE.with_alpha(214), hud_k)
     };
 
     // Bottom-left: Live Chapter pill (tap to skip immediately to next IBM generative chapter)
@@ -167,10 +216,14 @@ fn render_showcase_hud(
     let ch_w = (measure_text(&ch_lbl, FontFace::PlexMonoRegular, lsz) + 28.0 * dp).min(w * 0.56);
     let ch_rect = Rect::new(pad, hud_y, ch_w, hud_h);
     dl.fill_rect(ch_rect, hud_bg);
-    dl.stroke_rect(ch_rect, (1.0 * dp).max(1.0), pal.border_subtle);
+    dl.stroke_rect(
+        ch_rect,
+        (1.0 * dp).max(1.0),
+        alpha_scale(pal.border_subtle, hud_k),
+    );
     dl.fill_rect(
         Rect::new(ch_rect.x, ch_rect.y, (3.0 * dp).round(), ch_rect.h),
-        pal.interactive,
+        alpha_scale(pal.interactive, hud_k),
     );
     dl.draw_text(
         &truncate_to_width(&ch_lbl, FontFace::PlexMonoRegular, lsz, ch_w - 22.0 * dp),
@@ -178,9 +231,11 @@ fn render_showcase_hud(
         ch_rect.y + ((ch_rect.h - lsz * 1.25) * 0.5).round(),
         FontFace::PlexMonoRegular,
         lsz,
-        pal.text_primary,
+        alpha_scale(pal.text_primary, hud_k),
     );
-    hits.push((ch_rect, UiAction::NextKineticChapter));
+    if hud_k > 0.5 {
+        hits.push((ch_rect, UiAction::NextKineticChapter));
+    }
 
     // Bottom-right: Return to AURA UI button
     let ret_sz = (12.5 * dp).round();
@@ -190,11 +245,14 @@ fn render_showcase_hud(
     let pressed = app.pressed_action.as_ref() == Some(&UiAction::ToggleShowcase);
     dl.fill_rect(
         ret_rect,
-        if pressed {
-            pal.interactive_hover
-        } else {
-            pal.interactive
-        },
+        alpha_scale(
+            if pressed {
+                pal.interactive_hover
+            } else {
+                pal.interactive
+            },
+            hud_k,
+        ),
     );
     dl.draw_text(
         &truncate_to_width(
@@ -207,7 +265,7 @@ fn render_showcase_hud(
         ret_rect.y + ((ret_rect.h - ret_sz * 1.25) * 0.5).round(),
         FontFace::PlexSansMedium,
         ret_sz,
-        pal.text_on_color,
+        alpha_scale(pal.text_on_color, hud_k),
     );
     let isz = (16.0 * dp).round();
     draw_icon(
@@ -216,15 +274,21 @@ fn render_showcase_hud(
         ret_rect.x + ret_rect.w - isz - 10.0 * dp,
         ret_rect.y + ((ret_rect.h - isz) * 0.5).round(),
         isz,
-        pal.text_on_color,
+        alpha_scale(pal.text_on_color, hud_k),
     );
-    hits.push((ret_rect, UiAction::ToggleShowcase));
+    if hud_k > 0.5 {
+        hits.push((ret_rect, UiAction::ToggleShowcase));
+    }
 
     // Top-right minimal IBM Theme cycle button (test all 4 IBM Carbon palettes in Showcase!)
     let t_sz = (42.0 * dp).round();
-    let t_rect = Rect::new(w - pad - t_sz, pad, t_sz, t_sz);
+    let t_rect = Rect::new(w - pad - t_sz, pad - slide, t_sz, t_sz);
     dl.fill_rect(t_rect, hud_bg);
-    dl.stroke_rect(t_rect, (1.0 * dp).max(1.0), pal.border_subtle);
+    dl.stroke_rect(
+        t_rect,
+        (1.0 * dp).max(1.0),
+        alpha_scale(pal.border_subtle, hud_k),
+    );
     let t_isz = (18.0 * dp).round();
     draw_icon(
         dl,
@@ -232,9 +296,11 @@ fn render_showcase_hud(
         t_rect.x + ((t_rect.w - t_isz) * 0.5).round(),
         t_rect.y + ((t_rect.h - t_isz) * 0.5).round(),
         t_isz,
-        pal.text_primary,
+        alpha_scale(pal.text_primary, hud_k),
     );
-    hits.push((t_rect, UiAction::CycleTheme));
+    if hud_k > 0.5 {
+        hits.push((t_rect, UiAction::CycleTheme));
+    }
 }
 
 /// Playful IBM Design Language Splashscreen:
@@ -545,19 +611,27 @@ fn render_top_shell(
     dl: &mut DisplayList,
     app: &AuraApp,
     _pal: Palette,
+    ss: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) {
     let m = app.metrics;
     let dp = m.dp;
-    let bar = m.top_bar;
-    dl.fill_rect(bar, ibm::GRAY_100);
+    let dy = -ss * (m.top_bar.h + 18.0 * dp);
+    let alpha = (1.0 - ss * 0.9).clamp(0.0, 1.0);
+    let bar = Rect::new(m.top_bar.x, m.top_bar.y + dy, m.top_bar.w, m.top_bar.h);
+    dl.fill_rect(bar, alpha_scale(ibm::GRAY_100, alpha));
     dl.fill_rect(
-        Rect::new(0.0, bar.h - (1.0 * dp).max(1.0), bar.w, (1.0 * dp).max(1.0)),
-        ibm::GRAY_80,
+        Rect::new(
+            0.0,
+            bar.y + bar.h - (1.0 * dp).max(1.0),
+            bar.w,
+            (1.0 * dp).max(1.0),
+        ),
+        alpha_scale(ibm::GRAY_80, alpha),
     );
 
     let title_sz = (15.0 * dp).round();
-    let text_y = ((bar.h - title_sz * 1.25) * 0.5).round();
+    let text_y = bar.y + ((bar.h - title_sz * 1.25) * 0.5).round();
     let x0 = (16.0 * dp).round();
     dl.draw_text(
         "DEV-ICE",
@@ -565,7 +639,7 @@ fn render_top_shell(
         text_y,
         FontFace::PlexSansRegular,
         title_sz,
-        ibm::GRAY_30,
+        alpha_scale(ibm::GRAY_30, alpha),
     );
     let x1 = x0 + measure_text("DEV-ICE", FontFace::PlexSansRegular, title_sz) + 6.0 * dp;
     dl.draw_text(
@@ -574,7 +648,7 @@ fn render_top_shell(
         text_y,
         FontFace::PlexSansMedium,
         title_sz,
-        ibm::WHITE,
+        alpha_scale(ibm::WHITE, alpha),
     );
     let x2 = x1 + measure_text("AURA", FontFace::PlexSansMedium, title_sz);
 
@@ -597,24 +671,24 @@ fn render_top_shell(
         dl.fill_rect(
             Rect::new(
                 div_x,
-                (14.0 * dp).round(),
+                bar.y + (14.0 * dp).round(),
                 (1.0 * dp).max(1.0),
                 m.top_bar.h - 28.0 * dp,
             ),
-            ibm::GRAY_70,
+            alpha_scale(ibm::GRAY_70, alpha),
         );
         dl.draw_text(
             &meta,
             div_x + 12.0 * dp,
-            ((m.top_bar.h - meta_sz * 1.25) * 0.5).round(),
+            bar.y + ((m.top_bar.h - meta_sz * 1.25) * 0.5).round(),
             FontFace::PlexMonoRegular,
             meta_sz,
-            ibm::GRAY_30,
+            alpha_scale(ibm::GRAY_30, alpha),
         );
     }
 
     let icon_sz = (20.0 * dp).round();
-    for (rect, icon, action, color) in [
+    for (orig_rect, icon, action, color) in [
         (
             m.top_canvas_btn,
             CarbonIcon::Orbit,
@@ -644,13 +718,14 @@ fn render_top_shell(
             ibm::RED_50,
         ),
     ] {
+        let rect = Rect::new(orig_rect.x, orig_rect.y + dy, orig_rect.w, orig_rect.h);
         let pressed = app.pressed_action.as_ref() == Some(&action);
         if pressed {
-            dl.fill_rect(rect, ibm::GRAY_80);
+            dl.fill_rect(rect, alpha_scale(ibm::GRAY_80, alpha));
         }
         dl.fill_rect(
-            Rect::new(rect.x, 0.0, (1.0 * dp).max(1.0), rect.h),
-            ibm::GRAY_80,
+            Rect::new(rect.x, rect.y, (1.0 * dp).max(1.0), rect.h),
+            alpha_scale(ibm::GRAY_80, alpha),
         );
         draw_icon(
             dl,
@@ -658,9 +733,11 @@ fn render_top_shell(
             rect.x + ((rect.w - icon_sz) * 0.5).round(),
             rect.y + ((rect.h - icon_sz) * 0.5).round(),
             icon_sz,
-            color,
+            alpha_scale(color, alpha),
         );
-        hits.push((rect, action));
+        if ss < 0.25 {
+            hits.push((rect, action));
+        }
     }
 }
 
@@ -668,29 +745,38 @@ fn render_navigation(
     dl: &mut DisplayList,
     app: &AuraApp,
     pal: Palette,
+    ss: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) {
     let m = app.metrics;
     let dp = m.dp;
     let s = app.strings();
+    let alpha = (1.0 - ss * 0.9).clamp(0.0, 1.0);
+    let (nx, ny) = match m.nav_placement {
+        NavPlacement::BottomBar => (0.0, ss * (m.nav_bar.h + 24.0 * dp)),
+        NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
+            (-ss * (m.nav_bar.w + 24.0 * dp), 0.0)
+        }
+    };
+    let nav_bar = Rect::new(m.nav_bar.x + nx, m.nav_bar.y + ny, m.nav_bar.w, m.nav_bar.h);
 
-    dl.fill_rect(m.nav_bar, pal.layer_01.with_alpha(242));
+    dl.fill_rect(nav_bar, alpha_scale(pal.layer_01.with_alpha(242), alpha));
     match m.nav_placement {
         NavPlacement::BottomBar => {
             dl.fill_rect(
-                Rect::new(m.nav_bar.x, m.nav_bar.y, m.nav_bar.w, (1.0 * dp).max(1.0)),
-                pal.border_subtle,
+                Rect::new(nav_bar.x, nav_bar.y, nav_bar.w, (1.0 * dp).max(1.0)),
+                alpha_scale(pal.border_subtle, alpha),
             );
         }
         NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
             dl.fill_rect(
                 Rect::new(
-                    m.nav_bar.x + m.nav_bar.w - (1.0 * dp).max(1.0),
-                    m.nav_bar.y,
+                    nav_bar.x + nav_bar.w - (1.0 * dp).max(1.0),
+                    nav_bar.y,
                     (1.0 * dp).max(1.0),
-                    m.nav_bar.h,
+                    nav_bar.h,
                 ),
-                pal.border_subtle,
+                alpha_scale(pal.border_subtle, alpha),
             );
         }
     }
@@ -701,7 +787,11 @@ fn render_navigation(
         (NavTab::Rescue, s.nav_rescue, CarbonIcon::Rescue),
         (NavTab::System, s.nav_system, CarbonIcon::Settings),
     ];
-    let rects = m.nav_item_rects(tabs.len());
+    let rects: Vec<Rect> = m
+        .nav_item_rects(tabs.len())
+        .into_iter()
+        .map(|r| Rect::new(r.x + nx, r.y + ny, r.w, r.h))
+        .collect();
 
     let pos = app
         .nav_indicator
@@ -718,20 +808,26 @@ fn render_navigation(
         let active = app.active_tab == *tab;
         let pressed = app.pressed_action.as_ref() == Some(&UiAction::SelectTab(*tab));
         if pressed {
-            dl.fill_rect(*rect, pal.layer_hover);
+            dl.fill_rect(*rect, alpha_scale(pal.layer_hover, alpha));
         } else if active {
-            dl.fill_rect(*rect, pal.layer_selected);
+            dl.fill_rect(*rect, alpha_scale(pal.layer_selected, alpha));
         }
-        let fg = if active {
-            pal.text_primary
-        } else {
-            pal.text_secondary
-        };
-        let icon_color = if active {
-            pal.link_primary
-        } else {
-            pal.text_secondary
-        };
+        let fg = alpha_scale(
+            if active {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+            alpha,
+        );
+        let icon_color = alpha_scale(
+            if active {
+                pal.link_primary
+            } else {
+                pal.text_secondary
+            },
+            alpha,
+        );
 
         match m.nav_placement {
             NavPlacement::BottomBar => {
@@ -809,17 +905,25 @@ fn render_navigation(
                 );
             }
         }
-        hits.push((*rect, UiAction::SelectTab(*tab)));
+        if ss < 0.25 {
+            hits.push((*rect, UiAction::SelectTab(*tab)));
+        }
     }
 
     match m.nav_placement {
         NavPlacement::BottomBar => {
             let ix = ra.x + (rb.x - ra.x) * frac;
-            dl.fill_rect(Rect::new(ix, ra.y, ra.w, ind_thick), pal.interactive);
+            dl.fill_rect(
+                Rect::new(ix, ra.y, ra.w, ind_thick),
+                alpha_scale(pal.interactive, alpha),
+            );
         }
         NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
             let iy = ra.y + (rb.y - ra.y) * frac;
-            dl.fill_rect(Rect::new(ra.x, iy, ind_thick, ra.h), pal.interactive);
+            dl.fill_rect(
+                Rect::new(ra.x, iy, ind_thick, ra.h),
+                alpha_scale(pal.interactive, alpha),
+            );
         }
     }
 }
@@ -830,6 +934,7 @@ fn render_overview(
     pal: Palette,
     scroll_y: f32,
     clip: (f32, f32),
+    ss: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
     let m = app.metrics;
@@ -844,19 +949,20 @@ fn render_overview(
     let s = app.strings();
     let t = &app.telemetry;
     let card_bg = card_surface(pal, app);
+    let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
 
     let hx = x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp);
     y = draw_page_header(
         dl,
         hx,
-        y + (1.0 - hdr_k) * (10.0 * dp),
+        y + (1.0 - hdr_k) * (10.0 * dp) - ss * (110.0 * dp),
         cw,
         s.overview_eyebrow,
         s.overview_title,
         s.overview_sub,
         pal,
         dp,
-        hdr_k,
+        hdr_k * ss_alpha,
     );
 
     if let Some(msg) = &app.status_banner {
@@ -939,14 +1045,26 @@ fn render_overview(
     let tile_h = (104.0 * dp).round();
 
     for (idx, (eyebrow, big_val, sub, icon, accent)) in metrics_data.iter().enumerate() {
-        let tk = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
+        let tk_in = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
+        let col = idx % cols;
+        let row = idx / cols;
+        // Playful architectural outward parting: left columns glide LEFT, right columns glide RIGHT!
+        let part_k = if ss > 0.001 {
+            stagger_progress(ss, row, 0.08, 0.72, IbmCurve::ExpressiveStandard)
+        } else {
+            0.0
+        };
+        let tk = tk_in * (1.0 - part_k * 0.85).clamp(0.0, 1.0);
         if tk <= 0.01 {
             continue;
         }
-        let col = idx % cols;
-        let row = idx / cols;
-        let rx = x0 + col as f32 * (tile_w + gap) + (1.0 - tk) * app.tab_direction * (10.0 * dp);
-        let ry = y + row as f32 * (tile_h + gap) + (1.0 - tk) * (16.0 * dp);
+        let side = if col * 2 < cols { -1.0 } else { 1.0 };
+        let part_dx = side * part_k * (vp.w * 0.58 + 32.0 * dp);
+        let rx = x0
+            + col as f32 * (tile_w + gap)
+            + (1.0 - tk_in) * app.tab_direction * (10.0 * dp)
+            + part_dx;
+        let ry = y + row as f32 * (tile_h + gap) + (1.0 - tk_in) * (16.0 * dp);
         let rect = Rect::new(rx, ry, tile_w, tile_h);
         if is_visible(rect, clip) {
             dl.fill_rect(rect, alpha_scale(card_bg, tk));
@@ -1010,9 +1128,14 @@ fn render_overview(
     let rows = metrics_data.len().div_ceil(cols);
     y += rows as f32 * (tile_h + gap) + 16.0 * dp;
 
-    // Animated Data Partition Utilization Bar
-    let bar_k = stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance);
-    let bar_tile = Rect::new(x0, y + (1.0 - bar_k) * (12.0 * dp), cw, (64.0 * dp).round());
+    // Animated Data Partition Utilization Bar (glides downward off stage when parting)
+    let bar_k = stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance) * ss_alpha;
+    let bar_tile = Rect::new(
+        x0,
+        y + (1.0 - bar_k) * (12.0 * dp) + ss * (150.0 * dp),
+        cw,
+        (64.0 * dp).round(),
+    );
     if bar_k > 0.01 && is_visible(bar_tile, clip) {
         dl.fill_rect(bar_tile, alpha_scale(card_bg, bar_k));
         let pct = if t.storage_total_gb > 0 {
@@ -1061,8 +1184,14 @@ fn render_overview(
     } else {
         (cw - btn_gap) * 0.5
     };
-    let b1 = Rect::new(x0, y, btn_w, btn_h);
-    let b2 = Rect::new(x0 + btn_w + btn_gap, y, btn_w, btn_h);
+    let btn_part_y = ss * (180.0 * dp);
+    let b1 = Rect::new(x0 - ss * (vp.w * 0.45), y + btn_part_y, btn_w, btn_h);
+    let b2 = Rect::new(
+        x0 + btn_w + btn_gap + ss * (vp.w * 0.45),
+        y + btn_part_y,
+        btn_w,
+        btn_h,
+    );
     draw_carbon_button(
         dl,
         app,
@@ -1102,6 +1231,7 @@ fn render_modules(
     pal: Palette,
     scroll_y: f32,
     clip: (f32, f32),
+    ss: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
     let m = app.metrics;
@@ -1112,6 +1242,7 @@ fn render_modules(
     let cw = (vp.w - pad * 2.0).max(160.0);
     let vt = app.view_transition.raw_progress();
     let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
+    let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
     let card_bg = card_surface(pal, app);
@@ -1119,14 +1250,14 @@ fn render_modules(
     y = draw_page_header(
         dl,
         x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
-        y,
+        y - ss * (110.0 * dp),
         cw,
         "MAGISK / KSU / APATCH",
         s.modules_title,
         s.modules_sub,
         pal,
         dp,
-        hdr_k,
+        hdr_k * ss_alpha,
     );
 
     if app.telemetry.modules.is_empty() {
@@ -1156,14 +1287,21 @@ fn render_modules(
 
     let row_h = (74.0 * dp).round();
     for (idx, module) in app.telemetry.modules.iter().enumerate() {
-        let rk = stagger_progress(
+        let rk_in = stagger_progress(
             vt,
             idx.min(8) + 1,
             0.035,
             0.52,
             IbmCurve::ExpressiveEntrance,
         );
-        let row = Rect::new(x0, y + (1.0 - rk) * (12.0 * dp), list_w, row_h);
+        let part_k = if ss > 0.001 {
+            stagger_progress(ss, idx.min(6), 0.06, 0.72, IbmCurve::ExpressiveStandard)
+        } else {
+            0.0
+        };
+        let rk = rk_in * (1.0 - part_k * 0.9).clamp(0.0, 1.0);
+        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_k * (vp.w * 0.65);
+        let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), list_w, row_h);
         let selected = idx == app.selected_module;
         let pressed = app.pressed_action.as_ref() == Some(&UiAction::SelectModule(idx));
         if rk > 0.01 && is_visible(row, clip) {
@@ -1244,18 +1382,22 @@ fn render_modules(
     }
 
     let ind_y = start_y + app.module_indicator.value() * row_h;
-    let ind_rect = Rect::new(x0, ind_y, (3.0 * dp).round(), row_h);
-    if is_visible(ind_rect, clip) {
-        dl.fill_rect(ind_rect, pal.interactive);
+    let ind_rect = Rect::new(x0 - ss * (vp.w * 0.5), ind_y, (3.0 * dp).round(), row_h);
+    if is_visible(ind_rect, clip) && ss < 0.75 {
+        dl.fill_rect(ind_rect, alpha_scale(pal.interactive, ss_alpha));
     }
 
     let sel_idx = app.selected_module.min(app.telemetry.modules.len() - 1);
     let mod_ref = &app.telemetry.modules[sel_idx];
-    let ik = app.inspector_transition.value();
+    let ik = app.inspector_transition.value() * ss_alpha;
     let (dx, dy, dw) = if m.split_detail {
-        (detail_x, start_y + (1.0 - ik) * (10.0 * dp), detail_w)
+        (
+            detail_x + ss * (vp.w * 0.55),
+            start_y + (1.0 - ik) * (10.0 * dp),
+            detail_w,
+        )
     } else {
-        (x0, y + 16.0 * dp, cw)
+        (x0, y + 16.0 * dp + ss * (160.0 * dp), cw)
     };
     let panel_h = (224.0 * dp).round();
     let panel = Rect::new(dx, dy, dw, panel_h);
@@ -1358,6 +1500,7 @@ fn render_rescue(
     pal: Palette,
     scroll_y: f32,
     clip: (f32, f32),
+    ss: f32,
     _hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
     let m = app.metrics;
@@ -1368,6 +1511,7 @@ fn render_rescue(
     let cw = (vp.w - pad * 2.0).max(160.0);
     let vt = app.view_transition.raw_progress();
     let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
+    let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
     let card_bg = card_surface(pal, app);
@@ -1375,14 +1519,14 @@ fn render_rescue(
     y = draw_page_header(
         dl,
         x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
-        y,
+        y - ss * (110.0 * dp),
         cw,
         "RECOVERY & STORAGE",
         s.rescue_title,
         s.rescue_sub,
         pal,
         dp,
-        hdr_k,
+        hdr_k * ss_alpha,
     );
 
     let guard_msg = format!(
@@ -1429,8 +1573,16 @@ fn render_rescue(
     } else {
         let row_h = (64.0 * dp).round();
         for (idx, item) in app.telemetry.downloads.iter().enumerate() {
-            let rk = stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-            let row = Rect::new(x0, y + (1.0 - rk) * (12.0 * dp), cw, row_h);
+            let rk_in =
+                stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+            let part_k = if ss > 0.001 {
+                stagger_progress(ss, idx.min(6), 0.06, 0.72, IbmCurve::ExpressiveStandard)
+            } else {
+                0.0
+            };
+            let rk = rk_in * (1.0 - part_k * 0.9).clamp(0.0, 1.0);
+            let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_k * (vp.w * 0.65);
+            let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
             if rk > 0.01 && is_visible(row, clip) {
                 dl.fill_rect(row, alpha_scale(card_bg, rk));
                 dl.fill_rect(
@@ -1504,6 +1656,7 @@ fn render_system(
     pal: Palette,
     scroll_y: f32,
     clip: (f32, f32),
+    ss: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
     let m = app.metrics;
@@ -1514,6 +1667,9 @@ fn render_system(
     let cw = (vp.w - pad * 2.0).max(160.0);
     let vt = app.view_transition.raw_progress();
     let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
+    let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
+    let part_l = -ss * (vp.w * 0.55);
+    let part_r = ss * (vp.w * 0.55);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
     let card_bg = card_surface(pal, app);
@@ -1521,24 +1677,24 @@ fn render_system(
     y = draw_page_header(
         dl,
         x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
-        y,
+        y - ss * (110.0 * dp),
         cw,
         "IBM DESIGN LANGUAGE",
         s.system_title,
         s.system_sub,
         pal,
         dp,
-        hdr_k,
+        hdr_k * ss_alpha,
     );
 
     // 1. Official 4 IBM Carbon Themes (`Gray 100`, `Gray 90`, `Gray 10`, `White`)
     dl.draw_text(
         &s.theme_section.to_uppercase(),
-        x0,
+        x0 + part_l,
         y,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        pal.text_helper,
+        alpha_scale(pal.text_helper, ss_alpha),
     );
     y += 22.0 * dp;
 
@@ -1547,10 +1703,13 @@ fn render_system(
     let tw = (cw - gap * (t_cols as f32 - 1.0)) / t_cols as f32;
     let th = (76.0 * dp).round();
     for (idx, theme) in ThemeId::ALL.iter().enumerate() {
-        let tk = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
+        let tk_in = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
+        let tk = tk_in * ss_alpha;
+        let col = idx % t_cols;
+        let side_dx = if col * 2 < t_cols { part_l } else { part_r };
         let r = Rect::new(
-            x0 + (idx % t_cols) as f32 * (tw + gap),
-            y + (idx / t_cols) as f32 * (th + gap) + (1.0 - tk) * (12.0 * dp),
+            x0 + col as f32 * (tw + gap) + side_dx,
+            y + (idx / t_cols) as f32 * (th + gap) + (1.0 - tk_in) * (12.0 * dp),
             tw,
             th,
         );
@@ -1663,15 +1822,293 @@ fn render_system(
         show_rect,
         s.open_showcase,
         CarbonIcon::Orbit,
-        pal.button_secondary,
+        alpha_scale(pal.button_secondary, ss_alpha),
         pal.layer_hover,
-        pal.text_on_color,
+        alpha_scale(pal.text_on_color, ss_alpha),
         dp,
         clip,
         hits,
         UiAction::ToggleShowcase,
     );
     y += rh + 20.0 * dp;
+
+    // 2b. IBM Kinetic Screensaver (Toggle ON/OFF + Preview + Timeout 15s / 30s / 60s / 2m)
+    dl.draw_text(
+        &s.screensaver_section.to_uppercase(),
+        x0 + part_r,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.text_helper, ss_alpha),
+    );
+    y += 22.0 * dp;
+
+    for (idx, (en, lbl)) in [(true, s.screensaver_on), (false, s.screensaver_off)]
+        .iter()
+        .enumerate()
+    {
+        let r = Rect::new(
+            x0 + idx as f32 * (kw + gap) + if idx == 0 { part_l } else { part_r },
+            y,
+            kw,
+            rh,
+        );
+        let active = app.screensaver_enabled == *en;
+        if is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if active { pal.interactive } else { card_bg }, ss_alpha),
+            );
+            let fit = truncate_to_width(
+                lbl,
+                FontFace::PlexSansMedium,
+                (12.5 * dp).round(),
+                r.w - 14.0 * dp,
+            );
+            let lw = measure_text(&fit, FontFace::PlexSansMedium, (12.5 * dp).round());
+            dl.draw_text(
+                &fit,
+                r.x + ((r.w - lw) * 0.5).round(),
+                r.y + 15.0 * dp,
+                FontFace::PlexSansMedium,
+                (12.5 * dp).round(),
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetScreensaverEnabled(*en)));
+        }
+    }
+    let prev_rect = Rect::new(x0 + 2.0 * (kw + gap) + part_r, y, kw, rh);
+    draw_carbon_button(
+        dl,
+        app,
+        prev_rect,
+        s.screensaver_preview,
+        CarbonIcon::ArrowRight,
+        alpha_scale(pal.button_secondary, ss_alpha),
+        pal.layer_hover,
+        alpha_scale(pal.text_on_color, ss_alpha),
+        dp,
+        clip,
+        hits,
+        UiAction::PreviewScreensaver,
+    );
+    y += rh + gap;
+
+    let timeouts = [
+        (15.0f32, "15s"),
+        (30.0, "30s"),
+        (60.0, "60s"),
+        (120.0, "2m"),
+    ];
+    let tow = (cw - gap * 3.0) / 4.0;
+    for (idx, (sec, lbl)) in timeouts.iter().enumerate() {
+        let side_dx = if idx < 2 { part_l } else { part_r };
+        let r = Rect::new(
+            x0 + idx as f32 * (tow + gap) + side_dx,
+            y,
+            tow,
+            (42.0 * dp).round(),
+        );
+        let active = (app.screensaver_timeout_sec - *sec).abs() < 1.0;
+        if is_visible(r, clip) {
+            let bg = if active && app.screensaver_enabled {
+                pal.interactive
+            } else {
+                card_bg
+            };
+            dl.fill_rect(r, alpha_scale(bg, ss_alpha));
+            let lw = measure_text(lbl, FontFace::PlexMonoRegular, (13.0 * dp).round());
+            dl.draw_text(
+                lbl,
+                r.x + ((r.w - lw) * 0.5).round(),
+                r.y + 13.0 * dp,
+                FontFace::PlexMonoRegular,
+                (13.0 * dp).round(),
+                alpha_scale(
+                    if active && app.screensaver_enabled {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetScreensaverTimeout(*sec)));
+        }
+    }
+    y += (42.0 * dp).round() + 20.0 * dp;
+
+    // 2c. IBM Sonic Brand Audio — Master + Per-Category Android-style Toggles
+    dl.draw_text(
+        &s.audio_section.to_uppercase(),
+        x0 + part_l,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.text_helper, ss_alpha),
+    );
+    y += 22.0 * dp;
+
+    let master_r = Rect::new(x0 + part_l, y, cw, rh);
+    let master_on = app.audio.master_enabled;
+    if is_visible(master_r, clip) {
+        dl.fill_rect(
+            master_r,
+            alpha_scale(
+                if master_on {
+                    pal.layer_selected
+                } else {
+                    card_bg
+                },
+                ss_alpha,
+            ),
+        );
+        if master_on {
+            dl.fill_rect(
+                Rect::new(master_r.x, master_r.y, (3.0 * dp).round(), master_r.h),
+                alpha_scale(pal.interactive, ss_alpha),
+            );
+        }
+        dl.draw_text(
+            s.audio_master,
+            master_r.x + 16.0 * dp,
+            master_r.y + 15.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let tag_w = (54.0 * dp).round();
+        let tag_h = (22.0 * dp).round();
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                master_r.x + master_r.w - tag_w - 14.0 * dp,
+                master_r.y + ((master_r.h - tag_h) * 0.5).round(),
+                tag_w,
+                tag_h,
+            ),
+            if master_on { "ON" } else { "OFF" },
+            alpha_scale(
+                if master_on {
+                    pal.tag_green_bg
+                } else {
+                    pal.tag_gray_bg
+                },
+                ss_alpha,
+            ),
+            alpha_scale(
+                if master_on {
+                    pal.tag_green_fg
+                } else {
+                    pal.tag_gray_fg
+                },
+                ss_alpha,
+            ),
+            dp,
+        );
+        hits.push((
+            clip_rect(master_r, clip),
+            UiAction::ToggleSoundCategory(SoundCategory::Master),
+        ));
+    }
+    y += rh + gap;
+
+    let audio_cats = [
+        (SoundCategory::Splash, s.audio_splash),
+        (SoundCategory::Touch, s.audio_touch),
+        (SoundCategory::Transitions, s.audio_transitions),
+        (SoundCategory::Screensaver, s.audio_screensaver),
+    ];
+    let acw = (cw - gap) * 0.5;
+    let ach = (48.0 * dp).round();
+    for (idx, (cat, lbl)) in audio_cats.iter().enumerate() {
+        let col = idx % 2;
+        let row = idx / 2;
+        let side_dx = if col == 0 { part_l } else { part_r };
+        let r = Rect::new(
+            x0 + col as f32 * (acw + gap) + side_dx,
+            y + row as f32 * (ach + gap),
+            acw,
+            ach,
+        );
+        let cat_on = app.audio.is_category_enabled(*cat);
+        let eff_on = master_on && cat_on;
+        if is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if eff_on { pal.layer_selected } else { card_bg }, ss_alpha),
+            );
+            if eff_on {
+                dl.fill_rect(
+                    Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                    alpha_scale(pal.interactive, ss_alpha),
+                );
+            }
+            let tag_w = (44.0 * dp).round();
+            let tag_h = (20.0 * dp).round();
+            let fit = truncate_to_width(
+                lbl,
+                FontFace::PlexSansRegular,
+                (13.0 * dp).round(),
+                (r.w - tag_w - 30.0 * dp).max(40.0),
+            );
+            dl.draw_text(
+                &fit,
+                r.x + 14.0 * dp,
+                r.y + 15.0 * dp,
+                if eff_on {
+                    FontFace::PlexSansMedium
+                } else {
+                    FontFace::PlexSansRegular
+                },
+                (13.0 * dp).round(),
+                alpha_scale(
+                    if master_on {
+                        pal.text_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    r.x + r.w - tag_w - 10.0 * dp,
+                    r.y + ((r.h - tag_h) * 0.5).round(),
+                    tag_w,
+                    tag_h,
+                ),
+                if cat_on { "ON" } else { "OFF" },
+                alpha_scale(
+                    if eff_on {
+                        pal.tag_green_bg
+                    } else {
+                        pal.tag_gray_bg
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(
+                    if eff_on {
+                        pal.tag_green_fg
+                    } else {
+                        pal.tag_gray_fg
+                    },
+                    ss_alpha,
+                ),
+                dp,
+            );
+            hits.push((clip_rect(r, clip), UiAction::ToggleSoundCategory(*cat)));
+        }
+    }
+    y += 2.0 * (ach + gap) + 18.0 * dp;
 
     // 3. Live Orientation Selector (`0°`, `90°`, `180°`, `270°`)
     dl.draw_text(

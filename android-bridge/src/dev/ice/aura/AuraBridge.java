@@ -10,6 +10,9 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.fonts.Font;
 import android.graphics.fonts.FontFamily;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
@@ -28,6 +31,8 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Clean-room Android 10-17 GPU-Accelerated SurfaceControl & WakeLock bridge for AURA
@@ -73,6 +78,50 @@ public final class AuraBridge {
     private static final Paint sTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private static final RectF sArcRect = new RectF();
     private static final Paint.FontMetrics sFontMetrics = new Paint.FontMetrics();
+    private static final byte[][] sAudioClips = new byte[16][];
+    private static final ExecutorService sAudioExec = Executors.newFixedThreadPool(3);
+    private static final int AUDIO_SAMPLE_RATE = 48000;
+
+    private static void playSoundAsync(int id) {
+        if (id < 0 || id >= sAudioClips.length) return;
+        final byte[] pcm = sAudioClips[id];
+        if (pcm == null || pcm.length < 4) return;
+        sAudioExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                AudioTrack track = null;
+                try {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
+                    AudioFormat fmt = new AudioFormat.Builder()
+                            .setSampleRate(AUDIO_SAMPLE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build();
+                    track = new AudioTrack.Builder()
+                            .setAudioAttributes(attrs)
+                            .setAudioFormat(fmt)
+                            .setBufferSizeInBytes(pcm.length)
+                            .setTransferMode(AudioTrack.MODE_STATIC)
+                            .build();
+                    if (track.getState() == AudioTrack.STATE_INITIALIZED) {
+                        track.write(pcm, 0, pcm.length);
+                        track.play();
+                        long durMs = ((long) (pcm.length / 2) * 1000L) / AUDIO_SAMPLE_RATE + 60L;
+                        Thread.sleep(Math.min(durMs, 2500L));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (track != null) {
+                        try { track.stop(); } catch (Throwable ignored) {}
+                        try { track.release(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        });
+    }
 
     static {
         sFillPaint.setStyle(Paint.Style.FILL);
@@ -617,6 +666,23 @@ public final class AuraBridge {
                     }
                     out.write('K');
                     out.flush();
+                } else if (cmd == 'A') {
+                    // Preload 48kHz 16-bit mono PCM clip: id(u8) + len(u32 LE) + pcm[len]
+                    readFully(in, header, 5);
+                    int id = header[0] & 0xFF;
+                    int pcmLen = readIntLE(header, 1);
+                    if (pcmLen > 0 && pcmLen <= 2 * 1024 * 1024) {
+                        byte[] clip = new byte[pcmLen];
+                        readFully(in, clip, pcmLen);
+                        if (id < sAudioClips.length) {
+                            sAudioClips[id] = clip;
+                        }
+                    }
+                } else if (cmd == 'P') {
+                    int id = in.read();
+                    if (id >= 0) {
+                        playSoundAsync(id);
+                    }
                 } else if (cmd == 'W') {
                     pokeWake();
                 } else if (cmd == 'Q') {
@@ -631,6 +697,7 @@ public final class AuraBridge {
                 System.out.flush();
             } catch (Throwable ignored) {}
         } finally {
+            sAudioExec.shutdownNow();
             releaseWakeLock();
             if (surface != null) {
                 try { surface.release(); } catch (Throwable ignored) {}
