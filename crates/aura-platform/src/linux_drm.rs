@@ -64,6 +64,14 @@ const DRM_CLIENT_CAP_ATOMIC: u64 = 3;
 
 const DRM_MODE_CONNECTED: u32 = 1;
 const DRM_MODE_TYPE_PREFERRED: u32 = 1 << 3;
+const DRM_MODE_CONNECTOR_LVDS: u32 = 7;
+const DRM_MODE_CONNECTOR_DISPLAY_PORT: u32 = 10;
+const DRM_MODE_CONNECTOR_HDMI_A: u32 = 11;
+const DRM_MODE_CONNECTOR_EDP: u32 = 14;
+const DRM_MODE_CONNECTOR_VIRTUAL: u32 = 15;
+const DRM_MODE_CONNECTOR_DSI: u32 = 16;
+const DRM_MODE_CONNECTOR_DPI: u32 = 17;
+const DRM_MODE_CONNECTOR_WRITEBACK: u32 = 18;
 const DRM_MODE_OBJECT_CRTC: u32 = 0xcccc_cccc;
 const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xc0c0_c0c0;
 const DRM_MODE_OBJECT_PLANE: u32 = 0xeeee_eeee;
@@ -295,6 +303,7 @@ const DRM_IOCTL_SET_CLIENT_CAP: libc::c_ulong = drm_iow::<DrmSetClientCap>(0x0d)
 const DRM_IOCTL_SET_MASTER: libc::c_ulong = drm_io(0x1e);
 const DRM_IOCTL_DROP_MASTER: libc::c_ulong = drm_io(0x1f);
 const DRM_IOCTL_MODE_GETRESOURCES: libc::c_ulong = drm_iowr::<DrmModeCardRes>(0xA0);
+const DRM_IOCTL_MODE_GETCRTC: libc::c_ulong = drm_iowr::<DrmModeCrtc>(0xA1);
 const DRM_IOCTL_MODE_SETCRTC: libc::c_ulong = drm_iowr::<DrmModeCrtc>(0xA2);
 const DRM_IOCTL_MODE_GETENCODER: libc::c_ulong = drm_iowr::<DrmModeGetEncoder>(0xA6);
 const DRM_IOCTL_MODE_GETCONNECTOR: libc::c_ulong = drm_iowr::<DrmModeGetConnector>(0xA7);
@@ -797,9 +806,15 @@ impl DrmKmsBackend {
         res.fb_id_ptr = fbs.as_mut_ptr() as u64;
         ioctl_ok(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res)?;
 
-        // Pick first connected connector with valid display modes
+        // Rank all connected physical connectors and skip Virtual / Writeback connectors.
+        // Qualcomm Snapdragon SDE/MSM DRM (e.g. sm8850 OnePlus 15) registers Virtual-1 / Virtual-2
+        // writeback connectors (5120x2560) BEFORE DSI-1 (1272x2772) and marks them CONNECTED;
+        // selecting a Virtual/Writeback connector fails atomic commit with EINVAL ("no out fb" /
+        // "invalid dest"). Prefer active built-in panels (DSI/eDP/DPI/LVDS) over external ports.
+        let mut best_score = 0u32;
         let mut chosen_conn = 0u32;
         let mut chosen_enc = 0u32;
+        let mut chosen_active_crtc = 0u32;
         let mut chosen_modes: Vec<DrmModeInfo> = Vec::new();
         let mut conn_encoders: Vec<u32> = Vec::new();
         for &cid in &connectors {
@@ -813,6 +828,9 @@ impl DrmKmsBackend {
             if c.connection != DRM_MODE_CONNECTED || c.count_modes == 0 {
                 continue;
             }
+            if connector_priority(c.connector_type, false).is_none() {
+                continue;
+            }
             let mut modes = vec![DrmModeInfo::default(); c.count_modes as usize];
             let mut encs = vec![0u32; c.count_encoders.max(1) as usize];
             let mut props = vec![0u32; c.count_props.max(1) as usize];
@@ -821,36 +839,51 @@ impl DrmKmsBackend {
             c.encoders_ptr = encs.as_mut_ptr() as u64;
             c.props_ptr = props.as_mut_ptr() as u64;
             c.prop_values_ptr = pvals.as_mut_ptr() as u64;
-            if ioctl_ok(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut c).is_ok() {
+            if ioctl_ok(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut c).is_err() {
+                continue;
+            }
+
+            // Detect whether this connector already drives an active CRTC (via encoder or Atomic CRTC_ID)
+            let mut active_crtc = 0u32;
+            if c.encoder_id != 0 {
+                let mut enc = DrmModeGetEncoder {
+                    encoder_id: c.encoder_id,
+                    ..Default::default()
+                };
+                if ioctl_ok(fd, DRM_IOCTL_MODE_GETENCODER, &mut enc).is_ok() && enc.crtc_id != 0 {
+                    active_crtc = enc.crtc_id;
+                }
+            }
+            if active_crtc == 0 {
+                let c_props = drm_obj_props(fd, cid, DRM_MODE_OBJECT_CONNECTOR);
+                if let Some((_, val)) = find_prop_val(&c_props, "CRTC_ID")
+                    && val != 0
+                {
+                    active_crtc = val as u32;
+                }
+            }
+
+            let Some(score) = connector_priority(c.connector_type, active_crtc != 0) else {
+                continue;
+            };
+            if score > best_score {
+                best_score = score;
                 chosen_conn = cid;
                 chosen_enc = c.encoder_id;
+                chosen_active_crtc = active_crtc;
                 chosen_modes = modes;
                 conn_encoders = encs[..c.count_encoders as usize].to_vec();
-                break;
             }
         }
         if chosen_conn == 0 || chosen_modes.is_empty() {
             return Err(PlatformError::Display(
-                "no connected DRM display found".into(),
+                "no connected physical DRM display found".into(),
             ));
         }
 
-        // Select preferred mode (if multiple modes share preferred resolution, pick highest refresh!)
-        let pref = chosen_modes
-            .iter()
-            .copied()
-            .find(|m| (m.type_ & DRM_MODE_TYPE_PREFERRED) != 0)
-            .unwrap_or(chosen_modes[0]);
-        let mode = chosen_modes
-            .iter()
-            .copied()
-            .filter(|m| m.hdisplay == pref.hdisplay && m.vdisplay == pref.vdisplay)
-            .max_by_key(|m| m.vrefresh)
-            .unwrap_or(pref);
-
-        // Resolve CRTC
-        let mut crtc_id = 0u32;
-        if chosen_enc != 0 {
+        // Resolve CRTC (prefer the connector's already-active CRTC before falling back)
+        let mut crtc_id = chosen_active_crtc;
+        if crtc_id == 0 && chosen_enc != 0 {
             let mut enc = DrmModeGetEncoder {
                 encoder_id: chosen_enc,
                 ..Default::default()
@@ -867,7 +900,7 @@ impl DrmKmsBackend {
                 };
                 if ioctl_ok(fd, DRM_IOCTL_MODE_GETENCODER, &mut enc).is_ok() {
                     for (idx, &cand) in crtcs.iter().enumerate() {
-                        if (enc.possible_crtcs & (1u32 << idx)) != 0 {
+                        if (enc.possible_crtcs & 1u32.checked_shl(idx as u32).unwrap_or(0)) != 0 {
                             crtc_id = cand;
                             break;
                         }
@@ -882,6 +915,37 @@ impl DrmKmsBackend {
             crtc_id = crtcs[0];
         }
         let crtc_idx = crtcs.iter().position(|&c| c == crtc_id).unwrap_or(0);
+
+        // If the chosen CRTC is already active (e.g. Recovery DSI-1 @ 120Hz CMD mode on Snapdragon SDE),
+        // adopt its exact active DrmModeInfo so plane geometry matches the CRTC 1:1 with zero modeset flicker.
+        let mut cur_crtc = DrmModeCrtc {
+            crtc_id,
+            ..Default::default()
+        };
+        let active_mode = if ioctl_ok(fd, DRM_IOCTL_MODE_GETCRTC, &mut cur_crtc).is_ok()
+            && cur_crtc.mode_valid != 0
+            && cur_crtc.mode.hdisplay > 0
+            && cur_crtc.mode.vdisplay > 0
+        {
+            Some(cur_crtc.mode)
+        } else {
+            None
+        };
+
+        // Otherwise select preferred mode (if multiple modes share preferred resolution, pick highest refresh!)
+        let mode = active_mode.unwrap_or_else(|| {
+            let pref = chosen_modes
+                .iter()
+                .copied()
+                .find(|m| (m.type_ & DRM_MODE_TYPE_PREFERRED) != 0)
+                .unwrap_or(chosen_modes[0]);
+            chosen_modes
+                .iter()
+                .copied()
+                .filter(|m| m.hdisplay == pref.hdisplay && m.vdisplay == pref.vdisplay)
+                .max_by_key(|m| m.vrefresh)
+                .unwrap_or(pref)
+        });
 
         // Probe primary plane, native supported FourCC formats, AND all active planes on this CRTC.
         // Modern dual-pipe DPUs (e.g. exynos-drm / QHD+ split scanout) split left & right halves
@@ -908,7 +972,7 @@ impl DrmKmsBackend {
                     if ioctl_ok(fd, DRM_IOCTL_MODE_GETPLANE, &mut pl).is_err() {
                         continue;
                     }
-                    if (pl.possible_crtcs & (1u32 << crtc_idx)) == 0 {
+                    if (pl.possible_crtcs & 1u32.checked_shl(crtc_idx as u32).unwrap_or(0)) == 0 {
                         continue;
                     }
                     let pprops = drm_obj_props(fd, pid, DRM_MODE_OBJECT_PLANE);
@@ -1689,9 +1753,41 @@ fn discover_backlight() -> (Option<String>, u32) {
     (None, 0)
 }
 
+/// Rank DRM connectors so physical panels (especially active DSI panels on Qualcomm Snapdragon
+/// SDE/MSM kernels like sm8850/OnePlus 15) are always preferred, while Virtual and Writeback
+/// connectors are skipped completely.
+fn connector_priority(connector_type: u32, is_active: bool) -> Option<u32> {
+    if connector_type == DRM_MODE_CONNECTOR_VIRTUAL
+        || connector_type == DRM_MODE_CONNECTOR_WRITEBACK
+    {
+        return None;
+    }
+    let base = match connector_type {
+        DRM_MODE_CONNECTOR_DSI => 500,
+        DRM_MODE_CONNECTOR_EDP | DRM_MODE_CONNECTOR_DPI | DRM_MODE_CONNECTOR_LVDS => 400,
+        DRM_MODE_CONNECTOR_DISPLAY_PORT | DRM_MODE_CONNECTOR_HDMI_A => 200,
+        _ => 50,
+    };
+    Some(base + if is_active { 1000 } else { 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapdragon_connector_priority_skips_virtual_and_prefers_dsi() {
+        // Qualcomm SDE/MSM kernels (e.g. sm8850 OnePlus 15) expose Virtual-1/Virtual-2 before DSI-1.
+        assert_eq!(connector_priority(DRM_MODE_CONNECTOR_VIRTUAL, true), None);
+        assert_eq!(connector_priority(DRM_MODE_CONNECTOR_VIRTUAL, false), None);
+        assert_eq!(connector_priority(DRM_MODE_CONNECTOR_WRITEBACK, true), None);
+
+        let dsi_active = connector_priority(DRM_MODE_CONNECTOR_DSI, true).unwrap();
+        let dsi_idle = connector_priority(DRM_MODE_CONNECTOR_DSI, false).unwrap();
+        let dp_idle = connector_priority(DRM_MODE_CONNECTOR_DISPLAY_PORT, false).unwrap();
+        assert!(dsi_active > dsi_idle);
+        assert!(dsi_idle > dp_idle);
+    }
 
     #[test]
     fn drm_abi_struct_sizes_match_linux_uapi() {
