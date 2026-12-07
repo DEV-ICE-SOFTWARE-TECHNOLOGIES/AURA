@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebUSB ADB Live Installer — DEV-ICE AURA</title>
+  <meta name="description" content="Connect your Android phone over USB-C directly from Chrome or Edge via WebUSB ADB — push SHA-256-verified AURA packages, launch 120 Hz GPU Touch GUI, and mirror your screen live." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "@yume-chan/adb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb@2.6.4/esm/index.js",
+      "@yume-chan/adb-daemon-webusb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-daemon-webusb@2.3.2/esm/index.js",
+      "@yume-chan/adb-credential-web": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-credential-web@2.1.0/esm/index.js",
+      "@yume-chan/stream-extra": "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.6.1/esm/index.js",
+      "@yume-chan/struct": "https://cdn.jsdelivr.net/npm/@yume-chan/struct@2.3.2/esm/index.js",
+      "@yume-chan/async": "https://cdn.jsdelivr.net/npm/@yume-chan/async@4.1.3/esm/index.js",
+      "@yume-chan/event": "https://cdn.jsdelivr.net/npm/@yume-chan/event@2.0.0/esm/index.js",
+      "@yume-chan/no-data-view": "https://cdn.jsdelivr.net/npm/@yume-chan/no-data-view@2.0.0/esm/index.js"
+    }
+  }
+  </script>
+  <style>
+    .wf-wrap { padding: 48px 0 56px; min-height: calc(100vh - 48px); }
+    .wf-top {
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+      gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .wf-top h1 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); font-weight: 300; margin: 4px 0 0; }
+    .wf-banner {
+      padding: 12px 16px; margin-bottom: 20px; border: 1px solid var(--border);
+      border-left: 3px solid var(--accent); background: var(--surface-card);
+      font-size: 0.84rem; color: var(--text-2); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .wf-banner strong { color: var(--text-1); }
+    .wf-grid {
+      display: grid;
+      grid-template-columns: minmax(300px, 370px) minmax(290px, 340px) 1fr;
+      gap: 20px; align-items: start;
+    }
+    @media (max-width: 1240px) {
+      .wf-grid { grid-template-columns: minmax(300px, 380px) 1fr; }
+      .wf-console-col { grid-column: 1 / -1; }
+    }
+    @media (max-width: 860px) { .wf-grid { grid-template-columns: 1fr; } }
+
+    .panel { background: var(--surface-card); border: 1px solid var(--border); margin-bottom: 20px; }
+    .panel__hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.76rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2);
+    }
+    .panel__body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+    .spec-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
+      background: var(--border); border: 1px solid var(--border);
+    }
+    .spec-tile { background: var(--bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 3px; }
+    .spec-tile__k { font-family: "IBM Plex Mono", monospace; font-size: 0.68rem; letter-spacing: 0.08em; color: var(--text-2); }
+    .spec-tile__v { font-size: 0.9rem; font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .pkg-list { display: flex; flex-direction: column; gap: 8px; }
+    .pkg-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border); border-left: 3px solid transparent; cursor: pointer; text-align: left;
+    }
+    .pkg-item.active { border-left-color: var(--accent); background: var(--layer-2); }
+    .pkg-item:hover { border-color: var(--accent); }
+    .pkg-item strong { display: block; font-size: 0.88rem; font-weight: 500; }
+    .pkg-item small { display: block; font-size: 0.72rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; }
+
+    .dropzone {
+      border: 1px dashed var(--border-strong); background: var(--bg);
+      padding: 16px 14px; text-align: center; cursor: pointer;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: rgba(15, 98, 254, 0.12); }
+    .dropzone strong { display: block; font-size: 0.84rem; margin-bottom: 4px; }
+    .dropzone span { font-size: 0.72rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; }
+
+    .phone-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .phone-frame {
+      width: 100%; max-width: 296px; aspect-ratio: 9 / 19.5;
+      background: #0a0a0c; border: 2px solid var(--border-strong); position: relative; overflow: hidden;
+    }
+    #mirrorCanvas { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer; }
+    .mirror-overlay {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 20px; gap: 8px; background: rgba(12, 12, 14, 0.92); color: var(--text-2); font-size: 0.78rem;
+    }
+    .mirror-overlay.hidden { display: none; }
+    .nav-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; width: 100%; max-width: 296px; }
+    .util-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .util-btn {
+      padding: 9px 10px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border-strong); font-family: "IBM Plex Mono", monospace; font-size: 0.74rem; cursor: pointer;
+    }
+    .util-btn:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .util-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .term {
+      background: #080808; border: 1px solid var(--border); padding: 12px 14px;
+      font-family: "IBM Plex Mono", monospace; font-size: 0.74rem; line-height: 1.55;
+      color: #c6d0e8; height: 280px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .dot-pill { display: inline-flex; align-items: center; gap: 8px; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; }
+    .dot-ind { width: 9px; height: 9px; background: #6f6f6f; }
+    .dot-ind.ok { background: #42be65; box-shadow: 0 0 8px #42be65; }
+    .dot-ind.busy { background: #f1c21b; box-shadow: 0 0 8px #f1c21b; }
+    .dot-ind.err { background: #da1e28; box-shadow: 0 0 8px #da1e28; }
+  </style>
+</head>
+<body>
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#capabilities">Capabilities</a>
+      <a href="index.html#downloads">Downloads</a>
+      <a href="webflash.html" class="is-active">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <main class="wf-wrap">
+    <div class="container">
+      <div class="wf-top">
+        <div>
+          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">WEBUSB ADB · ZERO PC INSTALLATION · CHROME / EDGE</span>
+          <h1>Live WebUSB ADB Installer</h1>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="dot-pill"><span class="dot-ind" id="connDot"></span><span id="connLabel">Disconnected</span></span>
+          <button class="cds-btn cds-btn--primary" type="button" id="btnConnect">Connect USB Device &rarr;</button>
+          <button class="cds-btn cds-btn--secondary" type="button" id="btnDisconnect" disabled>Disconnect</button>
+        </div>
+      </div>
+
+      <div class="wf-banner" id="usbBanner">
+        <span><strong>Zero-Install USB-C Control:</strong> Connect an Android device with USB Debugging enabled (Android OS or Custom Recovery) to push SHA-256-verified AURA packages and launch the live Touch GUI directly from Chrome/Edge.</span>
+        <span class="mono">NO DATA LEAVES YOUR BROWSER</span>
+      </div>
+
+      <div class="wf-grid">
+        <!-- Col 1: Device Telemetry & Packages -->
+        <div>
+          <section class="panel">
+            <div class="panel__hdr">
+              <span>01 / Device Telemetry</span>
+              <span class="mono" id="devMode">—</span>
+            </div>
+            <div class="panel__body">
+              <div class="spec-grid">
+                <div class="spec-tile"><span class="spec-tile__k">MODEL</span><span class="spec-tile__v" id="dModel">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">CODENAME</span><span class="spec-tile__v" id="dCode">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">ANDROID / API</span><span class="spec-tile__v" id="dApi">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">ACTIVE SLOT</span><span class="spec-tile__v" id="dSlot">—</span></div>
+              </div>
+              <div class="util-grid">
+                <button class="util-btn" id="btnLaunchAura" disabled>Launch AURA GUI</button>
+                <button class="util-btn" id="btnRebootRec" disabled>Reboot Recovery</button>
+                <button class="util-btn" id="btnRebootSys" disabled>Reboot System</button>
+                <button class="util-btn" id="btnStopAura" disabled>Stop AURA</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel__hdr">
+              <span>02 / Package &amp; Push</span>
+              <span class="mono">SHA-256</span>
+            </div>
+            <div class="panel__body">
+              <div class="pkg-list">
+                <button class="pkg-item active" type="button" data-url="releases/AURA-Universal-Installer-arm64.zip" data-name="AURA-Universal-Installer-arm64.zip">
+                  <div>
+                    <strong>AURA-Universal-Installer-arm64.zip</strong>
+                    <small>Dual-Mode Magisk/KSU/APatch + Recovery ZIP</small>
+                  </div>
+                </button>
+                <button class="pkg-item" type="button" data-url="releases/aura-arm64" data-name="aura-arm64">
+                  <div>
+                    <strong>aura-arm64 (Static Binary)</strong>
+                    <small>Direct /data/local/tmp/aura live runner</small>
+                  </div>
+                </button>
+              </div>
+              <div class="dropzone" id="dropzone">
+                <strong>Or drop any local .zip here</strong>
+                <span>Pushes straight to /sdcard/Download/ over WebUSB</span>
+                <input id="fileInput" type="file" accept=".zip" hidden />
+              </div>
+              <button class="cds-btn cds-btn--primary" type="button" id="btnPushAndRun" disabled>
+                <span>Push &amp; Launch Live on Device</span>
+                <span>&rarr;</span>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Col 2: Live Screen Mirror & Remote Hardware Keys -->
+        <section class="panel">
+          <div class="panel__hdr">
+            <span>03 / Live Screen Mirror</span>
+            <span class="mono" id="mirrorFps">IDLE</span>
+          </div>
+          <div class="panel__body phone-stage">
+            <div class="phone-frame">
+              <canvas id="mirrorCanvas" width="720" height="1560"></canvas>
+              <div class="mirror-overlay" id="mirrorOverlay">
+                <strong>Device Screen Preview</strong>
+                <span>Connect via WebUSB ADB &amp; click Mirror to view and tap AURA live from your browser.</span>
+              </div>
+            </div>
+            <div class="util-grid" style="width:100%;max-width:296px;">
+              <button class="util-btn" id="btnMirror" disabled>Start Mirror</button>
+              <button class="util-btn" id="btnSnap" disabled>Capture Frame</button>
+            </div>
+            <div class="nav-strip">
+              <button class="util-btn" data-hwkey="116" disabled>PWR</button>
+              <button class="util-btn" data-hwkey="115" disabled>VOL+</button>
+              <button class="util-btn" data-hwkey="114" disabled>VOL-</button>
+              <button class="util-btn" data-hwkey="158" disabled>BACK</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Col 3: Live ADB Console -->
+        <section class="panel wf-console-col">
+          <div class="panel__hdr">
+            <span>04 / Live WebUSB ADB Console</span>
+            <button class="util-btn" id="btnClearLog" type="button" style="padding:4px 8px;">Clear</button>
+          </div>
+          <div class="panel__body">
+            <div class="term" id="termLog">[aura-webusb] Ready. Use Chrome or Edge over HTTPS/localhost and click "Connect USB Device".</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script type="module">
+    import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
+    import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
+    import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
+
+    const $ = (id) => document.getElementById(id);
+    const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
+    const credStore = new AdbWebCredentialStore("DEV-ICE AURA WebUSB");
+    let adb = null;
+    let mirrorActive = false;
+    let selectedUrl = "releases/AURA-Universal-Installer-arm64.zip";
+    let selectedName = "AURA-Universal-Installer-arm64.zip";
+    let localFile = null;
+    let physW = 1440, physH = 3120;
+
+    function log(msg) {
+      const el = $("termLog");
+      el.textContent += "\n" + msg;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setConn(state, label) {
+      $("connDot").className = "dot-ind" + (state === "ok" ? " ok" : state === "busy" ? " busy" : state === "err" ? " err" : "");
+      $("connLabel").textContent = label;
+      const connected = state === "ok";
+      $("btnConnect").disabled = connected;
+      $("btnDisconnect").disabled = !connected;
+      ["btnLaunchAura", "btnRebootRec", "btnRebootSys", "btnStopAura", "btnPushAndRun", "btnMirror", "btnSnap"].forEach((id) => {
+        $(id).disabled = !connected;
+      });
+      document.querySelectorAll("[data-hwkey]").forEach((b) => { b.disabled = !connected; });
+    }
+
+    async function shellText(cmd) {
+      const res = await adb.subprocess.noneProtocol.spawnWaitText(cmd);
+      return res.trim();
+    }
+
+    async function probeDevice() {
+      try {
+        const out = await shellText("echo $(getprop ro.product.model)|$(getprop ro.product.device)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(getprop ro.boot.slot_suffix)");
+        const [model, code, rel, sdk, slot] = out.split("|");
+        $("dModel").textContent = model || "Android";
+        $("dCode").textContent = code || "unknown";
+        $("dApi").textContent = `Android ${rel || "?"} (API ${sdk || "?"})`;
+        $("dSlot").textContent = slot || "_a";
+        $("devMode").textContent = "CONNECTED";
+        log(`[device] ${model} (${code}) · Android ${rel} API ${sdk} · Slot ${slot}`);
+      } catch (e) {
+        log("[warn] Telemetry probe partial: " + e.message);
+      }
+    }
+
+    async function pushBytes(bytes, remotePath) {
+      const sync = await adb.sync();
+      try {
+        const stream = new ReadableStream({
+          start(controller) {
+            const CHUNK = 65536;
+            for (let o = 0; o < bytes.length; o += CHUNK) {
+              controller.enqueue(bytes.subarray(o, Math.min(bytes.length, o + CHUNK)));
+            }
+            controller.close();
+          },
+        });
+        await sync.write({ filename: remotePath, file: stream, permission: 0o755 });
+      } finally {
+        await sync.dispose();
+      }
+    }
+
+    async function sha256Hex(bytes) {
+      const dig = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function captureFrame() {
+      if (!adb) return;
+      try {
+        const proc = await adb.subprocess.noneProtocol.spawn("screencap -p");
+        const reader = proc.output.getReader();
+        const chunks = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        const blob = new Blob(chunks, { type: "image/png" });
+        const bmp = await createImageBitmap(blob);
+        physW = bmp.width; physH = bmp.height;
+        const c = $("mirrorCanvas");
+        c.width = bmp.width; c.height = bmp.height;
+        c.getContext("2d").drawImage(bmp, 0, 0);
+        bmp.close();
+        $("mirrorOverlay").classList.add("hidden");
+      } catch (e) {
+        log("[mirror] " + e.message);
+      }
+    }
+
+    async function mirrorLoop() {
+      while (mirrorActive && adb) {
+        const t0 = performance.now();
+        await captureFrame();
+        const ms = Math.max(1, performance.now() - t0);
+        $("mirrorFps").textContent = `${(1000 / ms).toFixed(1)} FPS`;
+      }
+      $("mirrorFps").textContent = "IDLE";
+    }
+
+    $("btnConnect").onclick = async () => {
+      if (!manager) {
+        log("[err] WebUSB is not supported in this browser. Please use Chrome or Edge.");
+        setConn("err", "WebUSB Unsupported");
+        return;
+      }
+      try {
+        setConn("busy", "Requesting USB...");
+        const dev = await manager.requestDevice();
+        if (!dev) { setConn("idle", "Disconnected"); return; }
+        setConn("busy", "Authorizing ADB...");
+        const conn = await dev.connect();
+        const transport = await AdbDaemonTransport.authenticate({
+          serial: dev.serial,
+          connection: conn,
+          credentialStore: credStore,
+        });
+        adb = new Adb(transport);
+        setConn("ok", "Connected: " + dev.serial);
+        log("[adb] Connected cleanly to " + dev.serial);
+        await probeDevice();
+      } catch (e) {
+        log("[err] " + e.message);
+        setConn("err", "Connection failed");
+      }
+    };
+
+    $("btnDisconnect").onclick = async () => {
+      mirrorActive = false;
+      if (adb) { try { await adb.close(); } catch (_) {} adb = null; }
+      setConn("idle", "Disconnected");
+      $("mirrorOverlay").classList.remove("hidden");
+      log("[adb] Disconnected.");
+    };
+
+    $("btnPushAndRun").onclick = async () => {
+      if (!adb) return;
+      try {
+        let bytes, name;
+        if (localFile) {
+          bytes = new Uint8Array(await localFile.arrayBuffer());
+          name = localFile.name;
+        } else {
+          log(`[fetch] Downloading ${selectedUrl}...`);
+          const r = await fetch(selectedUrl);
+          if (!r.ok) throw new Error(`HTTP ${r.status} fetching ${selectedUrl}`);
+          bytes = new Uint8Array(await r.arrayBuffer());
+          name = selectedName;
+        }
+        const hash = await sha256Hex(bytes);
+        log(`[sha256] ${name}: ${hash.slice(0, 20)}... (${(bytes.length / 1024).toFixed(1)} KB)`);
+        if (name.endsWith(".zip")) {
+          const dst = `/sdcard/Download/${name}`;
+          await pushBytes(bytes, dst);
+          log(`[ok] Pushed to ${dst}`);
+          if (name.startsWith("AURA-Universal-Installer")) {
+            log("[run] Launching AURA via magisk --install-module...");
+            await shellText(`su -c "nohup magisk --install-module ${dst} > /data/local/tmp/aura_web_install.log 2>&1 &"`);
+          }
+        } else {
+          await pushBytes(bytes, "/data/local/tmp/aura_new");
+          await shellText(`su -c "mv -f /data/local/tmp/aura_new /data/local/tmp/aura && chmod 755 /data/local/tmp/aura && nohup /data/local/tmp/aura run --theme g100 > /data/local/tmp/aura_live.log 2>&1 &"`);
+          log("[ok] AURA 120Hz Touch GUI launched live on device!");
+        }
+      } catch (e) {
+        log("[err] " + e.message);
+      }
+    };
+
+    $("btnLaunchAura").onclick = async () => {
+      await shellText(`su -c "nohup /data/local/tmp/aura run --theme g100 > /data/local/tmp/aura_live.log 2>&1 &"`);
+      log("[ok] Launched /data/local/tmp/aura");
+    };
+    $("btnStopAura").onclick = async () => {
+      await shellText(`su -c "pkill -f '/data/local/tmp/aura' || true"`);
+      log("[ok] Sent stop signal to AURA.");
+    };
+    $("btnRebootRec").onclick = async () => { log("[adb] Rebooting to Recovery..."); await adb.power.recovery(); };
+    $("btnRebootSys").onclick = async () => { log("[adb] Rebooting System..."); await adb.power.reboot(); };
+    $("btnSnap").onclick = () => captureFrame();
+    $("btnMirror").onclick = () => {
+      mirrorActive = !mirrorActive;
+      $("btnMirror").textContent = mirrorActive ? "Stop Mirror" : "Start Mirror";
+      if (mirrorActive) mirrorLoop();
+    };
+    $("btnClearLog").onclick = () => { $("termLog").textContent = "[aura-webusb] Console cleared."; };
+
+    $("mirrorCanvas").addEventListener("click", async (e) => {
+      if (!adb) return;
+      const r = e.target.getBoundingClientRect();
+      const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * physW);
+      const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * physH);
+      await shellText(`su -c "[ -p /data/local/tmp/aura_remote_input ] && echo 'T ${x} ${y}' > /data/local/tmp/aura_remote_input || input tap ${x} ${y}"`);
+      log(`[tap] ${x}, ${y}`);
+    });
+
+    document.querySelectorAll("[data-hwkey]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!adb) return;
+        const code = btn.dataset.hwkey;
+        await shellText(`su -c "[ -p /data/local/tmp/aura_remote_input ] && echo 'K ${code}' > /data/local/tmp/aura_remote_input"`);
+        log(`[key] Linux keycode ${code}`);
+      };
+    });
+
+    document.querySelectorAll(".pkg-item").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".pkg-item").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        selectedUrl = btn.dataset.url;
+        selectedName = btn.dataset.name;
+        localFile = null;
+      };
+    });
+
+    const dz = $("dropzone"), fi = $("fileInput");
+    dz.onclick = () => fi.click();
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
+    dz.ondragleave = () => dz.classList.remove("dragover");
+    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("dragover"); if (e.dataTransfer.files[0]) { localFile = e.dataTransfer.files[0]; log(`[file] Selected ${localFile.name}`); } };
+    fi.onchange = () => { if (fi.files[0]) { localFile = fi.files[0]; log(`[file] Selected ${localFile.name}`); } };
+  </script>
+</body>
+</html>

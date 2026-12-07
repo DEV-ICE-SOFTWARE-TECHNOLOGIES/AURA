@@ -1,0 +1,99 @@
+name: Deploy AURA IBM Carbon Website to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'site/**'
+      - 'docs/WIKI.md'
+      - 'crates/aura-core/**'
+      - 'crates/aura-wasm/**'
+      - 'packaging/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (wasm32 + aarch64-musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Pure-Rust WebAssembly Simulator (aura_wasm.wasm)
+        run: |
+          mkdir -p _site/wasm
+          cargo build --release -p aura-wasm --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/aura_wasm.wasm _site/wasm/aura_wasm.wasm
+          ls -lh _site/wasm/aura_wasm.wasm
+
+      - name: Build & Stage CORS-Free ARM64 Binary & Flashable ZIP for WebUSB
+        run: |
+          mkdir -p _site/releases
+          bash android-bridge/build_dex.sh
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-arm64
+          python3 - << 'PY'
+          import zipfile
+          from pathlib import Path
+          stage = Path("packaging/flashable-zip")
+          out_zip = Path("_site/releases/AURA-Universal-Installer-arm64.zip")
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "module.prop"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "aura"}
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(stage.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = p.relative_to(stage).as_posix()
+                  data = p.read_bytes()
+                  if p.name in lf_names:
+                      data = data.replace(b"\r\n", b"\n")
+                  zi = zipfile.ZipInfo(rel)
+                  zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
+                  zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
+              zi = zipfile.ZipInfo("system/bin/aura")
+              zi.external_attr = 0o755 << 16
+              zf.writestr(zi, Path("_site/releases/aura-arm64").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+          print(f"[OK] Staged {out_zip} ({out_zip.stat().st_size:,} bytes)")
+          PY
+          ls -lh _site/releases/
+
+      - name: Stage static site & Developer Wiki
+        run: |
+          mkdir -p _site/docs
+          cp -r site/* _site/
+          cp docs/WIKI.md _site/docs/WIKI.md
+          touch _site/.nojekyll
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

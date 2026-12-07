@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Developer Wiki — DEV-ICE AURA</title>
+  <meta name="description" content="Complete developer documentation for DEV-ICE AURA: Pure-Rust architecture, 120 Hz GPU DisplayList, DRM/KMS Recovery backend, aura-manifest.toml Schema v2, and Magisk/KSU/APatch integration." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    .wiki-shell {
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      min-height: calc(100vh - 48px);
+      position: relative;
+      z-index: 1;
+    }
+    @media (max-width: 960px) { .wiki-shell { grid-template-columns: 1fr; } }
+    .wiki-sidebar {
+      position: sticky; top: 48px; height: calc(100vh - 48px); overflow-y: auto;
+      background: var(--surface-card); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column;
+    }
+    @media (max-width: 960px) {
+      .wiki-sidebar { position: relative; top: 0; height: auto; max-height: 300px; border-right: none; border-bottom: 1px solid var(--border); }
+    }
+    .wiki-search-box {
+      padding: 14px 16px; border-bottom: 1px solid var(--border);
+      background: var(--surface-card); position: sticky; top: 0; z-index: 2;
+    }
+    .wiki-search-box label {
+      display: block; font-family: "IBM Plex Mono", monospace; font-size: 0.7rem;
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2); margin-bottom: 6px;
+    }
+    .wiki-search {
+      width: 100%; background: var(--bg); color: var(--text-1); border: 1px solid var(--border);
+      border-bottom: 2px solid var(--border-strong); padding: 8px 10px;
+      font-family: "IBM Plex Sans", sans-serif; font-size: 0.85rem; outline: none;
+    }
+    .wiki-search:focus { border-bottom-color: var(--accent); }
+    .wiki-toc { list-style: none; margin: 0; padding: 8px 0 24px; }
+    .wiki-toc li a {
+      display: block; padding: 7px 16px; color: var(--text-2); font-size: 0.84rem;
+      border-left: 3px solid transparent; transition: background 0.12s ease, color 0.12s ease;
+    }
+    .wiki-toc li.lvl-3 a { padding-left: 28px; font-size: 0.78rem; }
+    .wiki-toc li a:hover, .wiki-toc li a.active {
+      background: var(--layer-2); color: var(--text-1); border-left-color: var(--accent);
+    }
+
+    .wiki-main {
+      padding: 32px clamp(20px, 4vw, 56px) 72px; max-width: 980px; width: 100%;
+      background: var(--surface-sec);
+    }
+    .wiki-hero {
+      padding-bottom: 24px; margin-bottom: 28px; border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px;
+    }
+    .wiki-hero h1 { font-size: clamp(1.8rem, 3.2vw, 2.6rem); font-weight: 300; margin: 6px 0 0; }
+    .wiki-meta-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .md-body { color: var(--text-1); font-size: 0.96rem; line-height: 1.68; }
+    .md-body h1 { display: none; }
+    .md-body h2 {
+      font-size: 1.55rem; font-weight: 400; margin: 44px 0 14px; padding-bottom: 10px;
+      border-bottom: 1px solid var(--border); scroll-margin-top: 72px;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .md-body h2::before {
+      content: ""; display: inline-block; width: 4px; height: 22px; background: var(--accent); flex-shrink: 0;
+    }
+    .md-body h3 { font-size: 1.15rem; font-weight: 500; margin: 28px 0 10px; scroll-margin-top: 72px; }
+    .md-body p { margin: 0 0 14px; color: var(--text-2); }
+    .md-body strong { color: var(--text-1); font-weight: 600; }
+    .md-body a { color: var(--interactive-light); border-bottom: 1px solid rgba(120, 169, 255, 0.35); }
+    .md-body ul, .md-body ol { margin: 0 0 16px; padding-left: 22px; color: var(--text-2); }
+    .md-body li { margin-bottom: 6px; }
+    .md-body hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+    .md-body blockquote {
+      margin: 18px 0; padding: 14px 18px; background: var(--surface-card);
+      border: 1px solid var(--border); border-left: 3px solid var(--accent); color: var(--text-1);
+    }
+    .code-card { margin: 16px 0 20px; border: 1px solid var(--border); background: #0d0d0d; }
+    .code-card__hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 12px; background: #1c1c1c; border-bottom: 1px solid #333;
+      font-family: "IBM Plex Mono", monospace; font-size: 0.72rem; color: #a8b3cf;
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .code-card pre {
+      margin: 0; padding: 14px 16px; overflow-x: auto; font-family: "IBM Plex Mono", monospace;
+      font-size: 0.8rem; line-height: 1.55; color: #f4f4f4;
+    }
+    .code-card pre code { background: transparent; border: none; padding: 0; color: inherit; }
+    .md-body table { width: 100%; border-collapse: collapse; font-size: 0.86rem; background: var(--surface-card); }
+    .md-body thead th {
+      text-align: left; padding: 11px 14px; background: var(--layer-2); color: var(--text-1);
+      border-bottom: 1px solid var(--border-strong); font-family: "IBM Plex Mono", monospace; font-size: 0.76rem;
+    }
+    .md-body tbody td { padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+  </style>
+</head>
+<body>
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#capabilities">Capabilities</a>
+      <a href="index.html#downloads">Downloads</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html" class="is-active">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <div class="wiki-shell">
+    <aside class="wiki-sidebar" aria-label="Documentation Navigation">
+      <div class="wiki-search-box">
+        <label for="wikiSearch">Filter Sections</label>
+        <input id="wikiSearch" class="wiki-search" type="search" placeholder="Search DRM, DisplayList, TOML..." />
+      </div>
+      <ul class="wiki-toc" id="wikiToc">
+        <li><a href="#top">Loading documentation...</a></li>
+      </ul>
+    </aside>
+
+    <main class="wiki-main" id="top">
+      <div class="wiki-hero">
+        <div>
+          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">IBM CARBON DOCUMENTATION PORTAL · SYNCED WITH DOCS/WIKI.MD</span>
+          <h1>AURA Developer Wiki</h1>
+        </div>
+        <div class="wiki-meta-row">
+          <a class="cds-btn cds-btn--secondary" href="simulator.html">Try Live Simulator &rarr;</a>
+          <a class="cds-btn cds-btn--ghost" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/WIKI.md" target="_blank" rel="noopener">Edit on GitHub &#8599;</a>
+        </div>
+      </div>
+
+      <article class="md-body" id="wikiContent">
+        <p class="mono">Loading docs/WIKI.md...</p>
+      </article>
+    </main>
+  </div>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const slugify = (t) => t.toLowerCase().replace(/<[^>]+>/g, "").replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 64) || "section";
+
+    function renderInline(str) {
+      let s = escHtml(str);
+      const codes = [];
+      s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\x00C${codes.length - 1}\x00`; });
+      s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, l, h) => `<a href="${h}"${/^https?:\/\//i.test(h) ? ' target="_blank" rel="noopener"' : ""}>${l}</a>`);
+      s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      return s.replace(/\x00C(\d+)\x00/g, (_, i) => codes[Number(i)]);
+    }
+
+    function renderMarkdown(md) {
+      const lines = md.replace(/\r\n/g, "\n").split("\n");
+      const out = [], toc = [], used = {};
+      let i = 0;
+      const uniq = (b) => { const s = slugify(b); if (!used[s]) { used[s] = 1; return s; } return `${s}-${++used[s]}`; };
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const fence = line.match(/^```([\w-]*)\s*$/);
+        if (fence) {
+          const lang = fence[1] || "text", buf = [];
+          i++;
+          while (i < lines.length && !/^```\s*$/.test(lines[i])) buf.push(lines[i++]);
+          i++;
+          out.push(`<div class="code-card"><div class="code-card__hdr"><span>${escHtml(lang)}</span><button class="code-copy" type="button">Copy</button></div><pre><code>${escHtml(buf.join("\n"))}</code></pre></div>`);
+          continue;
+        }
+        const hm = line.match(/^(#{1,4})\s+(.+)$/);
+        if (hm) {
+          const lvl = hm[1].length, raw = hm[2].trim();
+          const clean = raw.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1");
+          const id = uniq(clean);
+          if (lvl === 2 || lvl === 3) toc.push({ lvl, id, title: clean });
+          out.push(`<h${lvl} id="${id}">${renderInline(raw)}</h${lvl}>`);
+          i++; continue;
+        }
+        if (/^---+\s*$/.test(line)) { out.push("<hr />"); i++; continue; }
+        if (/^>\s?/.test(line)) {
+          const q = [];
+          while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ""));
+          out.push(`<blockquote><p>${q.map(renderInline).join("<br />")}</p></blockquote>`);
+          continue;
+        }
+        if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+          const row = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+          const hdr = row(line); i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") rows.push(row(lines[i++]));
+          out.push(`<div class="table-wrap"><table><thead><tr>${hdr.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${hdr.map((_, ci) => `<td>${renderInline(r[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+          continue;
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*[-*]\s+/, ""));
+          out.push(`<ul>${items.map((it) => `<li>${renderInline(it)}</li>`).join("")}</ul>`);
+          continue;
+        }
+        if (line.trim() === "") { i++; continue; }
+        const para = [];
+        while (i < lines.length && lines[i].trim() !== "" && !/^(#{1,4}\s|```|---+|>\s?|\s*[-*]\s+)/.test(lines[i])) para.push(lines[i++].trim());
+        out.push(`<p>${renderInline(para.join(" "))}</p>`);
+      }
+      return { html: out.join("\n"), toc };
+    }
+
+    async function loadWiki() {
+      const urls = ["docs/WIKI.md", "../docs/WIKI.md", "https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/docs/WIKI.md"];
+      let md = null;
+      for (const u of urls) {
+        try { const r = await fetch(u); if (r.ok) { md = await r.text(); break; } } catch (_) {}
+      }
+      if (!md) {
+        $("wikiContent").innerHTML = '<p>Could not fetch WIKI.md locally. View on <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/WIKI.md">GitHub</a>.</p>';
+        return;
+      }
+      const { html, toc } = renderMarkdown(md);
+      $("wikiContent").innerHTML = html;
+      document.querySelectorAll(".code-copy").forEach((btn) => {
+        btn.onclick = async () => {
+          await navigator.clipboard.writeText(btn.closest(".code-card").querySelector("pre").textContent);
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+        };
+      });
+      const tocEl = $("wikiToc");
+      tocEl.innerHTML = "";
+      toc.forEach((item) => {
+        const li = document.createElement("li");
+        li.className = "lvl-" + item.lvl;
+        li.dataset.text = item.title.toLowerCase();
+        li.innerHTML = `<a href="#${item.id}">${escHtml(item.title)}</a>`;
+        tocEl.appendChild(li);
+      });
+      $("wikiSearch").addEventListener("input", (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        tocEl.querySelectorAll("li").forEach((li) => { li.style.display = (!q || li.dataset.text.includes(q)) ? "" : "none"; });
+      });
+    }
+
+    loadWiki();
+  </script>
+</body>
+</html>

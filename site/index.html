@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA — All-in-One Universal Runtime for Android (IBM Design Language)</title>
+  <meta name="description" content="100% Pure-Rust Android Universal Runtime & Installer delivering 120 Hz GPU SurfaceControl and atomic DRM/KMS Recovery Touch GUI strictly adhering to the IBM Design Language (Carbon v11)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- AURA 9-Chapter Procedural IBM Kinetic Canvas -->
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <!-- Playful Fullscreen Kinetic Showcase / Screensaver HUD -->
+  <div class="aura-showcase-hud" aria-label="Kinetic Canvas Showcase Controls">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button" title="Click to advance to the next generative IBM chapter">
+      <span>IBM KINETIC ·</span>
+      <strong data-aura-chapter>ORBITAL BONDS</strong>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button">
+      <span>Return to AURA</span>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+  </div>
+
+  <!-- IBM Carbon UI Shell Header (48px) -->
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="#top">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="#capabilities">Capabilities</a>
+      <a href="#downloads">Downloads</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button" title="Toggle AURA 9-Chapter IBM Kinetic Canvas background">
+        <span class="mono">KINETIC: ON</span>
+      </button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button" title="Fullscreen IBM Kinetic Canvas / Screensaver preview">
+        <span class="mono">SCREENSAVER</span>
+      </button>
+      <button id="themeToggle" class="cds-header__btn" type="button" title="Cycle official IBM Carbon themes (Gray 100 / Gray 90 / Gray 10 / White)">
+        <span class="mono" id="themeLabel">G100</span>
+      </button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        GitHub <span aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Leadspace (Carbon 16-column grid) -->
+    <section class="hero">
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <div class="eyebrow">
+            <span class="dot"></span>
+            <span class="mono" id="releaseBadge">V0.1.0-ALPHA.1 · PURE RUST · MIT / APACHE-2.0</span>
+          </div>
+          <h1 class="hero__title">
+            All-in-One Universal Runtime<br />for modern Android.
+          </h1>
+          <p class="hero__lead">
+            A 100% clean-room <strong>Pure-Rust</strong> graphics &amp; installer runtime delivering
+            <strong>120 Hz GPU DisplayList</strong> Touch GUI on Android 10–17 (Magisk, KernelSU, APatch) and
+            <strong>~70 FPS atomic DRM/KMS</strong> in Custom Recovery — strictly crafted to the
+            <strong>IBM Design Language (Carbon v11)</strong> with procedural kinetic canvases and IBM Sonic Brand audio.
+          </p>
+          <div class="hero__cta">
+            <a class="cds-btn cds-btn--primary" href="webflash.html">
+              <span>Live WebUSB ADB Installer</span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
+            <a class="cds-btn cds-btn--secondary" href="simulator.html">
+              <span>Browser Simulator (WASM)</span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
+            <a class="cds-btn cds-btn--ghost" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases" target="_blank" rel="noopener">
+              <span>Download Releases</span>
+              <span class="arrow" aria-hidden="true">&#8599;</span>
+            </a>
+          </div>
+          <div class="hero__chapter mono">
+            <span>LIVE CHAPTER: <strong data-aura-chapter style="color:var(--text-primary);">ORBITAL BONDS</strong></span>
+            <button type="button" id="nextChapterBtn">NEXT CHAPTER &rarr;</button>
+          </div>
+        </div>
+
+        <!-- Architectural Spec Strip -->
+        <aside class="hero__specs" aria-label="Platform Specifications">
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">RENDER ENGINE</span>
+            <span class="spec-cell__v">120 Hz GPU + DRM/KMS</span>
+            <span class="spec-cell__s">1.1 KB DisplayList &amp; Zero-Swap ABGR8888</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">FOOTPRINT</span>
+            <span class="spec-cell__v">1.1 MB Flashable ZIP</span>
+            <span class="spec-cell__s">2.19 MB static musl ARM64 (zero C legacy)</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">TARGETS &amp; SIM</span>
+            <span class="spec-cell__v">arm64 · x86_64 · wasm32</span>
+            <span class="spec-cell__s">Android 10–17, OrangeFox/TWRP &amp; Browser</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">SAFETY &amp; CRYPTO</span>
+            <span class="spec-cell__v">SHA-256 + Ed25519</span>
+            <span class="spec-cell__s">Zip-Slip Guard, A/B Slot Guard &amp; Exit Modal</span>
+          </div>
+          <div class="spec-cell spec-cell--wide">
+            <span class="spec-cell__k mono">OFFICIAL IBM CARBON V11 THEMES (CLICK TO SWITCH)</span>
+            <div class="tag-row">
+              <button class="cds-tag cds-tag--blue" type="button" data-set-theme="g100">Gray 100</button>
+              <button class="cds-tag" type="button" data-set-theme="g90">Gray 90</button>
+              <button class="cds-tag" type="button" data-set-theme="g10">Gray 10</button>
+              <button class="cds-tag" type="button" data-set-theme="white">White</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Core Capabilities Grid -->
+    <section id="capabilities" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">01 / CAPABILITIES</span>
+          <h2 class="section__title">Pure Rust precision, IBM Design purity, and zero-brick confidence.</h2>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">01</span>
+            <h3>Dual-Environment 120 Hz Touch GUI</h3>
+            <p>
+              Streams compact ~1.1 KB binary vector <strong>DisplayLists</strong> to Android's Skia/Vulkan
+              HWUI pipeline (<code>AuraBridge</code>) at 120 Hz in Magisk/KSU/APatch — and switches automatically
+              to pure-Rust <strong>DRM/KMS Atomic</strong> (~70 FPS @ 1440&times;3120) inside Custom Recovery.
+            </p>
+            <span class="feature-tile__meta mono">GPU-DISPLAYLIST · DRM/KMS-ATOMIC · BOOTMODE=1</span>
+          </article>
+
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">02</span>
+            <h3>4-Step Universal Installer &amp; Dry-Run</h3>
+            <p>
+              Install Custom ROMs, System Mods, and Systemless Modules through a crisp
+              <strong>Pre-Flight &rarr; Options &rarr; Review &rarr; Install</strong> IBM Carbon wizard with
+              checkboxes, exclusive radio profiles, safe zero-write <strong>Dry-Run</strong>, and automatic
+              wrapping of standard <code>module.prop</code> ZIPs.
+            </p>
+            <span class="feature-tile__meta mono">PREFLIGHT · RADIO/CHECKBOX · ATOMIC STAGING</span>
+          </article>
+
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">03</span>
+            <h3>9-Chapter IBM Kinetic Canvas &amp; Screensaver</h3>
+            <p>
+              Endless procedural geometry inspired by the IBM Design Language seamlessly cross-fades across
+              <strong>9 kinetic chapters</strong> with touch ripples, symmetric UI parting choreography,
+              automatic idle timeout (default 30s), and dedicated <strong>Power Button</strong> screensaver toggle.
+            </p>
+            <span class="feature-tile__meta mono">9 CHAPTERS · POWER TOGGLE · PLAYFUL PARTING</span>
+          </article>
+
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">04</span>
+            <h3>IBM Sonic Brand Audio &amp; Dynamic Volume</h3>
+            <p>
+              Clean-room <strong>48 kHz polyphonic PCM synthesizer</strong> (marimba + crystalline bell
+              harmonics) with 5 independent Android-style toggles. Hardware <strong>Volume Keys</strong>
+              adjust real media volume and auto-detect custom <code>ro.config.media_vol_steps</code> (15/25/100).
+            </p>
+            <span class="feature-tile__meta mono">48KHZ 8-VOICE · 15/25/100 STEPS · LIVE HUD</span>
+          </article>
+
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">05</span>
+            <h3>Declarative TOML Templates &amp; <code>aura pack</code></h3>
+            <p>
+              Ship interactive installers without fragile shell boilerplate using validated
+              <code>aura-manifest.toml</code> / <code>.json</code> schemas. Build Zip-Slip-clean archives
+              in one command with <code>aura pack</code> and verify signatures with <code>aura verify</code>.
+            </p>
+            <span class="feature-tile__meta mono">TOML/JSON · AURA PACK · ZIP-SLIP GUARD</span>
+          </article>
+
+          <article class="feature-tile">
+            <span class="feature-tile__idx mono">06</span>
+            <h3>Magisk Action Hub &amp; Safety Modals</h3>
+            <p>
+              Includes live <code>/data/adb/modules</code> inspection, one-tap Magisk/KSU/APatch
+              <code>action.sh</code> launcher, active A/B inactive-slot targeting, and an architectural
+              <strong>IBM Carbon Exit Confirmation Modal</strong> so accidental taps never abort a session.
+            </p>
+            <span class="feature-tile__meta mono">MAGISK 31+ ACTION · EXIT MODAL · A/B GUARD</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Packages / Deliverables Table -->
+    <section id="downloads" class="section section--layer">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">02 / PACKAGES &amp; TEMPLATES</span>
+          <h2 class="section__title">Self-contained ARM64 runtime and ready-to-pack starter templates.</h2>
+        </div>
+
+        <div class="table-wrap">
+          <table class="cds-table">
+            <thead>
+              <tr>
+                <th>Package / Template</th>
+                <th>Target Audience</th>
+                <th>Included Capabilities</th>
+                <th class="right">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono bold">AURA-Universal-Installer-arm64.zip</td>
+                <td>Users &amp; Magisk / KSU / APatch</td>
+                <td>Dual-mode flashable ZIP (1.1 MB): launches 120 Hz Touch GUI in <code>customize.sh</code>, installs <code>/system/bin/aura</code> &amp; Magisk <code>action.sh</code> launcher, plus Recovery <code>update-binary</code>.</td>
+                <td class="right"><a class="table-link mono" href="releases/AURA-Universal-Installer-arm64.zip">Download &darr;</a></td>
+              </tr>
+              <tr>
+                <td class="mono bold">aura-arm64 (Static Binary)</td>
+                <td>Recovery &amp; CLI Power Users</td>
+                <td>Zero-dependency static <code>aarch64-unknown-linux-musl</code> binary (2.19 MB) with embedded <code>AuraBridge.dex</code>, 4 official IBM Plex TTFs, and DRM/KMS Atomic backend.</td>
+                <td class="right"><a class="table-link mono" href="releases/aura-arm64">Download &darr;</a></td>
+              </tr>
+              <tr>
+                <td class="mono bold">templates/systemless-module &amp; mod-package</td>
+                <td>Module &amp; Mod Developers</td>
+                <td>Declarative <code>aura-manifest.toml</code> starters with interactive checkboxes, exclusive radio profiles, and automatic <code>system.prop</code> generation.</td>
+                <td class="right"><a class="table-link mono" href="studio.html">Open in Studio &rarr;</a></td>
+              </tr>
+              <tr>
+                <td class="mono bold">templates/custom-rom</td>
+                <td>ROM &amp; OTA Maintainers</td>
+                <td>A/B inactive-slot aware Custom ROM template with device codename allowlist, GApps/MicroG/Vanilla radio tiers, and clean-flash controls.</td>
+                <td class="right"><a class="table-link mono" href="studio.html?preset=rom">Open in Studio &rarr;</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Quick Start Code Tabs -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">03 / DEVELOPER QUICK START</span>
+          <h2 class="section__title">Declare your wizard in clean TOML or JSON — pack and verify in one command.</h2>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-tabs" role="tablist" aria-label="Quick Start Examples">
+            <button class="code-tab is-active" type="button" role="tab" data-tab="module">aura-manifest.toml (Module)</button>
+            <button class="code-tab" type="button" role="tab" data-tab="rom">aura-manifest.toml (Custom ROM)</button>
+            <button class="code-tab" type="button" role="tab" data-tab="cli">CLI: aura pack &amp; inspect</button>
+            <button class="code-copy mono" id="copyCodeBtn" type="button">Copy</button>
+          </div>
+
+          <pre class="code-block is-active" id="code-module"><code class="mono">schema_version = 2
+id = "dev.ice.aura.audio_tuning"
+name = "AURA Audio &amp; Systemless Tuning"
+version = "1.0.0"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+package_kind = "systemless-module"
+default_theme = "gray100"
+
+[compat]
+min_api = 30
+allowed_abis = ["arm64-v8a"]
+requires_root = true
+
+[[pages]]
+id = "config"
+kind = "checklist"
+title = "Systemless Module Options"
+
+[[pages.items]]
+id = "vol_steps_100"
+title = "100-Step Precision Media Volume"
+subtitle = "Writes ro.config.media_vol_steps=100 into module system.prop"
+badge = "PROP"
+selected = true
+prop_override = "ro.config.media_vol_steps=100"</code></pre>
+
+          <pre class="code-block" id="code-rom"><code class="mono">schema_version = 2
+id = "dev.ice.aura.aosp17_rom"
+name = "AOSP 17 Clean-Room ROM Template"
+version = "17.0-2026.12"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+package_kind = "custom-rom"
+default_theme = "gray100"
+
+[compat]
+min_api = 34
+allowed_devices = ["cheetah", "panther"]
+allowed_abis = ["arm64-v8a"]
+requires_recovery = true
+
+[[pages]]
+id = "rom_options"
+kind = "checklist"
+title = "ROM Configuration &amp; Slot Safety"
+
+[[pages.items]]
+id = "suite_vanilla"
+title = "Vanilla AOSP (No Google Apps)"
+badge = "RADIO"
+selected = true
+radio_group = "suite"
+extract_dir = "suite/vanilla"</code></pre>
+
+          <pre class="code-block" id="code-cli"><code class="mono"># 1. Pack a template directory into a Zip-Slip-verified package with SHA-256
+aura pack templates/systemless-module --out aura-audio-tuning.zip
+
+# 2. Inspect any AURA manifest, ZIP, or standard Magisk/KSU module archive
+aura inspect aura-audio-tuning.zip
+
+# 3. Verify SHA-256 &amp; Ed25519 cryptographic signatures
+aura verify aura-audio-tuning.zip --sha256 &lt;64-hex&gt; --pubkey &lt;hex&gt; --sig &lt;hex&gt;
+
+# 4. Render crisp IBM Carbon smoke previews on desktop CI
+aura render --out preview.png --width 1440 --height 3120 --theme g100 --tab installer</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hardware-Verified Gallery -->
+    <section id="gallery" class="section section--layer">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">04 / HARDWARE CAPTURES</span>
+          <h2 class="section__title">Verified live on Pixel 7 Pro (Android 17, 1440&times;3120 @ 120 Hz) &amp; OrangeFox Recovery.</h2>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="shot-card" data-src="media/01-overview-android17.png" data-caption="Runtime Overview (Pixel 7 Pro · Android 17 · Magisk 31.1 · 120 Hz GPU DisplayList)">
+            <img src="media/01-overview-android17.png" alt="AURA Runtime Overview on Pixel 7 Pro Android 17" loading="lazy" />
+            <figcaption><span class="mono">01</span> Overview (Android 17 · 120 Hz)</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/02-installer-hub.png" data-caption="Universal Installer Hub — A/B Slot Guard, 3 Built-In Templates &amp; Local /sdcard/Download ZIPs">
+            <img src="media/02-installer-hub.png" alt="AURA Universal Installer Hub" loading="lazy" />
+            <figcaption><span class="mono">02</span> Universal Installer Hub</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/03-wizard-options.png" data-caption="4-Step IBM Carbon Installer Wizard — Interactive Checkboxes, Radio Profiles &amp; system.prop Previews">
+            <img src="media/03-wizard-options.png" alt="AURA 4-Step Installer Options" loading="lazy" />
+            <figcaption><span class="mono">03</span> 4-Step Wizard (Options)</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/04-wizard-console.png" data-caption="Live Execution Console — IBM Plex Mono Syntax-Colored Logs &amp; 100% Completion Status">
+            <img src="media/04-wizard-console.png" alt="AURA Installer Console Output" loading="lazy" />
+            <figcaption><span class="mono">04</span> Live IBM Plex Console</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/05-exit-modal.png" data-caption="IBM Carbon Danger Confirmation Modal — Blocks Background Taps &amp; Requires Explicit Exit Confirmation">
+            <img src="media/05-exit-modal.png" alt="AURA IBM Carbon Exit Confirmation Modal" loading="lazy" />
+            <figcaption><span class="mono">05</span> Exit Confirmation Modal</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/06-recovery-drm-preflight.png" data-caption="OrangeFox Recovery Live Capture — Pure-Rust DRM/KMS Atomic (~70 FPS) &amp; Inactive Slot _b PASS">
+            <img src="media/06-recovery-drm-preflight.png" alt="AURA Running Live in OrangeFox Recovery via DRM/KMS" loading="lazy" />
+            <figcaption><span class="mono">06</span> Recovery DRM/KMS (~70 FPS)</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Clean Repository Architecture -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">05 / REPOSITORY ARCHITECTURE</span>
+          <h2 class="section__title">Clean, modular pure-Rust workspace with zero C legacy.</h2>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-tree">
+            <pre class="mono">AURA/
+├── crates/
+│   ├── aura-core/        # IBM Carbon v11 UI, DisplayList, 9-Chapter Kinetic Canvas, Sonic Audio, Installer
+│   ├── aura-pkg/         # Pure-Rust ZIP engine, Zip-Slip Guard, SHA-256, Ed25519, Systemless Stager
+│   ├── aura-platform/    # Android 10–17 GPU Bridge, Linux DRM/KMS Atomic + fbdev, evdev + EVIOCGRAB
+│   ├── aura-cli/         # Unified binary (`aura run|render|pack|inspect|verify`)
+│   └── aura-wasm/        # Pure-Rust wasm32 live browser simulator (zero Emscripten)
+├── android-bridge/       # Zero-APK Skia/Vulkan HWUI SurfaceControl + 8-Voice AudioTrack Mixer
+├── packaging/            # Dual-mode Magisk / KSU / APatch (`customize.sh`, `action.sh`) &amp; Recovery ZIP
+├── templates/            # Declarative starters (`systemless-module`, `mod-package`, `custom-rom`)
+├── docs/                 # Complete Developer Wiki (`WIKI.md`)
+├── site/                 # This IBM Design Language + 9-Chapter Kinetic Canvas GitHub Pages site
+└── .github/workflows/    # Automated ARM64 musl CI, flashable ZIP builder, WASM &amp; Pages deploy</pre>
+          </div>
+          <div class="arch-links">
+            <a class="link-tile" href="wiki.html">
+              <span class="mono">DOCS</span>
+              <strong>Complete Developer Wiki</strong>
+              <span>Manifest schema, DRM/KMS, 120 Hz GPU DisplayList &amp; Magisk integration &rarr;</span>
+            </a>
+            <a class="link-tile" href="studio.html">
+              <span class="mono">AUTHORING</span>
+              <strong>AURA Wizard Studio</strong>
+              <span>Visually design &amp; export aura-manifest.toml packages in your browser &rarr;</span>
+            </a>
+            <a class="link-tile" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/issues" target="_blank" rel="noopener">
+              <span class="mono">COMMUNITY</span>
+              <strong>Issues &amp; Pull Requests</strong>
+              <span>Report device telemetry, submit templates or contribute Rust improvements &rarr;</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox__inner">
+      <div class="lightbox__bar">
+        <span class="mono" id="lightboxCaption"></span>
+        <button class="cds-header__btn" id="lightboxClose" type="button">Close &times;</button>
+      </div>
+      <img id="lightboxImg" src="" alt="" />
+    </div>
+  </div>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <div>
+        <strong class="mono">DEV-ICE AURA</strong>
+        <span class="muted"> · Pure Rust · Styled with IBM Design Language (Carbon v11) · MIT / Apache-2.0 · Inspired by amarullz's AROMA Installer</span>
+      </div>
+      <div class="footer__links mono">
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA">Repository</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases">Releases</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/LICENSE-MIT">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
