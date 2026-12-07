@@ -13,6 +13,7 @@ use tiny_skia::Pixmap;
 use crate::app::{AuraApp, NavTab, UiAction};
 use crate::audio::SoundCategory;
 use crate::display_list::DisplayList;
+use crate::haptics::{HapticCategory, HapticStrength};
 use crate::i18n::Language;
 use crate::icons::{CarbonIcon, draw_icon};
 use crate::installer::{CheckStatus, InstallerSession, InstallerStep};
@@ -3550,6 +3551,222 @@ fn render_system(
         }
     }
     y += 2.0 * (ach + gap) + 18.0 * dp;
+
+    // 2f. IBM Tactile Haptics & Vibration (Master + 3-level IBM strength + granular categories)
+    dl.draw_text(
+        &s.haptics_section.to_uppercase(),
+        x0 + part_l,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.text_helper, ss_alpha),
+    );
+    y += 22.0 * dp;
+
+    let h_master_r = Rect::new(x0 + part_l, y, cw, rh);
+    let h_master_on = app.haptics.master_enabled;
+    if is_visible(h_master_r, clip) {
+        dl.fill_rect(
+            h_master_r,
+            alpha_scale(
+                if h_master_on {
+                    pal.layer_selected
+                } else {
+                    card_bg
+                },
+                ss_alpha,
+            ),
+        );
+        if h_master_on {
+            dl.fill_rect(
+                Rect::new(h_master_r.x, h_master_r.y, (3.0 * dp).round(), h_master_r.h),
+                alpha_scale(pal.interactive, ss_alpha),
+            );
+        }
+        dl.draw_text(
+            s.haptics_master,
+            h_master_r.x + 16.0 * dp,
+            h_master_r.y + 15.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let tag_w = (54.0 * dp).round();
+        let tag_h = (22.0 * dp).round();
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                h_master_r.x + h_master_r.w - tag_w - 14.0 * dp,
+                h_master_r.y + ((h_master_r.h - tag_h) * 0.5).round(),
+                tag_w,
+                tag_h,
+            ),
+            if h_master_on { "ON" } else { "OFF" },
+            alpha_scale(
+                if h_master_on {
+                    pal.tag_green_bg
+                } else {
+                    pal.tag_gray_bg
+                },
+                ss_alpha,
+            ),
+            alpha_scale(
+                if h_master_on {
+                    pal.tag_green_fg
+                } else {
+                    pal.tag_gray_fg
+                },
+                ss_alpha,
+            ),
+            dp,
+        );
+        hits.push((
+            clip_rect(h_master_r, clip),
+            UiAction::ToggleHapticCategory(HapticCategory::Master),
+        ));
+    }
+    y += rh + gap;
+
+    let h_strengths = [
+        (HapticStrength::Subtle, s.haptics_subtle),
+        (HapticStrength::Balanced, s.haptics_balanced),
+        (HapticStrength::Strong, s.haptics_strong),
+    ];
+    let hsw = (cw - gap * 2.0) / 3.0;
+    let hsh = (44.0 * dp).round();
+    for (idx, (strength, lbl)) in h_strengths.iter().enumerate() {
+        let side_dx = if idx == 0 {
+            part_l
+        } else if idx == 2 {
+            part_r
+        } else {
+            0.0
+        };
+        let r = Rect::new(x0 + idx as f32 * (hsw + gap) + side_dx, y, hsw, hsh);
+        let active = h_master_on && app.haptics.strength == *strength;
+        if is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if active { pal.interactive } else { card_bg }, ss_alpha),
+            );
+            let fit = truncate_to_width(
+                lbl,
+                FontFace::PlexSansMedium,
+                (13.0 * dp).round(),
+                (r.w - 16.0 * dp).max(36.0),
+            );
+            dl.draw_text(
+                &fit,
+                r.x + 12.0 * dp,
+                r.y + 13.0 * dp,
+                if active {
+                    FontFace::PlexSansMedium
+                } else {
+                    FontFace::PlexSansRegular
+                },
+                (13.0 * dp).round(),
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else if h_master_on {
+                        pal.text_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+            );
+            hits.push((clip_rect(r, clip), UiAction::SetHapticStrength(*strength)));
+        }
+    }
+    y += hsh + gap;
+
+    let haptic_cats = [
+        (HapticCategory::Touch, s.haptics_touch),
+        (HapticCategory::Confirm, s.haptics_confirm),
+        (HapticCategory::Screensaver, s.haptics_screensaver),
+    ];
+    let hcw = (cw - gap * 2.0) / 3.0;
+    for (idx, (cat, lbl)) in haptic_cats.iter().enumerate() {
+        let side_dx = if idx == 0 {
+            part_l
+        } else if idx == 2 {
+            part_r
+        } else {
+            0.0
+        };
+        let r = Rect::new(x0 + idx as f32 * (hcw + gap) + side_dx, y, hcw, ach);
+        let cat_on = app.haptics.is_category_enabled(*cat);
+        let eff_on = h_master_on && cat_on;
+        if is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if eff_on { pal.layer_selected } else { card_bg }, ss_alpha),
+            );
+            if eff_on {
+                dl.fill_rect(
+                    Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                    alpha_scale(pal.interactive, ss_alpha),
+                );
+            }
+            let tag_w = (40.0 * dp).round();
+            let tag_h = (20.0 * dp).round();
+            let fit = truncate_to_width(
+                lbl,
+                FontFace::PlexSansRegular,
+                (12.5 * dp).round(),
+                (r.w - tag_w - 24.0 * dp).max(32.0),
+            );
+            dl.draw_text(
+                &fit,
+                r.x + 12.0 * dp,
+                r.y + 15.0 * dp,
+                if eff_on {
+                    FontFace::PlexSansMedium
+                } else {
+                    FontFace::PlexSansRegular
+                },
+                (12.5 * dp).round(),
+                alpha_scale(
+                    if h_master_on {
+                        pal.text_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    r.x + r.w - tag_w - 8.0 * dp,
+                    r.y + ((r.h - tag_h) * 0.5).round(),
+                    tag_w,
+                    tag_h,
+                ),
+                if cat_on { "ON" } else { "OFF" },
+                alpha_scale(
+                    if eff_on {
+                        pal.tag_green_bg
+                    } else {
+                        pal.tag_gray_bg
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(
+                    if eff_on {
+                        pal.tag_green_fg
+                    } else {
+                        pal.tag_gray_fg
+                    },
+                    ss_alpha,
+                ),
+                dp,
+            );
+            hits.push((clip_rect(r, clip), UiAction::ToggleHapticCategory(*cat)));
+        }
+    }
+    y += ach + 18.0 * dp;
 
     // 3. Live Orientation Selector (`0°`, `90°`, `180°`, `270°`)
     dl.draw_text(

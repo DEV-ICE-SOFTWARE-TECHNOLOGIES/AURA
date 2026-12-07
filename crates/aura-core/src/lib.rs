@@ -5,6 +5,7 @@
 pub mod app;
 pub mod audio;
 pub mod display_list;
+pub mod haptics;
 pub mod i18n;
 pub mod icons;
 pub mod input;
@@ -22,6 +23,7 @@ pub mod typography;
 pub use app::{AuraApp, FrameOutcome, NavTab, UiAction};
 pub use audio::{AudioSettings, SAMPLE_RATE, SoundCategory, SoundCue, synthesize_cue_pcm16_le};
 pub use display_list::DisplayList;
+pub use haptics::{HapticCategory, HapticCue, HapticPulse, HapticSettings, HapticStrength};
 pub use i18n::{Language, Strings};
 pub use icons::CarbonIcon;
 pub use input::{InputEvent, KeyCode, RemoteCommand};

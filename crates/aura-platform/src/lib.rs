@@ -6,9 +6,13 @@ pub mod aera_audio;
 pub mod android_bridge;
 pub mod headless;
 #[cfg(target_os = "linux")]
+pub mod linux_alsa;
+#[cfg(target_os = "linux")]
 pub mod linux_drm;
 #[cfg(target_os = "linux")]
 pub mod linux_evdev;
+#[cfg(target_os = "linux")]
+pub mod linux_haptics;
 #[cfg(target_os = "linux")]
 pub mod linux_recovery;
 pub mod rotation;

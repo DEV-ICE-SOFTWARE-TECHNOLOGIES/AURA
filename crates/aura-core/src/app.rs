@@ -1,5 +1,6 @@
 use crate::audio::{AudioSettings, SoundCategory, SoundCue};
 use crate::display_list::DisplayList;
+use crate::haptics::{HapticCategory, HapticCue, HapticPulse, HapticSettings, HapticStrength};
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
 use crate::installer::{InstallerSession, InstallerStep};
@@ -62,6 +63,8 @@ pub enum UiAction {
     SetScreensaverTimeout(f32),
     PreviewScreensaver,
     ToggleSoundCategory(SoundCategory),
+    ToggleHapticCategory(HapticCategory),
+    SetHapticStrength(HapticStrength),
     SelectModule(usize),
     ToggleModule(usize),
     OpenTemplate(PackageKind),
@@ -130,6 +133,8 @@ pub struct AuraApp {
     pub screensaver_choreo: Tween,
     /// Granular Android-style IBM Sonic Brand audio toggles.
     pub audio: AudioSettings,
+    /// Granular IBM Tactile Haptics settings (vibration strength & categories).
+    pub haptics: HapticSettings,
     /// Dynamic hardware volume steps (e.g. 100 with system.prop module, 15/25 stock, works in Android & Recovery).
     pub volume_current: u32,
     pub volume_max: u32,
@@ -138,6 +143,8 @@ pub struct AuraApp {
     volume_tick_cooldown: f32,
     /// Queued sound cues for the platform audio backend to play asynchronously.
     pending_sounds: Vec<SoundCue>,
+    /// Queued resolved tactile pulses for the platform haptics driver.
+    pending_haptics: Vec<HapticPulse>,
     /// IBM Carbon Exit Confirmation Modal ("Sicher ist Sicher").
     pub exit_confirm_open: bool,
     pub exit_confirm_anim: Tween,
@@ -205,12 +212,14 @@ impl AuraApp {
             screensaver_active: false,
             screensaver_choreo: Tween::settled(0.0),
             audio: AudioSettings::default(),
+            haptics: HapticSettings::default(),
             volume_current: 10,
             volume_max: 15,
             volume_hud_timer: 0.0,
             volume_hud_anim: Tween::settled(0.0),
             volume_tick_cooldown: 0.0,
             pending_sounds: Vec::new(),
+            pending_haptics: Vec::new(),
             exit_confirm_open: false,
             exit_confirm_anim: Tween::settled(0.0),
             installer: None,
@@ -266,16 +275,30 @@ impl AuraApp {
         next
     }
 
-    /// Queue an IBM Sonic Brand sound cue if permitted by the user's granular audio toggles.
+    /// Queue an IBM Sonic Brand sound cue (and its paired IBM tactile pulse) if permitted.
     pub fn emit_sound(&mut self, cue: SoundCue) {
         if self.audio.is_allowed(cue) && self.pending_sounds.len() < 8 {
             self.pending_sounds.push(cue);
+        }
+        self.emit_haptic(HapticCue::from_sound(cue));
+    }
+
+    /// Queue an IBM tactile vibration pulse if permitted by the user's haptics settings.
+    pub fn emit_haptic(&mut self, cue: HapticCue) {
+        if self.haptics.is_allowed(cue) && self.pending_haptics.len() < 8 {
+            self.pending_haptics
+                .push(cue.resolve(self.haptics.strength));
         }
     }
 
     /// Drain all queued sound cues for asynchronous playback by the platform backend.
     pub fn take_pending_sounds(&mut self) -> Vec<SoundCue> {
         std::mem::take(&mut self.pending_sounds)
+    }
+
+    /// Drain all queued tactile vibration pulses for the platform haptics backend.
+    pub fn take_pending_haptics(&mut self) -> Vec<HapticPulse> {
+        std::mem::take(&mut self.pending_haptics)
     }
 
     /// Start the playful IBM Splashscreen choreography (used on live hardware startup).
@@ -870,6 +893,33 @@ impl AuraApp {
                         SoundCategory::Screensaver => SoundCue::ScreensaverWake,
                     };
                     self.emit_sound(preview);
+                } else {
+                    self.emit_haptic(HapticCue::TouchTap);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::ToggleHapticCategory(cat) => {
+                let now_on = self.haptics.toggle_category(cat);
+                if now_on {
+                    let preview = match cat {
+                        HapticCategory::Master => HapticCue::ActionConfirm,
+                        HapticCategory::Touch => HapticCue::TouchTap,
+                        HapticCategory::Confirm => HapticCue::ActionConfirm,
+                        HapticCategory::Screensaver => HapticCue::SplashPulse,
+                    };
+                    self.emit_haptic(preview);
+                }
+                if self.audio.is_allowed(SoundCue::TouchPluck) && self.pending_sounds.len() < 8 {
+                    self.pending_sounds.push(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::SetHapticStrength(strength) => {
+                self.haptics.strength = strength;
+                self.haptics.master_enabled = true;
+                self.emit_haptic(HapticCue::ActionConfirm);
+                if self.audio.is_allowed(SoundCue::TouchPluck) && self.pending_sounds.len() < 8 {
+                    self.pending_sounds.push(SoundCue::TouchPluck);
                 }
                 FrameOutcome::Redraw
             }

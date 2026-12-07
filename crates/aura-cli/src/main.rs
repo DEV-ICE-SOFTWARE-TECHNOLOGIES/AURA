@@ -74,6 +74,7 @@ mod live_linux {
     use aura_platform::headless::save_pixmap_png;
     use aura_platform::linux_drm::{RecoveryDisplay, emergency_resume_recovery};
     use aura_platform::linux_evdev::LinuxEvdevInput;
+    use aura_platform::linux_haptics::LinuxHaptics;
     use aura_platform::linux_recovery::detect_runtime_mode;
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
     use aura_platform::{DisplayBackend, InputBackend, PlatformError, RuntimeMode};
@@ -293,6 +294,7 @@ mod live_linux {
 
         let mut input = LinuxEvdevInput::open(phys_w, phys_h, true);
         input.set_rotation(rotation);
+        let haptics = LinuxHaptics::open();
 
         let telemetry = collect_telemetry(hz);
         let mut app =
@@ -304,6 +306,9 @@ mod live_linux {
         app.start_splash();
         for cue in app.take_pending_sounds() {
             display.play_sound(cue);
+        }
+        for pulse in app.take_pending_haptics() {
+            haptics.vibrate(pulse);
         }
 
         let mode_label = display.mode_label();
@@ -452,6 +457,9 @@ mod live_linux {
             if dirty {
                 for cue in app.take_pending_sounds() {
                     display.play_sound(cue);
+                }
+                for pulse in app.take_pending_haptics() {
+                    haptics.vibrate(pulse);
                 }
                 let frame_bytes = display.present_app(&mut app).map_err(|e| e.to_string())?;
                 dirty = false;

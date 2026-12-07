@@ -19,6 +19,7 @@ use aura_core::{Rotation, SoundCue};
 use tiny_skia::Pixmap;
 
 use crate::aera_audio::AeraAudioClient;
+use crate::linux_alsa::DirectAlsaAudio;
 use crate::linux_recovery::detect_runtime_mode;
 use crate::rotation::{blit_rotated_rgba_strided, logical_dimensions};
 use crate::telemetry::detect_media_volume_steps;
@@ -1624,6 +1625,11 @@ enum RecoveryBackendInner {
     Fbdev(FbdevBackend),
 }
 
+enum RecoveryAudio {
+    Aera(AeraAudioClient),
+    DirectAlsa(DirectAlsaAudio),
+}
+
 /// Pure-Rust Recovery Display Backend (DRM/KMS Atomic + Legacy + fbdev fallback).
 pub struct RecoveryDisplay {
     inner: RecoveryBackendInner,
@@ -1632,7 +1638,7 @@ pub struct RecoveryDisplay {
     vol_max: u32,
     backlight_path: Option<String>,
     backlight_active_val: u32,
-    audio: Option<AeraAudioClient>,
+    audio: Option<RecoveryAudio>,
 }
 
 impl RecoveryDisplay {
@@ -1648,21 +1654,23 @@ impl RecoveryDisplay {
                 }
             },
         };
-        let audio = AeraAudioClient::start();
         let vol_max = detect_media_volume_steps();
-        let vol_current = if audio.is_some() {
-            if let Some(pct) = AeraAudioClient::read_volume_percent() {
+        let default_step = (vol_max * 2) / 3;
+        let (audio, vol_current) = if let Some(aera) = AeraAudioClient::start() {
+            let cur = if let Some(pct) = AeraAudioClient::read_volume_percent() {
                 AeraAudioClient::percent_to_step(pct, vol_max)
             } else {
-                let default_step = (vol_max * 2) / 3;
                 AeraAudioClient::write_volume_percent(AeraAudioClient::step_to_percent(
                     default_step,
                     vol_max,
                 ));
                 default_step
-            }
+            };
+            (Some(RecoveryAudio::Aera(aera)), cur)
         } else {
-            (vol_max * 2) / 3
+            let init_pct = AeraAudioClient::step_to_percent(default_step, vol_max);
+            let alsa = DirectAlsaAudio::start(init_pct).map(RecoveryAudio::DirectAlsa);
+            (alsa, default_step)
         };
         let (backlight_path, backlight_active_val) = discover_backlight();
 
@@ -1716,15 +1724,19 @@ impl RecoveryDisplay {
 
     pub fn set_volume(&mut self, vol: u32) {
         self.vol_current = vol.min(self.vol_max);
-        if self.audio.is_some() {
-            let pct = AeraAudioClient::step_to_percent(self.vol_current, self.vol_max);
-            AeraAudioClient::write_volume_percent(pct);
+        let pct = AeraAudioClient::step_to_percent(self.vol_current, self.vol_max);
+        match &self.audio {
+            Some(RecoveryAudio::Aera(_)) => AeraAudioClient::write_volume_percent(pct),
+            Some(RecoveryAudio::DirectAlsa(alsa)) => alsa.set_volume_percent(pct),
+            None => {}
         }
     }
 
     pub fn play_sound(&mut self, cue: SoundCue) {
-        if let Some(audio) = &mut self.audio {
-            audio.play_sound(cue);
+        match &mut self.audio {
+            Some(RecoveryAudio::Aera(aera)) => aera.play_sound(cue),
+            Some(RecoveryAudio::DirectAlsa(alsa)) => alsa.play_sound(cue),
+            None => {}
         }
     }
 
