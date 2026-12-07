@@ -894,6 +894,8 @@ public final class AuraBridge {
             if (raf != null) {
                 try { raf.close(); } catch (Throwable ignored) {}
             }
+            // Terminate standalone app_process64 immediately (HWUI RenderThread & Binder pool are non-daemon)
+            System.exit(0);
         }
     }
 }

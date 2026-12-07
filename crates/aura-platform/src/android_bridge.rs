@@ -52,8 +52,9 @@ impl AndroidBridgeDisplay {
                     "AuraBridge DEX not embedded in this build (pass --bridge-dex or use CI Android build)".into(),
                 ));
             }
+            let _ = fs::remove_file(BRIDGE_DEX_PATH);
             fs::write(BRIDGE_DEX_PATH, AURA_BRIDGE_DEX)?;
-            let _ = fs::set_permissions(BRIDGE_DEX_PATH, fs::Permissions::from_mode(0o644));
+            let _ = fs::set_permissions(BRIDGE_DEX_PATH, fs::Permissions::from_mode(0o444));
             BRIDGE_DEX_PATH.to_string()
         };
 
@@ -288,7 +289,20 @@ impl Drop for AndroidBridgeDisplay {
     fn drop(&mut self) {
         let _ = self.stdin.write_all(b"Q");
         let _ = self.stdin.flush();
-        let _ = self.child.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+            }
+        }
         if !self.fb_ptr.is_null() {
             unsafe {
                 libc::munmap(self.fb_ptr as *mut libc::c_void, self.fb_len);

@@ -1,0 +1,6 @@
+id=dev.ice.aura
+name=AURA Universal Runtime (IBM Design)
+version=v0.1.0-alpha.1
+versionCode=100
+author=DEV-ICE SOFTWARE TECHNOLOGIES
+description=All-in-One Universal Runtime for Android (120Hz GPU SurfaceControl & DRM/KMS Recovery Touch GUI, Pure Rust, IBM Design Language).
