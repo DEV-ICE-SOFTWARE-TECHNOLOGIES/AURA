@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use aura_core::{AuraApp, NavTab, ThemeId, WizardManifest};
-use aura_pkg::{PackageArchive, sha256_hex, verify_ed25519, verify_sha256};
+use aura_pkg::{
+    inspect_zip_package, pack_directory_to_zip, sha256_hex, verify_ed25519, verify_sha256,
+};
 use aura_platform::headless::save_pixmap_png;
 use aura_platform::telemetry::collect_telemetry;
 
@@ -15,7 +17,8 @@ fn print_usage() {
          Inspired by amarullz's AROMA Installer\n\n\
          USAGE:\n  \
          aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--bridge-dex <path>]\n  \
-         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|modules|rescue|system] [--scale 1.0]\n  \
+         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|modules|installer|system] [--scale 1.0]\n  \
+         aura pack <template_or_module_dir> --out <package.zip>\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
          aura version",
@@ -31,9 +34,8 @@ fn load_manifest_from_path(path: &Path) -> Result<WizardManifest, String> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "zip" => {
-            let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-            let pkg = PackageArchive::from_bytes(bytes).map_err(|e| e.to_string())?;
-            pkg.load_manifest().map_err(|e| e.to_string())
+            let (manifest, _hash) = inspect_zip_package(path).map_err(|e| e.to_string())?;
+            Ok(manifest)
         }
         "toml" => {
             let text =
@@ -52,10 +54,10 @@ fn parse_tab(s: &str) -> Result<NavTab, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "overview" | "0" => Ok(NavTab::Overview),
         "modules" | "1" => Ok(NavTab::Modules),
-        "rescue" | "2" => Ok(NavTab::Rescue),
+        "rescue" | "installer" | "2" => Ok(NavTab::Rescue),
         "system" | "3" => Ok(NavTab::System),
         other => Err(format!(
-            "unknown --tab '{other}' (expected overview|modules|rescue|system)"
+            "unknown --tab '{other}' (expected overview|modules|installer|system)"
         )),
     }
 }
@@ -67,6 +69,7 @@ mod live_linux {
     use std::time::{Duration, Instant};
 
     use aura_core::{AuraApp, FrameOutcome, Rotation, ThemeId, WizardManifest};
+    use aura_pkg::{execute_live_package_install, inspect_zip_package};
     use aura_platform::android_bridge::AndroidBridgeDisplay;
     use aura_platform::linux_evdev::LinuxEvdevInput;
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
@@ -191,6 +194,33 @@ mod live_linux {
                     }
                     FrameOutcome::VolumeChanged(new_vol) => {
                         display.set_volume(new_vol);
+                        dirty = true;
+                    }
+                    FrameOutcome::OpenZipPackage(path) => {
+                        match inspect_zip_package(Path::new(&path)) {
+                            Ok((manifest, hash)) => {
+                                let short_hash = hash.chars().take(16).collect::<String>();
+                                app.open_installer_session(manifest, Some(path), Some(short_hash));
+                            }
+                            Err(err) => {
+                                app.status_banner = Some(format!("Package error: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::ExecuteLiveInstall {
+                        zip_path,
+                        manifest,
+                        props,
+                        dirs,
+                    } => {
+                        let (logs, ok) = execute_live_package_install(
+                            Path::new(&zip_path),
+                            &manifest,
+                            &props,
+                            &dirs,
+                        );
+                        app.finish_live_install(logs, ok);
                         dirty = true;
                     }
                     FrameOutcome::Exit => {
@@ -389,12 +419,48 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    let src = args
+        .first()
+        .ok_or("pack requires a source directory (e.g. `aura pack templates/systemless-module --out pkg.zip`)")?;
+    let mut out_path: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" | "-o" => {
+                i += 1;
+                out_path = args.get(i).cloned();
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+        i += 1;
+    }
+    let out = out_path.unwrap_or_else(|| {
+        let stem = Path::new(src)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("aura-package");
+        format!("{stem}.zip")
+    });
+    let (count, hash) =
+        pack_directory_to_zip(Path::new(src), Path::new(&out)).map_err(|e| e.to_string())?;
+    println!("Packed AURA package: {out}");
+    println!("Files:   {count}");
+    println!("SHA-256: {hash}");
+    Ok(())
+}
+
 fn cmd_inspect(args: &[String]) -> Result<(), String> {
     let target = args
         .first()
         .ok_or("inspect requires a manifest or .zip path")?;
     let manifest = load_manifest_from_path(Path::new(target))?;
     println!("ID:      {}", manifest.id);
+    println!(
+        "Kind:    {} ({})",
+        manifest.package_kind.label(),
+        manifest.package_kind.badge()
+    );
     println!("Name:    {} v{}", manifest.name, manifest.version);
     println!("Author:  {}", manifest.author);
     println!("Theme:   {}", manifest.default_theme.label());
@@ -456,6 +522,7 @@ fn main() -> ExitCode {
     let res = match cmd {
         "run" => live_linux::run(&args[1..]),
         "render" => cmd_render(&args[1..]),
+        "pack" => cmd_pack(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "version" | "--version" | "-V" => {

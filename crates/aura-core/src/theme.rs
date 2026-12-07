@@ -86,9 +86,13 @@ pub mod ibm {
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeId {
     #[default]
+    #[serde(alias = "g100")]
     Gray100,
+    #[serde(alias = "g90")]
     Gray90,
+    #[serde(alias = "g10")]
     Gray10,
+    #[serde(alias = "w")]
     White,
 }
 

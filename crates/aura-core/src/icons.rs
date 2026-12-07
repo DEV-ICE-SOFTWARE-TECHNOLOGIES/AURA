@@ -22,6 +22,10 @@ pub enum CarbonIcon {
     Shield,
     /// IBM orbital / kinetic canvas icon (concentric ring + orbiting node)
     Orbit,
+    /// IBM Carbon exit / logout icon (architectural doorway frame + right exit arrow)
+    Exit,
+    /// IBM Carbon install / package download icon (tray + downward arrow)
+    Install,
 }
 
 /// Emit a Carbon vector icon mapped from the canonical 32x32 IBM grid into `(x, y, size)`.
@@ -185,6 +189,26 @@ pub fn draw_icon(dl: &mut DisplayList, icon: CarbonIcon, x: f32, y: f32, size: f
             dl.stroke_circle(tx(16.0), ty(16.0), 10.5 * s, sw, color);
             dl.stroke_circle(tx(16.0), ty(16.0), 4.5 * s, sw * 0.85, color);
             dl.fill_circle(tx(23.5), ty(8.5), 2.5 * s, color);
+        }
+        CarbonIcon::Exit => {
+            // Architectural left doorway C-frame + right-pointing exit arrow (IBM Carbon `logout`)
+            poly(
+                dl,
+                &[(16.0, 5.0), (6.0, 5.0), (6.0, 27.0), (16.0, 27.0)],
+                false,
+            );
+            line(dl, 13.0, 16.0, 26.0, 16.0);
+            poly(dl, &[(21.0, 11.0), (26.0, 16.0), (21.0, 21.0)], false);
+        }
+        CarbonIcon::Install => {
+            // IBM Carbon download / flash tray + crisp downward arrow
+            line(dl, 16.0, 4.0, 16.0, 20.0);
+            poly(dl, &[(10.0, 14.0), (16.0, 20.0), (22.0, 14.0)], false);
+            poly(
+                dl,
+                &[(5.0, 21.0), (5.0, 27.0), (27.0, 27.0), (27.0, 21.0)],
+                false,
+            );
         }
     }
 }

@@ -1,0 +1,82 @@
+schema_version = 2
+id = "dev.ice.aura.modular_mod"
+name = "DEV-ICE Modular System Pack"
+version = "2.1.0"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+description = "Selective UI, thermal & performance mod template using IBM Carbon radio profiles and modular components."
+package_kind = "system-mod"
+default_theme = "g100"
+
+[compat]
+min_api = 31
+allowed_abis = ["arm64-v8a"]
+requires_root = true
+requires_recovery = false
+
+[[pages]]
+id = "mod_options"
+kind = "checklist"
+title = "Mod Profile & Components"
+subtitle = "Choose one tuning profile (radio) and optional overlays."
+primary_action = "Review"
+
+[[pages.items]]
+id = "profile_balanced"
+title = "Balanced Daily Profile"
+subtitle = "Smooth 120Hz responsiveness with stock thermal headroom"
+badge = "RADIO"
+selected = true
+radio_group = "profile"
+prop_override = "persist.aura.profile=balanced"
+extract_dir = "profiles/balanced"
+
+[[pages.items]]
+id = "profile_performance"
+title = "Performance Sustained Profile"
+subtitle = "Prioritizes sustained GPU/CPU clocks for heavy workloads"
+badge = "RADIO"
+selected = false
+radio_group = "profile"
+prop_override = "persist.aura.profile=performance"
+extract_dir = "profiles/performance"
+
+[[pages.items]]
+id = "profile_battery"
+title = "Endurance Battery Profile"
+subtitle = "Aggressive idle power gating & background throttling"
+badge = "RADIO"
+selected = false
+radio_group = "profile"
+prop_override = "persist.aura.profile=battery"
+extract_dir = "profiles/battery"
+
+[[pages.items]]
+id = "ibm_plex_font"
+title = "IBM Plex System Typography Overlay"
+subtitle = "Applies clean IBM Plex Sans & Mono systemless font overlay"
+badge = "MOD"
+selected = true
+extract_dir = "mods/ibm_plex"
+
+[[pages.items]]
+id = "haptics_crisp"
+title = "Crisp Tactile Haptics Calibration"
+subtitle = "Refines click waveform curves for linear actuators"
+badge = "MOD"
+selected = false
+prop_override = "persist.aura.haptics=crisp"
+extract_dir = "mods/haptics"
+
+[[pages]]
+id = "install"
+kind = "install"
+title = "Applying Mod Pack"
+subtitle = "Deploying selected components atomically..."
+phases = [
+  "Pre-Flight Compatibility Verification",
+  "Validate Selected Radio Profile & Overlays",
+  "Extract Selected Component Trees",
+  "Generate Unified system.prop",
+  "Verify Overlay Mount Integrity",
+]
+primary_action = "Finish"

@@ -2,11 +2,12 @@ use crate::audio::{AudioSettings, SoundCategory, SoundCue};
 use crate::display_list::DisplayList;
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
+use crate::installer::{InstallerSession, InstallerStep};
 use crate::kinetic_bg::KineticCanvas;
 use crate::layout::{Rect, Rotation, ShellMetrics};
 use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
 use crate::renderer::render_shell_to_display_list;
-use crate::schema::WizardManifest;
+use crate::schema::{PackageKind, WizardManifest};
 use crate::telemetry::DeviceTelemetry;
 use crate::theme::{Palette, ThemeId, ibm};
 use tiny_skia::Pixmap;
@@ -62,8 +63,18 @@ pub enum UiAction {
     ToggleSoundCategory(SoundCategory),
     SelectModule(usize),
     ToggleModule(usize),
+    OpenTemplate(PackageKind),
+    OpenZipPackage(usize),
+    InstallerClose,
+    InstallerNext,
+    InstallerBack,
+    InstallerToggleDryRun,
+    InstallerToggleOption(usize),
+    InstallerStart,
     ReplaySplash,
-    ExitRuntime,
+    RequestExit,
+    CancelExit,
+    ConfirmExit,
 }
 
 /// Side-effect emitted to the platform runtime loop after handling input or a frame tick.
@@ -72,8 +83,18 @@ pub enum FrameOutcome {
     Idle,
     Redraw,
     RotationChanged(Rotation),
-    ModuleToggled { id: String, enabled: bool },
+    ModuleToggled {
+        id: String,
+        enabled: bool,
+    },
     VolumeChanged(u32),
+    OpenZipPackage(String),
+    ExecuteLiveInstall {
+        zip_path: String,
+        manifest: Box<WizardManifest>,
+        props: Vec<String>,
+        dirs: Vec<String>,
+    },
     Exit,
 }
 
@@ -112,6 +133,11 @@ pub struct AuraApp {
     volume_tick_cooldown: f32,
     /// Queued sound cues for the platform audio backend to play asynchronously.
     pending_sounds: Vec<SoundCue>,
+    /// IBM Carbon Exit Confirmation Modal ("Sicher ist Sicher").
+    pub exit_confirm_open: bool,
+    pub exit_confirm_anim: Tween,
+    /// Active multi-step AURA Universal Installer session (ROMs, Mods, Systemless Modules).
+    pub installer: Option<InstallerSession>,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
     pub nav_indicator: Tween,
     /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
@@ -176,6 +202,9 @@ impl AuraApp {
             volume_hud_anim: Tween::settled(0.0),
             volume_tick_cooldown: 0.0,
             pending_sounds: Vec::new(),
+            exit_confirm_open: false,
+            exit_confirm_anim: Tween::settled(0.0),
+            installer: None,
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
             tab_direction: 1.0,
@@ -322,6 +351,11 @@ impl AuraApp {
             || self.kinetic.showcase_fullscreen
             || self.screensaver_active
             || self.screensaver_choreo.is_active()
+            || self.exit_confirm_anim.is_active()
+            || self
+                .installer
+                .as_ref()
+                .is_some_and(|i| i.step == InstallerStep::Executing)
             || self.volume_hud_timer > 0.0
             || self.volume_hud_anim.is_active()
             || self.theme_morph.is_active()
@@ -334,16 +368,78 @@ impl AuraApp {
             || !self.pulses.is_empty()
     }
 
+    /// Open the IBM Carbon Universal Installer Wizard for a loaded manifest or template.
+    pub fn open_installer_session(
+        &mut self,
+        manifest: WizardManifest,
+        source_zip: Option<String>,
+        sha256_short: Option<String>,
+    ) {
+        let session = InstallerSession::open(manifest, source_zip, sha256_short, &self.telemetry);
+        self.active_tab = NavTab::Rescue;
+        self.nav_indicator.start(
+            NavTab::Rescue.index() as f32,
+            0.16,
+            IbmCurve::ProductiveStandard,
+        );
+        self.installer = Some(session);
+        self.scroll.reset();
+        self.view_transition
+            .restart(0.0, 1.0, 0.28, IbmCurve::ExpressiveEntrance);
+        self.emit_sound(SoundCue::NavForward);
+    }
+
+    /// Complete a live installation executed by `aura-pkg` and surface the result in the Wizard.
+    pub fn finish_live_install(&mut self, logs: Vec<String>, ok: bool) {
+        if let Some(inst) = &mut self.installer {
+            inst.apply_execution_result(logs, ok);
+        }
+        self.emit_sound(if ok {
+            SoundCue::ActionConfirm
+        } else {
+            SoundCue::NavBack
+        });
+    }
+
+    /// Request the IBM Carbon Exit Confirmation Modal ("Sicher ist Sicher").
+    pub fn request_exit_modal(&mut self) {
+        if !self.exit_confirm_open {
+            self.exit_confirm_open = true;
+            self.pressed_action = None;
+            self.exit_confirm_anim
+                .start(1.0, 0.20, IbmCurve::ExpressiveEntrance);
+            self.emit_sound(SoundCue::TouchPluck);
+        }
+    }
+
+    /// Dismiss the Exit Confirmation Modal smoothly.
+    pub fn cancel_exit_modal(&mut self) {
+        if self.exit_confirm_open {
+            self.exit_confirm_open = false;
+            self.pressed_action = None;
+            self.exit_confirm_anim
+                .start(0.0, 0.16, IbmCurve::ProductiveStandard);
+            self.emit_sound(SoundCue::NavBack);
+        }
+    }
+
     /// Advance IBM animations, idle screensaver timer, kinetic canvas, splash, pulses, and scroll.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.001, 0.08);
         let mut changed = false;
 
         // Track idle time for automatic playful IBM Kinetic Screensaver
+        // (Paused while an installation is actively executing or Exit Modal is open)
+        let install_busy = self
+            .installer
+            .as_ref()
+            .is_some_and(|i| i.step == InstallerStep::Executing);
         if self.screensaver_enabled
             && !self.splash.active
             && !self.screensaver_active
             && !self.kinetic.showcase_fullscreen
+            && !self.exit_confirm_open
+            && !install_busy
         {
             self.idle_seconds += dt;
             if self.idle_seconds >= self.screensaver_timeout_sec {
@@ -353,7 +449,18 @@ impl AuraApp {
         }
 
         changed |= self.screensaver_choreo.advance(dt);
+        changed |= self.exit_confirm_anim.advance(dt);
         changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
+
+        if let Some(inst) = &mut self.installer {
+            let was_exec = inst.step == InstallerStep::Executing;
+            if inst.tick_dry_run(dt) {
+                changed = true;
+                if was_exec && inst.step == InstallerStep::Completed {
+                    self.emit_sound(SoundCue::ActionConfirm);
+                }
+            }
+        }
 
         if self.volume_tick_cooldown > 0.0 {
             self.volume_tick_cooldown = (self.volume_tick_cooldown - dt).max(0.0);
@@ -441,7 +548,9 @@ impl AuraApp {
     pub fn handle_event(&mut self, event: InputEvent) -> FrameOutcome {
         self.idle_seconds = 0.0;
 
-        // Volume keys ALWAYS adjust real hardware volume (never hijack navigation or wake screensaver!)
+        // Hardware keys:
+        // - Volume Up/Down ALWAYS adjust real hardware volume (Android & Recovery)
+        // - Power button ALWAYS toggles the playful IBM Kinetic Screensaver ON / OFF!
         match event {
             InputEvent::KeyPress(KeyCode::VolumeUp) => {
                 let next = self.adjust_volume(1);
@@ -450,6 +559,27 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::VolumeDown) => {
                 let next = self.adjust_volume(-1);
                 return FrameOutcome::VolumeChanged(next);
+            }
+            InputEvent::KeyPress(KeyCode::Power) => {
+                if self.splash.active {
+                    self.splash.skip_to_exit();
+                    return FrameOutcome::Redraw;
+                }
+                if self.screensaver_active {
+                    self.wake_from_screensaver(None);
+                } else if self.kinetic.showcase_fullscreen {
+                    self.kinetic.showcase_fullscreen = false;
+                    self.screensaver_choreo
+                        .start(0.0, 0.58, IbmCurve::ExpressiveStandard);
+                    self.emit_sound(SoundCue::ScreensaverWake);
+                } else {
+                    if self.exit_confirm_open {
+                        self.exit_confirm_open = false;
+                        self.exit_confirm_anim = Tween::settled(0.0);
+                    }
+                    self.enter_screensaver();
+                }
+                return FrameOutcome::Redraw;
             }
             _ => {}
         }
@@ -484,7 +614,6 @@ impl AuraApp {
                     self.woke_from_screensaver = false;
                     return FrameOutcome::Redraw;
                 }
-                InputEvent::KeyPress(KeyCode::Power) => return FrameOutcome::Exit,
                 InputEvent::KeyPress(_) => {
                     self.wake_from_screensaver(None);
                     return FrameOutcome::Redraw;
@@ -534,6 +663,9 @@ impl AuraApp {
                     self.pressed_action = None;
                 }
                 self.touch_last_pos = Some((x, y));
+                if self.exit_confirm_open {
+                    return FrameOutcome::Idle;
+                }
                 if self.touch_dragging
                     && self.metrics.content_viewport.contains(sx as f32, sy as f32)
                 {
@@ -566,20 +698,30 @@ impl AuraApp {
                 }
             }
             InputEvent::KeyPress(KeyCode::Back) => {
-                if self.kinetic.showcase_fullscreen {
+                if self.exit_confirm_open {
+                    self.cancel_exit_modal();
+                    FrameOutcome::Redraw
+                } else if self.kinetic.showcase_fullscreen {
                     self.kinetic.showcase_fullscreen = false;
                     self.screensaver_choreo
-                        .start(0.0, 0.54, IbmCurve::ExpressiveEntrance);
+                        .start(0.0, 0.58, IbmCurve::ExpressiveStandard);
                     self.emit_sound(SoundCue::ScreensaverWake);
+                    FrameOutcome::Redraw
+                } else if let Some(inst) = &self.installer {
+                    if inst.step != InstallerStep::Executing {
+                        self.installer = None;
+                        self.scroll.reset();
+                        self.emit_sound(SoundCue::NavBack);
+                    }
                     FrameOutcome::Redraw
                 } else if self.active_tab != NavTab::Overview {
                     self.switch_tab(NavTab::Overview);
                     FrameOutcome::Redraw
                 } else {
-                    FrameOutcome::Exit
+                    self.request_exit_modal();
+                    FrameOutcome::Redraw
                 }
             }
-            InputEvent::KeyPress(KeyCode::Power) => FrameOutcome::Exit,
             _ => FrameOutcome::Idle,
         }
     }
@@ -747,13 +889,136 @@ impl AuraApp {
                 }
                 FrameOutcome::Idle
             }
+            UiAction::OpenTemplate(kind) => {
+                let manifest = match kind {
+                    PackageKind::SystemlessModule => WizardManifest::template_systemless_module(),
+                    PackageKind::SystemMod => WizardManifest::template_system_mod(),
+                    PackageKind::CustomRom => WizardManifest::template_custom_rom(),
+                };
+                self.open_installer_session(manifest, None, None);
+                FrameOutcome::Redraw
+            }
+            UiAction::OpenZipPackage(idx) => {
+                if let Some(path) = self.telemetry.downloads.get(idx).map(|d| d.path.clone()) {
+                    self.emit_sound(SoundCue::TouchPluck);
+                    return FrameOutcome::OpenZipPackage(path);
+                }
+                FrameOutcome::Idle
+            }
+            UiAction::InstallerClose => {
+                if self
+                    .installer
+                    .as_ref()
+                    .is_some_and(|i| i.step != InstallerStep::Executing)
+                {
+                    self.installer = None;
+                    self.scroll.reset();
+                    self.view_transition
+                        .restart(0.0, 1.0, 0.24, IbmCurve::ExpressiveEntrance);
+                    self.emit_sound(SoundCue::NavBack);
+                    return FrameOutcome::Redraw;
+                }
+                FrameOutcome::Idle
+            }
+            UiAction::InstallerNext => {
+                if let Some(inst) = &mut self.installer {
+                    match inst.step {
+                        InstallerStep::Preflight => {
+                            if !inst.has_blocking_failure() || inst.dry_run {
+                                inst.step = if inst.options.is_empty() {
+                                    InstallerStep::Review
+                                } else {
+                                    InstallerStep::Configure
+                                };
+                                self.scroll.reset();
+                                self.emit_sound(SoundCue::NavForward);
+                            }
+                        }
+                        InstallerStep::Configure => {
+                            inst.step = InstallerStep::Review;
+                            self.scroll.reset();
+                            self.emit_sound(SoundCue::NavForward);
+                        }
+                        _ => {}
+                    }
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::InstallerBack => {
+                if let Some(inst) = &mut self.installer {
+                    match inst.step {
+                        InstallerStep::Configure => {
+                            inst.step = InstallerStep::Preflight;
+                            self.scroll.reset();
+                            self.emit_sound(SoundCue::NavBack);
+                        }
+                        InstallerStep::Review => {
+                            inst.step = if inst.options.is_empty() {
+                                InstallerStep::Preflight
+                            } else {
+                                InstallerStep::Configure
+                            };
+                            self.scroll.reset();
+                            self.emit_sound(SoundCue::NavBack);
+                        }
+                        _ => {}
+                    }
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::InstallerToggleDryRun => {
+                if let Some(inst) = &mut self.installer
+                    && inst.source_zip.is_some()
+                {
+                    inst.dry_run = !inst.dry_run;
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::InstallerToggleOption(idx) => {
+                if let Some(inst) = &mut self.installer {
+                    inst.toggle_option(idx);
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::InstallerStart => {
+                if let Some(inst) = &mut self.installer {
+                    inst.begin_execution();
+                    self.scroll.reset();
+                    if !inst.dry_run
+                        && let Some(zip_path) = inst.source_zip.clone()
+                    {
+                        let manifest = Box::new(inst.manifest.clone());
+                        let props = inst.selected_prop_overrides();
+                        let dirs = inst.selected_extract_dirs();
+                        self.emit_sound(SoundCue::ActionConfirm);
+                        return FrameOutcome::ExecuteLiveInstall {
+                            zip_path,
+                            manifest,
+                            props,
+                            dirs,
+                        };
+                    }
+                    self.emit_sound(SoundCue::ActionConfirm);
+                }
+                FrameOutcome::Redraw
+            }
             UiAction::ReplaySplash => {
                 self.active_tab = NavTab::Overview;
                 self.nav_indicator = Tween::settled(0.0);
                 self.start_splash();
                 FrameOutcome::Redraw
             }
-            UiAction::ExitRuntime => FrameOutcome::Exit,
+            UiAction::RequestExit => {
+                self.request_exit_modal();
+                FrameOutcome::Redraw
+            }
+            UiAction::CancelExit => {
+                self.cancel_exit_modal();
+                FrameOutcome::Redraw
+            }
+            UiAction::ConfirmExit => FrameOutcome::Exit,
         }
     }
 
@@ -866,5 +1131,127 @@ mod tests {
             app.tick(0.4);
             assert!(app.render_into_cached().is_some());
         }
+    }
+
+    #[test]
+    fn power_toggles_screensaver_and_exit_requires_confirmation() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        let _ = app.render_display_list();
+
+        // Power button starts Screensaver (never exits AURA!)
+        assert_eq!(
+            app.handle_event(InputEvent::KeyPress(KeyCode::Power)),
+            FrameOutcome::Redraw
+        );
+        assert!(app.screensaver_active);
+
+        // Power button again wakes Screensaver cleanly
+        assert_eq!(
+            app.handle_event(InputEvent::KeyPress(KeyCode::Power)),
+            FrameOutcome::Redraw
+        );
+        assert!(!app.screensaver_active);
+
+        // Tap top-right Exit button -> opens Confirmation Modal (NOT immediate Exit!)
+        let ex = (app.metrics.top_exit_btn.x + 20.0) as i32;
+        let ey = (app.metrics.top_exit_btn.y + 20.0) as i32;
+        assert_eq!(
+            app.handle_event(InputEvent::TouchUp { x: ex, y: ey }),
+            FrameOutcome::Redraw
+        );
+        assert!(app.exit_confirm_open);
+
+        // Render modal & verify Cancel / Confirm hit regions exist and underlying hits are blocked
+        for _ in 0..8 {
+            app.tick(0.04);
+        }
+        let _ = app.render_display_list();
+        let cancel_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::CancelExit)
+            .expect("cancel hit region")
+            .0;
+        let confirm_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ConfirmExit)
+            .expect("confirm hit region")
+            .0;
+
+        // Cancel dismisses modal cleanly
+        assert_eq!(
+            app.handle_event(InputEvent::TouchUp {
+                x: (cancel_rect.x + cancel_rect.w * 0.5) as i32,
+                y: (cancel_rect.y + cancel_rect.h * 0.5) as i32,
+            }),
+            FrameOutcome::Redraw
+        );
+        assert!(!app.exit_confirm_open);
+
+        // Re-open & confirm exit
+        app.request_exit_modal();
+        for _ in 0..8 {
+            app.tick(0.04);
+        }
+        let _ = app.render_display_list();
+        assert_eq!(
+            app.handle_event(InputEvent::TouchUp {
+                x: (confirm_rect.x + confirm_rect.w * 0.5) as i32,
+                y: (confirm_rect.y + confirm_rect.h * 0.5) as i32,
+            }),
+            FrameOutcome::Exit
+        );
+    }
+
+    #[test]
+    fn installer_template_wizard_end_to_end() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.open_installer_session(WizardManifest::template_systemless_module(), None, None);
+        assert_eq!(app.active_tab, NavTab::Rescue);
+        assert_eq!(
+            app.installer.as_ref().unwrap().step,
+            InstallerStep::Preflight
+        );
+        assert!(app.render_into_cached().is_some());
+
+        // Preflight -> Configure (checkbox toggle on systemless module template)
+        app.installer.as_mut().unwrap().step = InstallerStep::Configure;
+        let _ = app.render_display_list();
+        let before = app.installer.as_ref().unwrap().options[0].selected;
+        app.installer.as_mut().unwrap().toggle_option(0);
+        assert_ne!(app.installer.as_ref().unwrap().options[0].selected, before);
+
+        // Radio group exclusivity on Custom ROM template
+        app.open_installer_session(WizardManifest::template_custom_rom(), None, None);
+        app.installer.as_mut().unwrap().step = InstallerStep::Configure;
+        let _ = app.render_display_list();
+        let radio_indices: Vec<usize> = app
+            .installer
+            .as_ref()
+            .unwrap()
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| o.radio_group.is_some().then_some(i))
+            .collect();
+        assert!(radio_indices.len() >= 2);
+        app.installer
+            .as_mut()
+            .unwrap()
+            .toggle_option(radio_indices[1]);
+        assert!(app.installer.as_ref().unwrap().options[radio_indices[1]].selected);
+        assert!(!app.installer.as_ref().unwrap().options[radio_indices[0]].selected);
+
+        // Review -> Executing -> Completed via tick_dry_run
+        app.installer.as_mut().unwrap().begin_execution();
+        assert!(app.render_into_cached().is_some());
+        for _ in 0..90 {
+            app.tick(0.05);
+        }
+        let inst = app.installer.as_ref().unwrap();
+        assert_eq!(inst.step, InstallerStep::Completed);
+        assert!(inst.succeeded);
+        assert!(app.render_into_cached().is_some());
     }
 }

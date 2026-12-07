@@ -1,0 +1,67 @@
+schema_version = 2
+id = "dev.ice.aura.audio_tuning"
+name = "AURA Audio & Systemless Tuning"
+version = "1.0.0"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+description = "Declarative systemless module template with fine-grained system.prop toggles and atomic rollback."
+package_kind = "systemless-module"
+default_theme = "g100"
+
+[compat]
+min_api = 30
+allowed_abis = ["arm64-v8a"]
+requires_root = true
+requires_recovery = false
+
+[[pages]]
+id = "config"
+kind = "checklist"
+title = "Systemless Module Options"
+subtitle = "Select system.prop rules & overlays to deploy cleanly."
+primary_action = "Review"
+
+[[pages.items]]
+id = "vol_steps_100"
+title = "100-Step Precision Media Volume"
+subtitle = "Writes ro.config.media_vol_steps=100 into module system.prop"
+badge = "PROP"
+selected = true
+prop_override = "ro.config.media_vol_steps=100"
+
+[[pages.items]]
+id = "fine_vol_flag"
+title = "Enable Fine Volume Stepping"
+subtitle = "Writes persist.audio.finemediavolume=1 for ultra-smooth volume control"
+badge = "PROP"
+selected = true
+prop_override = "persist.audio.finemediavolume=1"
+
+[[pages.items]]
+id = "hires_audio"
+title = "High-Res 48kHz Audio Routing"
+subtitle = "Enables low-latency mixer path without resampling overhead"
+badge = "AUDIO"
+selected = false
+prop_override = "persist.vendor.audio.hifi=true"
+extract_dir = "system/vendor/etc"
+
+[[pages.items]]
+id = "atomic_backup"
+title = "Keep Atomic Rollback Snapshot"
+subtitle = "Preserves previous module state for one-tap recovery"
+badge = "SAFE"
+selected = true
+
+[[pages]]
+id = "install"
+kind = "install"
+title = "Installing Systemless Module"
+subtitle = "Staging verified systemless module..."
+phases = [
+  "Pre-Flight Environment & Root Check",
+  "SHA-256 & Zip-Slip Verification",
+  "Write Declarative system.prop & module.prop",
+  "Stage Payload to /data/adb/modules_update",
+  "Sync Permissions & Verify Rollback Guard",
+]
+primary_action = "Finish"

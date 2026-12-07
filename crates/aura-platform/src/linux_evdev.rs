@@ -310,9 +310,10 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
         return None;
     }
 
-    // Detect dedicated volume-key gpio device (has VolumeUp/VolumeDown and NO Power key)
-    // so AURA can grab Volume cleanly without ever grabbing the Power key!
-    let mut is_dedicated_volume_keys = false;
+    // Detect dedicated hardware key devices (Volume keys OR dedicated Power key)
+    // so AURA can handle Volume & Power->Screensaver cleanly without Android sleeping behind AURA!
+    // RAII Drop always releases EVIOCGRAB on exit/SIGTERM/SIGINT, and SoC PMIC 10s hard-reset stays untouched.
+    let mut is_dedicated_hw_keys = false;
     if !is_touch && has_key {
         let mut keybits = [0u8; 96];
         let krc = unsafe {
@@ -326,12 +327,14 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
             let has_vol_up = test_bit(115, &keybits);
             let has_vol_dn = test_bit(114, &keybits);
             let has_power = test_bit(116, &keybits);
-            is_dedicated_volume_keys = has_vol_up && has_vol_dn && !has_power;
+            let has_enter = test_bit(28, &keybits);
+            // Grab dedicated volume or power key devices (avoid grabbing full USB/BT keyboards)
+            is_dedicated_hw_keys = (has_vol_up || has_vol_dn || has_power) && !has_enter;
         }
     }
 
     let mut grabbed = false;
-    if grab_touch && (is_touch || is_dedicated_volume_keys) {
+    if grab_touch && (is_touch || is_dedicated_hw_keys) {
         let grc = unsafe { libc::ioctl(fd, EVIOCGRAB as _, 1 as libc::c_int) };
         if grc == 0 {
             grabbed = true;

@@ -1,0 +1,6 @@
+id=dev.ice.aura.audio_tuning
+name=AURA Audio & Systemless Tuning
+version=1.0.0
+versionCode=100
+author=DEV-ICE SOFTWARE TECHNOLOGIES
+description=Declarative systemless module template built for AURA (All-in-One Universal Runtime for Android).
