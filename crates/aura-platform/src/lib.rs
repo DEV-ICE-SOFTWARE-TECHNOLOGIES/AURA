@@ -1,6 +1,8 @@
 //! AURA Platform Abstraction — Clean trait boundaries for Recovery, Android 10-17, Desktop, and WASM.
 
 #[cfg(target_os = "linux")]
+pub mod aera_audio;
+#[cfg(target_os = "linux")]
 pub mod android_bridge;
 pub mod headless;
 #[cfg(target_os = "linux")]
