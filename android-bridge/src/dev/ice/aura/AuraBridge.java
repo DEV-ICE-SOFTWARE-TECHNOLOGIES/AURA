@@ -8,6 +8,8 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.fonts.Font;
+import android.graphics.fonts.FontFamily;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
@@ -82,6 +84,27 @@ public final class AuraBridge {
         sTextPaint.setHinting(Paint.HINTING_ON);
     }
 
+    private static Typeface loadSingleTtf(File f) {
+        if (f == null || !f.isFile() || f.length() <= 1024) return null;
+        // 1. Android 10-17+ (API 29+) direct FontFamily -> CustomFallbackBuilder (works standalone without Zygote!)
+        try {
+            Font font = new Font.Builder(f).build();
+            FontFamily family = new FontFamily.Builder(font).build();
+            Typeface tf = new Typeface.CustomFallbackBuilder(family).build();
+            sTextPaint.setTypeface(tf);
+            return tf;
+        } catch (Throwable ignored) {}
+        // 2. Classic createFromFile fallback (verified immediately against sTextPaint)
+        try {
+            Typeface tf = Typeface.createFromFile(f);
+            if (tf != null) {
+                sTextPaint.setTypeface(tf);
+                return tf;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private static void loadFonts(String fontDir) {
         String[] names = {
             "IBMPlexSans-Light.ttf",
@@ -89,24 +112,26 @@ public final class AuraBridge {
             "IBMPlexSans-Medium.ttf",
             "IBMPlexMono-Regular.ttf"
         };
-        Typeface[] fallbacks = {
-            Typeface.create("sans-serif-light", Typeface.NORMAL),
-            Typeface.SANS_SERIF,
-            Typeface.create("sans-serif-medium", Typeface.NORMAL),
-            Typeface.MONOSPACE
-        };
         for (int i = 0; i < 4; i++) {
-            sFonts[i] = fallbacks[i];
+            Typeface tf = null;
             if (fontDir != null && !fontDir.isEmpty()) {
-                File f = new File(fontDir, names[i]);
-                if (f.isFile() && f.length() > 1024) {
-                    try {
-                        Typeface tf = Typeface.createFromFile(f);
-                        if (tf != null) sFonts[i] = tf;
-                    } catch (Throwable ignored) {}
+                tf = loadSingleTtf(new File(fontDir, names[i]));
+            }
+            if (tf == null) {
+                // Safe verified fallback (never store an uninitialized Typeface on standalone app_process)
+                try {
+                    Typeface cand = (i == 3) ? Typeface.MONOSPACE : Typeface.SANS_SERIF;
+                    if (cand != null) {
+                        sTextPaint.setTypeface(cand);
+                        tf = cand;
+                    }
+                } catch (Throwable ignored) {
+                    tf = null;
                 }
             }
+            sFonts[i] = tf;
         }
+        sTextPaint.setTypeface(sFonts[1]);
     }
 
     private static void initPowerManager() {
