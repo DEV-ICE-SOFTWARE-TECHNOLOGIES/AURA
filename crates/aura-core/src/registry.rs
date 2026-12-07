@@ -23,7 +23,21 @@ pub struct HubProject {
     pub description: String,
 }
 
-/// Parse pipe-delimited `registry.tsv` into structured [`HubProject`] entries.
+/// Returns true if an entry belongs to legacy AROMA / ANI projects (excluded from AURA Online Hub).
+pub fn is_excluded_legacy_project(repo: &str, name: &str, zip_name: &str) -> bool {
+    let combined = format!("{repo} {name} {zip_name}").to_ascii_lowercase();
+    if combined.contains("aroma") {
+        return true;
+    }
+    for token in combined.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+        if token == "ani" || token.starts_with("ani-") || token.starts_with("ani_") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse pipe-delimited `registry.tsv` into structured [`HubProject`] entries (AURA-only).
 pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -37,8 +51,12 @@ pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
         }
         let repo = cols[0].trim();
         let name = cols[1].trim();
+        let zip_name = cols[5].trim();
         let download_url = cols[6].trim();
         if repo.is_empty() || name.is_empty() || download_url.is_empty() {
+            continue;
+        }
+        if is_excluded_legacy_project(repo, name, zip_name) {
             continue;
         }
         out.push(HubProject {
@@ -47,7 +65,7 @@ pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
             template: cols[2].trim().to_owned(),
             tag: cols[3].trim().to_owned(),
             size_mb: cols[4].trim().to_owned(),
-            zip_name: cols[5].trim().to_owned(),
+            zip_name: zip_name.to_owned(),
             download_url: download_url.to_owned(),
             sha256_url: cols.get(7).copied().unwrap_or("").trim().to_owned(),
             description: cols.get(8).copied().unwrap_or("").trim().to_owned(),
@@ -86,5 +104,17 @@ Owner/Mod|My Mod|module|V261202|4.2|my-mod.zip|https://example.com/my-mod.zip|ht
         assert_eq!(list[0].template, "module");
         assert_eq!(list[0].tag, "V261202");
         assert_eq!(list[0].description, "Fast module");
+    }
+
+    #[test]
+    fn excludes_aroma_and_ani_zips_from_aura_hub() {
+        let sample = "\
+Miustone/ANI-RootHiding-AIO|ANI-RootHiding-AIO|module|latest|35.9|ANI-RootHiding-AIO.zip|https://example.com/ANI.zip||ANI stack
+Miustone/AROMA-Next-AnyKernel3|AROMA-Next-AnyKernel3|rom|latest|6.6|AROMA-Next-AnyKernel3.zip|https://example.com/AROMA.zip||AROMA kernel
+DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-Audio|AURA Audio|module|V261202|2.1|AURA-Audio.zip|https://example.com/AURA-Audio.zip||Pure AURA module
+";
+        let list = parse_registry_tsv(sample);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].repo, "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-Audio");
     }
 }

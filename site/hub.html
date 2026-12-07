@@ -118,9 +118,16 @@
         return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       }
 
+      function isExcludedLegacy(p) {
+        const hay = [p.repo, p.name, p.zip_name, ...(p.topics || [])].join(" ").toLowerCase();
+        if (hay.includes("aroma")) return true;
+        return hay.split(/[^a-z0-9_-]+/).some((t) => t === "ani" || t.startsWith("ani-") || t.startsWith("ani_"));
+      }
+
       function render() {
         const q = (searchEl.value || "").trim().toLowerCase();
-        const filtered = allProjects.filter((p) => {
+        const auraOnly = allProjects.filter((p) => !isExcludedLegacy(p));
+        const filtered = auraOnly.filter((p) => {
           if (activeFilter !== "all" && (p.template || "").toLowerCase() !== activeFilter) return false;
           if (!q) return true;
           return [p.name, p.repo, p.description, p.template, (p.topics || []).join(" ")]
@@ -128,7 +135,7 @@
             .toLowerCase()
             .includes(q);
         });
-        status.textContent = `Showing ${filtered.length} of ${allProjects.length} registered AURA project(s)`;
+        status.textContent = `Showing ${filtered.length} of ${auraOnly.length} registered AURA project(s)`;
         if (!filtered.length) {
           grid.innerHTML = `<div class="hub-card"><h3>No matching projects</h3><p class="hub-desc">Try another filter or register your repo with <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main</code>.</p></div>`;
           return;

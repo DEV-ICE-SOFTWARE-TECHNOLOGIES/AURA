@@ -30,6 +30,23 @@ DISCOVERY_TOPICS = [
 ]
 
 
+def is_excluded_legacy_project(
+    repo: str,
+    name: str,
+    zip_name: str,
+    topics: list[str] | None = None,
+) -> bool:
+    """Strictly exclude AROMA / ANI projects so the Online Hub contains only AURA ZIPs."""
+    haystack = " ".join([repo, name, zip_name, *(topics or [])]).lower()
+    if "aroma" in haystack:
+        return True
+    for field in (repo, name, zip_name, *(topics or [])):
+        for seg in field.lower().replace("/", " ").replace(".", " ").split():
+            if seg == "ani" or seg.startswith("ani-") or seg.startswith("ani_"):
+                return True
+    return False
+
+
 def gh_get(url: str) -> dict | list | None:
     headers = {
         "Accept": "application/vnd.github+json",
@@ -118,6 +135,10 @@ def inspect_repo(full_name: str) -> dict | None:
     size_bytes = int(zip_asset.get("size") or 0)
     size_mb = f"{size_bytes / (1024 * 1024):.1f}"
     zip_name = str(zip_asset.get("name") or "")
+    topics = sorted(meta.get("topics") or [])
+    if is_excluded_legacy_project(meta["full_name"], meta["name"], zip_name, topics):
+        print(f"[registry] Excluded non-AURA (AROMA/ANI) project: {meta['full_name']}")
+        return None
     desc = (meta.get("description") or "AURA-powered universal Android package").strip()
     desc = desc.replace("|", "/").replace("\n", " ").replace("\r", "")
 
@@ -135,7 +156,7 @@ def inspect_repo(full_name: str) -> dict | None:
         "size_bytes": size_bytes,
         "size_mb": size_mb,
         "stars": int(meta.get("stargazers_count") or 0),
-        "topics": sorted(meta.get("topics") or []),
+        "topics": topics,
         "updated_at": str(rel.get("published_at") or meta.get("pushed_at") or ""),
         "homepage": str(meta.get("homepage") or meta.get("html_url") or f"https://github.com/{full_name}"),
     }

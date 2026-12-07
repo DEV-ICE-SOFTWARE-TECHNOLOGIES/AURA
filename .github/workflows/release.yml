@@ -8,6 +8,8 @@ on:
       - 'android-bridge/**'
       - 'packaging/**'
       - 'templates/**'
+      - 'action.yml'
+      - 'scripts/aura_package.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/release.yml'
@@ -27,6 +29,8 @@ jobs:
   release:
     name: Build & Publish Auto-Release ZIP
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
     steps:
       - name: Checkout repository (with full tag history)
         uses: actions/checkout@v4
@@ -51,9 +55,11 @@ jobs:
           NEXT=$((MAX_NUM + 1))
           TAG=$(printf "V%s%02d" "$YYMM" "$NEXT")
           VCODE=$(printf "%s%02d" "$YYMM" "$NEXT")
+          PREV_TAG=$(git tag -l "V*" --sort=-creatordate | head -n 1 || true)
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "vcode=${VCODE}" >> "$GITHUB_OUTPUT"
-          echo "[release] Next version: ${TAG} (versionCode=${VCODE})"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "[release] Next version: ${TAG} (versionCode=${VCODE}, prev=${PREV_TAG:-none})"
 
       - name: Install Rust toolchain (host + aarch64-musl)
         uses: dtolnay/rust-toolchain@stable
@@ -130,16 +136,257 @@ jobs:
           (cd dist && sha256sum AURA-Universal-Installer-arm64.zip aura-arm64 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
+      - name: Update CHANGELOG.md & Prepare Combined Release Notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          PREV_TAG: ${{ steps.ver.outputs.prev_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - << 'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import subprocess
+          import urllib.request
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          target_sha = os.environ["TARGET_SHA"]
+          today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+          changelog_path = Path("CHANGELOG.md")
+          if changelog_path.is_file():
+              text = changelog_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+          else:
+              text = "# Changelog\n\nAll notable changes in **DEV-ICE AURA** are documented per release below.\n\n---\n"
+
+          # 1. If CHANGELOG.md has no section for this tag yet, auto-generate one from git commits
+          tag_re = re.compile(rf"(?m)^##\s+\[{re.escape(tag)}\]")
+          if not tag_re.search(text):
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD~15..HEAD"
+              try:
+                  raw_log = subprocess.check_output(
+                      ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s (`%h`)"],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  ).strip()
+              except Exception:
+                  raw_log = subprocess.check_output(
+                      ["git", "log", "-n", "10", "--no-merges", "--pretty=format:- %s (`%h`)"],
+                      text=True,
+                  ).strip()
+              bullets = "\n".join(
+                  ln for ln in raw_log.splitlines() if "[skip ci]" not in ln
+              ) or "- Automated AURA release build."
+              new_section = f"## [{tag}] — {today}\n\n### Changes\n{bullets}\n\n---\n\n"
+              m_first = re.search(r"(?m)^##\s+\[", text)
+              if m_first:
+                  text = text[: m_first.start()] + new_section + text[m_first.start() :]
+              else:
+                  text = text.rstrip() + "\n\n" + new_section
+              changelog_path.write_text(text, encoding="utf-8")
+              print(f"[changelog] Prepended auto-generated section for {tag}")
+
+          # 2. Extract the matching section from CHANGELOG.md for GitHub Release Notes
+          matches = list(re.finditer(r"(?m)^##\s+\[([^\]]+)\][^\n]*\n", text))
+          section_body = ""
+          for idx, m in enumerate(matches):
+              if m.group(1).strip().lower() == tag.lower():
+                  start = m.end()
+                  end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+                  section_body = re.sub(r"\n+---\s*$", "", text[start:end].strip()).strip()
+                  break
+
+          # 3. Fetch GitHub "What's Changed" PR/Commit summary
+          gh_notes = ""
+          try:
+              payload = {"tag_name": tag, "target_commitish": target_sha}
+              if prev_tag:
+                  payload["previous_tag_name"] = prev_tag
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases/generate-notes",
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "User-Agent": "AURA-Release-Notes",
+                  },
+                  method="POST",
+              )
+              resp = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+              gh_notes = (resp.get("body") or "").strip()
+          except Exception as e:
+              print(f"[WARN] generate-notes API failed: {e}")
+
+          parts = []
+          if section_body:
+              parts.append(section_body)
+          if gh_notes:
+              parts.append(gh_notes)
+          combined = "\n\n---\n\n".join(parts) or f"Automated AURA release `{tag}`."
+          Path("dist/release-notes.md").write_text(combined + "\n", encoding="utf-8")
+          Path("dist/CHANGELOG.md").write_text(text, encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(changelog): update CHANGELOG.md for ${{ steps.ver.outputs.tag }} [skip ci]"
+            git push origin HEAD:main
+          fi
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
           gh release create "$RELEASE_TAG" \
             "dist/AURA-Universal-Installer-arm64.zip" \
             "dist/aura-arm64" \
             "dist/SHA256SUMS.txt" \
-            --target "${GITHUB_SHA}" \
+            "dist/CHANGELOG.md" \
+            --target "${RELEASE_SHA}" \
             --title "AURA ${RELEASE_TAG}" \
-            --generate-notes \
+            --notes-file "dist/release-notes.md" \
             --latest
+
+  dispatch-downstream:
+    name: Auto-Update Downstream AURA Projects
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout AURA (to read Online Hub registry)
+        uses: actions/checkout@v4
+
+      - name: Trigger automatic rebuilds across all AURA-powered repos
+        env:
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          SELF_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "[info] DISPATCH_TOKEN secret is not configured; skipping cross-repo auto-update dispatch."
+            echo "[info] Add a GitHub PAT with 'repo' + 'workflow' scope as repo secret DISPATCH_TOKEN to enable zero-touch downstream rebuilds."
+            exit 0
+          fi
+          python3 - << 'PY'
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          token = os.environ["DISPATCH_TOKEN"]
+          owner = os.environ["OWNER"]
+          self_repo = os.environ["SELF_REPO"]
+          tag = os.environ["RELEASE_TAG"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "AURA-Release-Dispatcher",
+          }
+
+          def gh_json(url: str):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          # 1. Collect all repos from the GitHub Org (or User fallback) + Online Hub registry.json
+          candidate_repos: dict[str, str] = {}
+          for endpoint in (
+              f"https://api.github.com/orgs/{owner}/repos?per_page=100&sort=updated",
+              f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated",
+          ):
+              try:
+                  items = gh_json(endpoint)
+                  if isinstance(items, list) and items:
+                      for r in items:
+                          if r.get("archived") or r.get("disabled"):
+                              continue
+                          full = r.get("full_name", "")
+                          if full and full != self_repo:
+                              candidate_repos[full] = r.get("default_branch", "main")
+                      break
+              except Exception:
+                  continue
+
+          reg_path = Path("registry/registry.json")
+          if reg_path.is_file():
+              try:
+                  reg = json.loads(reg_path.read_text(encoding="utf-8"))
+                  for p in reg.get("projects") or []:
+                      full = p.get("repo", "")
+                      if full and full != self_repo and full not in candidate_repos:
+                          try:
+                              meta = gh_json(f"https://api.github.com/repos/{full}")
+                              if not meta.get("archived"):
+                                  candidate_repos[full] = meta.get("default_branch", "main")
+                          except Exception:
+                              pass
+              except Exception:
+                  pass
+
+          # 2. Dispatch every workflow using DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@
+          dispatched = 0
+          for full, br in sorted(candidate_repos.items()):
+              try:
+                  wfs = gh_json(f"https://api.github.com/repos/{full}/contents/.github/workflows?ref={br}")
+              except Exception:
+                  continue
+              if not isinstance(wfs, list):
+                  continue
+              sent_repo_dispatch = False
+              for wf in wfs:
+                  name = wf.get("name", "")
+                  dl = wf.get("download_url")
+                  if not name.endswith((".yml", ".yaml")) or not dl:
+                      continue
+                  try:
+                      txt = urllib.request.urlopen(dl, timeout=15).read().decode("utf-8", "replace")
+                  except Exception:
+                      continue
+                  if "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@" not in txt:
+                      continue
+                  if "workflow_dispatch" in txt:
+                      payload = json.dumps({"ref": br}).encode("utf-8")
+                      dreq = urllib.request.Request(
+                          f"https://api.github.com/repos/{full}/actions/workflows/{name}/dispatches",
+                          data=payload,
+                          headers={**headers, "Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      try:
+                          urllib.request.urlopen(dreq, timeout=15)
+                          print(f"[DISPATCHED workflow_dispatch] {full} ({br}) -> {name} for AURA {tag}")
+                          dispatched += 1
+                      except Exception as e:
+                          print(f"[WARN] workflow_dispatch failed for {full}/{name}: {e}")
+                  elif "repository_dispatch" in txt and not sent_repo_dispatch:
+                      payload = json.dumps(
+                          {"event_type": "aura-release", "client_payload": {"aura_tag": tag}}
+                      ).encode("utf-8")
+                      dreq = urllib.request.Request(
+                          f"https://api.github.com/repos/{full}/dispatches",
+                          data=payload,
+                          headers={**headers, "Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      try:
+                          urllib.request.urlopen(dreq, timeout=15)
+                          print(f"[DISPATCHED repository_dispatch] {full} -> aura-release ({tag})")
+                          sent_repo_dispatch = True
+                          dispatched += 1
+                      except Exception as e:
+                          print(f"[WARN] repository_dispatch failed for {full}: {e}")
+
+          print(f"[done] Dispatched {dispatched} downstream AURA project update(s) for {tag}.")
+          PY
