@@ -1,6 +1,7 @@
 /target/
 **/*.rs.bk
 *.png
+!site/media/*.png
 *.zip
 .DS_Store
 Thumbs.db
