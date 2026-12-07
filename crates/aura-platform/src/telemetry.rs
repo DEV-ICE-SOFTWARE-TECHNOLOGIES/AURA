@@ -30,8 +30,14 @@ pub fn collect_telemetry(refresh_hz: u32) -> DeviceTelemetry {
             return t;
         }
 
-        let model = getprop("ro.product.model").unwrap_or_else(|| "Android Device".into());
-        let codename = getprop("ro.product.device").unwrap_or_else(|| "unknown".into());
+        let model = getprop("ro.product.model")
+            .or_else(|| getprop("ro.product.bootimage.model"))
+            .or_else(|| getprop("ro.product.odm.model"))
+            .unwrap_or_else(|| "Android Device".into());
+        let codename = getprop("ro.product.device")
+            .or_else(|| getprop("ro.product.bootimage.device"))
+            .or_else(|| getprop("ro.build.product"))
+            .unwrap_or_else(|| "unknown".into());
         let android_version = getprop("ro.build.version.release").unwrap_or_else(|| "?".into());
         let api_level = getprop("ro.build.version.sdk").unwrap_or_else(|| "?".into());
         let abi = getprop("ro.product.cpu.abi").unwrap_or_else(|| "arm64-v8a".into());
@@ -42,8 +48,15 @@ pub fn collect_telemetry(refresh_hz: u32) -> DeviceTelemetry {
         let (storage_used_gb, storage_total_gb) = read_storage_gb("/data");
         let modules = scan_modules("/data/adb/modules");
         let downloads = scan_downloads("/sdcard/Download");
-        let runtime_env = if Path::new("/sbin/recovery").exists() {
-            "Custom Recovery".into()
+        let runtime_env = if getprop("ro.orangefox.boot").as_deref() == Some("1") {
+            "OrangeFox Recovery (DRM)".into()
+        } else if getprop("ro.twrp.boot").as_deref() == Some("1") {
+            "TWRP Recovery (DRM)".into()
+        } else if Path::new("/sbin/recovery").exists()
+            || Path::new("/system/bin/recovery").exists()
+            || !Path::new("/system/bin/app_process64").exists()
+        {
+            "Custom Recovery (DRM)".into()
         } else {
             "Android SurfaceControl".into()
         };
@@ -97,6 +110,15 @@ fn getprop(key: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn detect_root_provider() -> String {
+    if Path::new("/sbin/recovery").exists()
+        || Path::new("/system/bin/recovery").exists()
+        || getprop("ro.orangefox.boot").as_deref() == Some("1")
+    {
+        if let Some(ver) = getprop("ro.orangefox.release.version") {
+            return format!("OrangeFox {ver}");
+        }
+        return "Recovery Root".into();
+    }
     for (bin, args) in [
         ("magisk", &["-v"][..]),
         ("ksud", &["-V"][..]),

@@ -4,6 +4,8 @@
 pub mod android_bridge;
 pub mod headless;
 #[cfg(target_os = "linux")]
+pub mod linux_drm;
+#[cfg(target_os = "linux")]
 pub mod linux_evdev;
 #[cfg(target_os = "linux")]
 pub mod linux_recovery;

@@ -16,7 +16,7 @@ fn print_usage() {
          IBM Design Language · Pure Rust (MIT OR Apache-2.0)\n\
          Inspired by amarullz's AROMA Installer\n\n\
          USAGE:\n  \
-         aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--bridge-dex <path>]\n  \
+         aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--backend auto|android|recovery] [--bridge-dex <path>]\n  \
          aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|modules|installer|system] [--scale 1.0]\n  \
          aura pack <template_or_module_dir> --out <package.zip>\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
@@ -68,23 +68,147 @@ mod live_linux {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use aura_core::{AuraApp, FrameOutcome, Rotation, ThemeId, WizardManifest};
+    use aura_core::{AuraApp, FrameOutcome, Rotation, SoundCue, ThemeId, WizardManifest};
     use aura_pkg::{execute_live_package_install, inspect_zip_package};
     use aura_platform::android_bridge::AndroidBridgeDisplay;
+    use aura_platform::headless::save_pixmap_png;
+    use aura_platform::linux_drm::RecoveryDisplay;
     use aura_platform::linux_evdev::LinuxEvdevInput;
+    use aura_platform::linux_recovery::detect_runtime_mode;
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
-    use aura_platform::{DisplayBackend, InputBackend};
+    use aura_platform::{DisplayBackend, InputBackend, PlatformError, RuntimeMode};
 
     static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+    static SNAP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn handle_signal(_sig: libc::c_int) {
         EXIT_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    extern "C" fn handle_snap_signal(_sig: libc::c_int) {
+        SNAP_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    enum LiveDisplay {
+        AndroidGpu(Box<AndroidBridgeDisplay>),
+        RecoveryDrm(Box<RecoveryDisplay>),
+    }
+
+    impl LiveDisplay {
+        fn open(backend_req: &str, bridge_dex: Option<&Path>) -> Result<Self, PlatformError> {
+            match backend_req {
+                "recovery" | "drm" | "fbdev" => {
+                    Ok(Self::RecoveryDrm(Box::new(RecoveryDisplay::open()?)))
+                }
+                "android" | "gpu" => Ok(Self::AndroidGpu(Box::new(AndroidBridgeDisplay::start(
+                    bridge_dex,
+                )?))),
+                _ => {
+                    if detect_runtime_mode() == RuntimeMode::AndroidRecovery {
+                        Ok(Self::RecoveryDrm(Box::new(RecoveryDisplay::open()?)))
+                    } else {
+                        match AndroidBridgeDisplay::start(bridge_dex) {
+                            Ok(b) => Ok(Self::AndroidGpu(Box::new(b))),
+                            Err(android_err) => match RecoveryDisplay::open() {
+                                Ok(r) => Ok(Self::RecoveryDrm(Box::new(r))),
+                                Err(rec_err) => Err(PlatformError::Display(format!(
+                                    "Android bridge failed ({android_err}); Recovery fallback failed ({rec_err})"
+                                ))),
+                            },
+                        }
+                    }
+                }
+            }
+        }
+
+        fn mode_label(&self) -> String {
+            match self {
+                Self::AndroidGpu(_) => "GPU-DisplayList".into(),
+                Self::RecoveryDrm(r) => r.backend_label(),
+            }
+        }
+
+        fn set_rotation(&mut self, rot: Rotation) {
+            match self {
+                Self::AndroidGpu(b) => b.set_rotation(rot),
+                Self::RecoveryDrm(r) => r.set_rotation(rot),
+            }
+        }
+
+        fn physical_dimensions(&self) -> (u32, u32) {
+            match self {
+                Self::AndroidGpu(b) => b.physical_dimensions(),
+                Self::RecoveryDrm(r) => r.physical_dimensions(),
+            }
+        }
+
+        fn dimensions(&self) -> (u32, u32) {
+            match self {
+                Self::AndroidGpu(b) => b.dimensions(),
+                Self::RecoveryDrm(r) => r.dimensions(),
+            }
+        }
+
+        fn refresh_hz(&self) -> u32 {
+            match self {
+                Self::AndroidGpu(b) => b.refresh_hz(),
+                Self::RecoveryDrm(r) => r.refresh_hz(),
+            }
+        }
+
+        fn volume_state(&self) -> (u32, u32) {
+            match self {
+                Self::AndroidGpu(b) => b.volume_state(),
+                Self::RecoveryDrm(r) => r.volume_state(),
+            }
+        }
+
+        fn set_volume(&mut self, v: u32) {
+            match self {
+                Self::AndroidGpu(b) => b.set_volume(v),
+                Self::RecoveryDrm(r) => r.set_volume(v),
+            }
+        }
+
+        fn play_sound(&mut self, cue: SoundCue) {
+            match self {
+                Self::AndroidGpu(b) => b.play_sound(cue),
+                Self::RecoveryDrm(r) => r.play_sound(cue),
+            }
+        }
+
+        fn poke_wake(&mut self) {
+            match self {
+                Self::AndroidGpu(b) => b.poke_wake(),
+                Self::RecoveryDrm(r) => r.poke_wake(),
+            }
+        }
+
+        fn present_app(&mut self, app: &mut AuraApp) -> Result<usize, PlatformError> {
+            match self {
+                Self::AndroidGpu(b) => {
+                    let dl = app.render_display_list();
+                    let len = dl.as_bytes().len();
+                    b.present_display_list(dl)?;
+                    Ok(len)
+                }
+                Self::RecoveryDrm(r) => {
+                    let pix = app
+                        .render_into_cached()
+                        .ok_or_else(|| PlatformError::Display("pixmap alloc failed".into()))?;
+                    let len = pix.data().len();
+                    r.present(pix)?;
+                    Ok(len)
+                }
+            }
+        }
     }
 
     pub fn run(args: &[String]) -> Result<(), String> {
         let mut theme = ThemeId::Gray100;
         let mut rotation = Rotation::Deg0;
         let mut bridge_dex: Option<String> = None;
+        let mut backend_req = String::from("auto");
 
         let mut i = 0;
         while i < args.len() {
@@ -110,12 +234,20 @@ mod live_linux {
                     i += 1;
                     bridge_dex = args.get(i).cloned();
                 }
+                "--backend" => {
+                    i += 1;
+                    backend_req = args
+                        .get(i)
+                        .ok_or("--backend requires auto|android|recovery")?
+                        .to_ascii_lowercase();
+                }
                 other => return Err(format!("unknown option '{other}'")),
             }
             i += 1;
         }
 
         EXIT_REQUESTED.store(false, Ordering::SeqCst);
+        SNAP_REQUESTED.store(false, Ordering::SeqCst);
         unsafe {
             libc::signal(
                 libc::SIGTERM,
@@ -125,9 +257,13 @@ mod live_linux {
                 libc::SIGINT,
                 handle_signal as *const () as libc::sighandler_t,
             );
+            libc::signal(
+                libc::SIGUSR1,
+                handle_snap_signal as *const () as libc::sighandler_t,
+            );
         }
 
-        let mut display = AndroidBridgeDisplay::start(bridge_dex.as_deref().map(Path::new))
+        let mut display = LiveDisplay::open(&backend_req, bridge_dex.as_deref().map(Path::new))
             .map_err(|e| e.to_string())?;
         display.set_rotation(rotation);
         let (phys_w, phys_h) = display.physical_dimensions();
@@ -150,8 +286,9 @@ mod live_linux {
             display.play_sound(cue);
         }
 
+        let mode_label = display.mode_label();
         println!(
-            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, vol={}/{}, mode=GPU-DisplayList)",
+            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, vol={}/{}, mode={})",
             env!("CARGO_PKG_VERSION"),
             log_w,
             log_h,
@@ -159,7 +296,8 @@ mod live_linux {
             rotation.degrees(),
             theme.label(),
             vol_cur,
-            vol_max
+            vol_max,
+            mode_label
         );
 
         let mut dirty = true;
@@ -258,25 +396,37 @@ mod live_linux {
                 for cue in app.take_pending_sounds() {
                     display.play_sound(cue);
                 }
-                let dl = app.render_display_list();
-                let dl_bytes = dl.as_bytes().len();
-                display
-                    .present_display_list(dl)
-                    .map_err(|e| e.to_string())?;
+                let frame_bytes = display.present_app(&mut app).map_err(|e| e.to_string())?;
                 dirty = false;
                 fps_frames += 1;
-                if !fps_logged && fps_frames >= 120 {
+                if !fps_logged && fps_frames >= 60 {
                     let secs = fps_start.elapsed().as_secs_f32().max(0.001);
                     println!(
-                        "AURA GPU telemetry: {:.1} FPS avg ({} frames in {:.2}s, DisplayList={:.1} KB/frame)",
+                        "AURA telemetry ({}): {:.1} FPS avg ({} frames in {:.2}s, payload={:.1} KB/frame)",
+                        mode_label,
                         fps_frames as f32 / secs,
                         fps_frames,
                         secs,
-                        dl_bytes as f32 / 1024.0
+                        frame_bytes as f32 / 1024.0
                     );
                     fps_logged = true;
                     fps_start = Instant::now();
                     fps_frames = 0;
+                }
+            }
+
+            if SNAP_REQUESTED.swap(false, Ordering::SeqCst)
+                && let Some(pix) = app.render_into_cached()
+            {
+                let snap_path = if Path::new("/tmp").is_dir() {
+                    "/tmp/aura_snap.png"
+                } else {
+                    "/data/local/tmp/aura_snap.png"
+                };
+                if let Err(e) = save_pixmap_png(pix, snap_path) {
+                    eprintln!("AURA snapshot failed: {e}");
+                } else {
+                    println!("AURA snapshot saved: {snap_path}");
                 }
             }
         }

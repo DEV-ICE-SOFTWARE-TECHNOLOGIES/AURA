@@ -39,30 +39,88 @@ pub fn blit_rotated_rgba(
     phys_h: u32,
     rot: Rotation,
 ) {
-    let expected = (phys_w as usize) * (phys_h as usize) * 4;
-    if src.len() < expected || dst.len() < expected {
-        return;
-    }
-    if rot == Rotation::Deg0 && log_w == phys_w && log_h == phys_h {
-        dst[..expected].copy_from_slice(&src[..expected]);
-        return;
-    }
+    blit_rotated_rgba_strided(
+        src,
+        log_w,
+        log_h,
+        dst,
+        phys_w,
+        phys_h,
+        (phys_w as usize) * 4,
+        rot,
+        false,
+    );
+}
 
+/// Blit a logical RGBA8888 buffer into a physical framebuffer with arbitrary row stride (`dst_pitch`)
+/// and optional R↔B channel swap (`swap_rb = true` for DRM `XRGB8888`/`ARGB8888`).
+#[allow(clippy::too_many_arguments)]
+pub fn blit_rotated_rgba_strided(
+    src: &[u8],
+    log_w: u32,
+    log_h: u32,
+    dst: &mut [u8],
+    phys_w: u32,
+    phys_h: u32,
+    dst_pitch: usize,
+    rot: Rotation,
+    swap_rb: bool,
+) {
     let lw = log_w as usize;
     let lh = log_h as usize;
     let pw = phys_w as usize;
     let ph = phys_h as usize;
+    let row_bytes = pw * 4;
+    if src.len() < lw * lh * 4 || dst_pitch < row_bytes || dst.len() < ph * dst_pitch {
+        return;
+    }
+
+    if rot == Rotation::Deg0 && lw == pw && lh == ph {
+        if !swap_rb && dst_pitch == row_bytes {
+            dst[..ph * row_bytes].copy_from_slice(&src[..ph * row_bytes]);
+            return;
+        }
+        for y in 0..ph {
+            let s_row = &src[y * row_bytes..(y + 1) * row_bytes];
+            let d_row = &mut dst[y * dst_pitch..y * dst_pitch + row_bytes];
+            if !swap_rb {
+                d_row.copy_from_slice(s_row);
+            } else {
+                let (s_px, _) = s_row.as_chunks::<4>();
+                let (d_px, _) = d_row.as_chunks_mut::<4>();
+                for (sp, dp) in s_px.iter().zip(d_px.iter_mut()) {
+                    dp[0] = sp[2];
+                    dp[1] = sp[1];
+                    dp[2] = sp[0];
+                    dp[3] = sp[3];
+                }
+            }
+        }
+        return;
+    }
+
+    #[inline(always)]
+    fn write_px(dst: &mut [u8], d: usize, src: &[u8], s: usize, swap_rb: bool) {
+        if !swap_rb {
+            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        } else {
+            dst[d] = src[s + 2];
+            dst[d + 1] = src[s + 1];
+            dst[d + 2] = src[s];
+            dst[d + 3] = src[s + 3];
+        }
+    }
 
     match rot {
-        Rotation::Deg0 => dst[..expected].copy_from_slice(&src[..expected]),
+        Rotation::Deg0 => {}
         Rotation::Deg90 => {
             for ly in 0..lh {
                 let px = pw - 1 - ly;
                 let row_off = ly * lw;
                 for lx in 0..lw {
                     let s = (row_off + lx) * 4;
-                    let d = (lx * pw + px) * 4;
-                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                    let d = lx * dst_pitch + px * 4;
+                    write_px(dst, d, src, s, swap_rb);
                 }
             }
         }
@@ -70,11 +128,11 @@ pub fn blit_rotated_rgba(
             for ly in 0..lh {
                 let py = ph - 1 - ly;
                 let s_row = ly * lw;
-                let d_row = py * pw;
+                let d_base = py * dst_pitch;
                 for lx in 0..lw {
                     let s = (s_row + lx) * 4;
-                    let d = (d_row + (pw - 1 - lx)) * 4;
-                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                    let d = d_base + (pw - 1 - lx) * 4;
+                    write_px(dst, d, src, s, swap_rb);
                 }
             }
         }
@@ -85,8 +143,8 @@ pub fn blit_rotated_rgba(
                 for lx in 0..lw {
                     let py = ph - 1 - lx;
                     let s = (row_off + lx) * 4;
-                    let d = (py * pw + px) * 4;
-                    dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                    let d = py * dst_pitch + px * 4;
+                    write_px(dst, d, src, s, swap_rb);
                 }
             }
         }
