@@ -234,7 +234,6 @@ jobs:
               parts.append(gh_notes)
           combined = "\n\n---\n\n".join(parts) or f"Automated AURA release `{tag}`."
           Path("dist/release-notes.md").write_text(combined + "\n", encoding="utf-8")
-          Path("dist/CHANGELOG.md").write_text(text, encoding="utf-8")
           PY
 
           git config user.name "github-actions[bot]"
@@ -255,7 +254,6 @@ jobs:
             "dist/AURA-Universal-Installer-arm64.zip" \
             "dist/aura-arm64" \
             "dist/SHA256SUMS.txt" \
-            "dist/CHANGELOG.md" \
             --target "${RELEASE_SHA}" \
             --title "AURA ${RELEASE_TAG}" \
             --notes-file "dist/release-notes.md" \
