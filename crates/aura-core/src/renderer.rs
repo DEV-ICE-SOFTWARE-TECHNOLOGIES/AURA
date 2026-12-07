@@ -148,6 +148,21 @@ fn alpha_scale(c: Rgba, k: f32) -> Rgba {
     c.with_alpha(a)
 }
 
+/// Symmetric, pop-free IBM outward-parting curve (`(slide_frac, alpha_mul)`).
+/// Every staggered row completes its exit cleanly by `ss = 0.92`, so going OUT into
+/// Screensaver is 100% mirror-smooth compared to flying BACK IN!
+#[inline]
+fn part_curve(ss: f32, row: usize) -> (f32, f32) {
+    if ss <= 0.001 {
+        return (0.0, 1.0);
+    }
+    let delay = (row.min(5) as f32) * 0.030;
+    let local = ((ss - delay) / 0.76).clamp(0.0, 1.0);
+    let slide = IbmCurve::ExpressiveStandard.sample(local);
+    let fade = (1.0 - local * 1.12).clamp(0.0, 1.0);
+    (slide, fade)
+}
+
 #[inline]
 fn card_surface(pal: Palette, app: &AuraApp) -> Rgba {
     if app.kinetic.enabled {
@@ -706,8 +721,12 @@ fn render_top_shell(
 ) {
     let m = app.metrics;
     let dp = m.dp;
-    let dy = -ss * (m.top_bar.h + 18.0 * dp);
-    let alpha = (1.0 - ss * 0.9).clamp(0.0, 1.0);
+    let bar_k = (ss / 0.85).clamp(0.0, 1.0);
+    let dy = -bar_k * (m.top_bar.h + 24.0 * dp);
+    let alpha = (1.0 - bar_k * 1.15).clamp(0.0, 1.0);
+    if alpha <= 0.005 {
+        return;
+    }
     let bar = Rect::new(m.top_bar.x, m.top_bar.y + dy, m.top_bar.w, m.top_bar.h);
     dl.fill_rect(bar, alpha_scale(ibm::GRAY_100, alpha));
     dl.fill_rect(
@@ -841,11 +860,15 @@ fn render_navigation(
     let m = app.metrics;
     let dp = m.dp;
     let s = app.strings();
-    let alpha = (1.0 - ss * 0.9).clamp(0.0, 1.0);
+    let nav_k = (ss / 0.85).clamp(0.0, 1.0);
+    let alpha = (1.0 - nav_k * 1.15).clamp(0.0, 1.0);
+    if alpha <= 0.005 {
+        return;
+    }
     let (nx, ny) = match m.nav_placement {
-        NavPlacement::BottomBar => (0.0, ss * (m.nav_bar.h + 24.0 * dp)),
+        NavPlacement::BottomBar => (0.0, nav_k * (m.nav_bar.h + 28.0 * dp)),
         NavPlacement::LeftCompactRail | NavPlacement::LeftExpandedSideNav => {
-            (-ss * (m.nav_bar.w + 24.0 * dp), 0.0)
+            (-nav_k * (m.nav_bar.w + 28.0 * dp), 0.0)
         }
     };
     let nav_bar = Rect::new(m.nav_bar.x + nx, m.nav_bar.y + ny, m.nav_bar.w, m.nav_bar.h);
@@ -1056,8 +1079,22 @@ fn render_overview(
     );
 
     if let Some(msg) = &app.status_banner {
-        y = draw_inline_notice(dl, x0, y, cw, msg, pal.support_info, pal, card_bg, dp, clip);
-        y += 12.0 * dp;
+        let (bs, ba) = part_curve(ss, 0);
+        if ba > 0.01 {
+            y = draw_inline_notice(
+                dl,
+                x0 - bs * (vp.w * 0.65),
+                y,
+                cw,
+                msg,
+                alpha_scale(pal.support_info, ba),
+                pal,
+                alpha_scale(card_bg, ba),
+                dp,
+                clip,
+            );
+            y += 12.0 * dp;
+        }
     }
 
     let metrics_data: [(&str, String, String, CarbonIcon, Rgba); 8] = [
@@ -1138,18 +1175,13 @@ fn render_overview(
         let tk_in = stagger_progress(vt, idx + 1, 0.045, 0.52, IbmCurve::ExpressiveEntrance);
         let col = idx % cols;
         let row = idx / cols;
-        // Playful architectural outward parting: left columns glide LEFT, right columns glide RIGHT!
-        let part_k = if ss > 0.001 {
-            stagger_progress(ss, row, 0.08, 0.72, IbmCurve::ExpressiveStandard)
-        } else {
-            0.0
-        };
-        let tk = tk_in * (1.0 - part_k * 0.85).clamp(0.0, 1.0);
+        let (part_slide, part_fade) = part_curve(ss, row);
+        let tk = tk_in * part_fade;
         if tk <= 0.01 {
             continue;
         }
         let side = if col * 2 < cols { -1.0 } else { 1.0 };
-        let part_dx = side * part_k * (vp.w * 0.58 + 32.0 * dp);
+        let part_dx = side * part_slide * (vp.w * 0.78 + 48.0 * dp);
         let rx = x0
             + col as f32 * (tile_w + gap)
             + (1.0 - tk_in) * app.tab_direction * (10.0 * dp)
@@ -1218,11 +1250,13 @@ fn render_overview(
     let rows = metrics_data.len().div_ceil(cols);
     y += rows as f32 * (tile_h + gap) + 16.0 * dp;
 
-    // Animated Data Partition Utilization Bar (glides downward off stage when parting)
-    let bar_k = stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance) * ss_alpha;
+    // Animated Data Partition Utilization Bar (glides smoothly downward & fades out)
+    let (bar_slide, bar_fade) = part_curve(ss, 4);
+    let bar_k = stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance) * bar_fade;
     let bar_tile = Rect::new(
         x0,
-        y + (1.0 - bar_k) * (12.0 * dp) + ss * (150.0 * dp),
+        y + (1.0 - stagger_progress(vt, 8, 0.04, 0.50, IbmCurve::ExpressiveEntrance)) * (12.0 * dp)
+            + bar_slide * (180.0 * dp),
         cw,
         (64.0 * dp).round(),
     );
@@ -1274,42 +1308,50 @@ fn render_overview(
     } else {
         (cw - btn_gap) * 0.5
     };
-    let btn_part_y = ss * (180.0 * dp);
-    let b1 = Rect::new(x0 - ss * (vp.w * 0.45), y + btn_part_y, btn_w, btn_h);
-    let b2 = Rect::new(
-        x0 + btn_w + btn_gap + ss * (vp.w * 0.45),
+    let (btn_slide, btn_fade) = part_curve(ss, 5);
+    let btn_part_y = btn_slide * (140.0 * dp);
+    let b1 = Rect::new(
+        x0 - btn_slide * (vp.w * 0.72 + 40.0 * dp),
         y + btn_part_y,
         btn_w,
         btn_h,
     );
-    draw_carbon_button(
-        dl,
-        app,
-        b1,
-        s.inspect_modules,
-        CarbonIcon::ArrowRight,
-        pal.interactive,
-        pal.interactive_hover,
-        pal.text_on_color,
-        dp,
-        clip,
-        hits,
-        UiAction::SelectTab(NavTab::Modules),
+    let b2 = Rect::new(
+        x0 + btn_w + btn_gap + btn_slide * (vp.w * 0.72 + 40.0 * dp),
+        y + btn_part_y,
+        btn_w,
+        btn_h,
     );
-    draw_carbon_button(
-        dl,
-        app,
-        b2,
-        s.open_system,
-        CarbonIcon::Settings,
-        pal.button_secondary,
-        pal.layer_hover,
-        pal.text_on_color,
-        dp,
-        clip,
-        hits,
-        UiAction::SelectTab(NavTab::System),
-    );
+    if btn_fade > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            b1,
+            s.inspect_modules,
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.interactive, btn_fade),
+            alpha_scale(pal.interactive_hover, btn_fade),
+            alpha_scale(pal.text_on_color, btn_fade),
+            dp,
+            clip,
+            hits,
+            UiAction::SelectTab(NavTab::Modules),
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            b2,
+            s.open_system,
+            CarbonIcon::Settings,
+            alpha_scale(pal.button_secondary, btn_fade),
+            alpha_scale(pal.layer_hover, btn_fade),
+            alpha_scale(pal.text_on_color, btn_fade),
+            dp,
+            clip,
+            hits,
+            UiAction::SelectTab(NavTab::System),
+        );
+    }
     y += btn_h + 24.0 * dp;
 
     (y + scroll_y) - vp.y
@@ -1384,13 +1426,9 @@ fn render_modules(
             0.52,
             IbmCurve::ExpressiveEntrance,
         );
-        let part_k = if ss > 0.001 {
-            stagger_progress(ss, idx.min(6), 0.06, 0.72, IbmCurve::ExpressiveStandard)
-        } else {
-            0.0
-        };
-        let rk = rk_in * (1.0 - part_k * 0.9).clamp(0.0, 1.0);
-        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_k * (vp.w * 0.65);
+        let (part_slide, part_fade) = part_curve(ss, idx.min(5));
+        let rk = rk_in * part_fade;
+        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
         let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), list_w, row_h);
         let selected = idx == app.selected_module;
         let pressed = app.pressed_action.as_ref() == Some(&UiAction::SelectModule(idx));
@@ -1471,31 +1509,38 @@ fn render_modules(
         y += row_h;
     }
 
+    let (ind_slide, ind_fade) = part_curve(ss, 1);
     let ind_y = start_y + app.module_indicator.value() * row_h;
-    let ind_rect = Rect::new(x0 - ss * (vp.w * 0.5), ind_y, (3.0 * dp).round(), row_h);
-    if is_visible(ind_rect, clip) && ss < 0.75 {
-        dl.fill_rect(ind_rect, alpha_scale(pal.interactive, ss_alpha));
+    let ind_rect = Rect::new(
+        x0 - ind_slide * (vp.w * 0.8 + 48.0 * dp),
+        ind_y,
+        (3.0 * dp).round(),
+        row_h,
+    );
+    if is_visible(ind_rect, clip) && ind_fade > 0.02 {
+        dl.fill_rect(ind_rect, alpha_scale(pal.interactive, ind_fade));
     }
 
     let sel_idx = app.selected_module.min(app.telemetry.modules.len() - 1);
     let mod_ref = &app.telemetry.modules[sel_idx];
-    let ik = app.inspector_transition.value() * ss_alpha;
+    let (pan_slide, pan_fade) = part_curve(ss, 3);
+    let ik = app.inspector_transition.value() * pan_fade;
     let (dx, dy, dw) = if m.split_detail {
         (
-            detail_x + ss * (vp.w * 0.55),
-            start_y + (1.0 - ik) * (10.0 * dp),
+            detail_x + pan_slide * (vp.w * 0.78 + 48.0 * dp),
+            start_y + (1.0 - app.inspector_transition.value()) * (10.0 * dp),
             detail_w,
         )
     } else {
-        (x0, y + 16.0 * dp + ss * (160.0 * dp), cw)
+        (x0, y + 16.0 * dp + pan_slide * (180.0 * dp), cw)
     };
     let panel_h = (224.0 * dp).round();
     let panel = Rect::new(dx, dy, dw, panel_h);
-    if is_visible(panel, clip) {
-        dl.fill_rect(panel, card_bg);
+    if pan_fade > 0.01 && is_visible(panel, clip) {
+        dl.fill_rect(panel, alpha_scale(card_bg, pan_fade));
         dl.fill_rect(
             Rect::new(panel.x, panel.y, panel.w * ik, (2.0 * dp).max(1.0)),
-            pal.interactive,
+            alpha_scale(pal.interactive, pan_fade),
         );
 
         let ip = 16.0 * dp;
@@ -1619,59 +1664,65 @@ fn render_rescue(
         hdr_k * ss_alpha,
     );
 
+    let (g_slide, g_fade) = part_curve(ss, 0);
     let guard_msg = format!(
         "A/B Slot Guard active — booted on slot {} ({}) with Ed25519 + SHA-256 verification ready.",
         app.telemetry.active_slot, app.telemetry.root_provider
     );
-    y = draw_inline_notice(
-        dl,
-        x0,
-        y,
-        cw,
-        &guard_msg,
-        pal.support_success,
-        pal,
-        card_bg,
-        dp,
-        clip,
-    );
-    y += 16.0 * dp;
-
-    dl.draw_text(
-        "PACKAGES IN /SDCARD/DOWNLOAD",
-        x0,
-        y,
-        FontFace::PlexMonoRegular,
-        (11.5 * dp).round(),
-        pal.text_helper,
-    );
-    y += 22.0 * dp;
-
-    if app.telemetry.downloads.is_empty() {
+    if g_fade > 0.01 {
         y = draw_inline_notice(
             dl,
-            x0,
+            x0 - g_slide * (vp.w * 0.75 + 48.0 * dp),
             y,
             cw,
-            s.no_downloads,
-            pal.support_warning,
+            &guard_msg,
+            alpha_scale(pal.support_success, g_fade),
             pal,
-            card_bg,
+            alpha_scale(card_bg, g_fade),
             dp,
             clip,
         );
+    } else {
+        y += (52.0 * dp).round();
+    }
+    y += 16.0 * dp;
+
+    if g_fade > 0.01 {
+        dl.draw_text(
+            "PACKAGES IN /SDCARD/DOWNLOAD",
+            x0 + g_slide * (vp.w * 0.65),
+            y,
+            FontFace::PlexMonoRegular,
+            (11.5 * dp).round(),
+            alpha_scale(pal.text_helper, g_fade),
+        );
+    }
+    y += 22.0 * dp;
+
+    if app.telemetry.downloads.is_empty() {
+        if g_fade > 0.01 {
+            y = draw_inline_notice(
+                dl,
+                x0 + g_slide * (vp.w * 0.75 + 48.0 * dp),
+                y,
+                cw,
+                s.no_downloads,
+                alpha_scale(pal.support_warning, g_fade),
+                pal,
+                alpha_scale(card_bg, g_fade),
+                dp,
+                clip,
+            );
+        }
     } else {
         let row_h = (64.0 * dp).round();
         for (idx, item) in app.telemetry.downloads.iter().enumerate() {
             let rk_in =
                 stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-            let part_k = if ss > 0.001 {
-                stagger_progress(ss, idx.min(6), 0.06, 0.72, IbmCurve::ExpressiveStandard)
-            } else {
-                0.0
-            };
-            let rk = rk_in * (1.0 - part_k * 0.9).clamp(0.0, 1.0);
-            let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_k * (vp.w * 0.65);
+            let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 1);
+            let rk = rk_in * part_fade;
+            let part_dx =
+                if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
             let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
             if rk > 0.01 && is_visible(row, clip) {
                 dl.fill_rect(row, alpha_scale(card_bg, rk));
@@ -1757,9 +1808,9 @@ fn render_system(
     let cw = (vp.w - pad * 2.0).max(160.0);
     let vt = app.view_transition.raw_progress();
     let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
-    let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
-    let part_l = -ss * (vp.w * 0.55);
-    let part_r = ss * (vp.w * 0.55);
+    let (s_slide, ss_alpha) = part_curve(ss, 1);
+    let part_l = -s_slide * (vp.w * 0.78 + 48.0 * dp);
+    let part_r = s_slide * (vp.w * 0.78 + 48.0 * dp);
     let mut y = vp.y + pad - scroll_y;
     let s = app.strings();
     let card_bg = card_surface(pal, app);
@@ -1865,11 +1916,11 @@ fn render_system(
     // 2. IBM Kinetic Canvas Controls (`Dynamic 120Hz` / `Static Carbon` + Fullscreen Showcase)
     dl.draw_text(
         &s.kinetic_section.to_uppercase(),
-        x0,
+        x0 + part_l,
         y,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        pal.text_helper,
+        alpha_scale(pal.text_helper, ss_alpha),
     );
     y += 22.0 * dp;
 
@@ -1879,10 +1930,14 @@ fn render_system(
         .iter()
         .enumerate()
     {
-        let r = Rect::new(x0 + idx as f32 * (kw + gap), y, kw, rh);
+        let side_dx = if idx == 0 { part_l } else { part_r };
+        let r = Rect::new(x0 + idx as f32 * (kw + gap) + side_dx, y, kw, rh);
         let active = app.kinetic.enabled == *en;
-        if is_visible(r, clip) {
-            dl.fill_rect(r, if active { pal.interactive } else { card_bg });
+        if ss_alpha > 0.01 && is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if active { pal.interactive } else { card_bg }, ss_alpha),
+            );
             let fit = truncate_to_width(
                 lbl,
                 FontFace::PlexSansMedium,
@@ -1896,30 +1951,35 @@ fn render_system(
                 r.y + 15.0 * dp,
                 FontFace::PlexSansMedium,
                 (12.5 * dp).round(),
-                if active {
-                    pal.text_on_color
-                } else {
-                    pal.text_primary
-                },
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
             );
             hits.push((clip_rect(r, clip), UiAction::SetKineticBg(*en)));
         }
     }
-    let show_rect = Rect::new(x0 + 2.0 * (kw + gap), y, kw, rh);
-    draw_carbon_button(
-        dl,
-        app,
-        show_rect,
-        s.open_showcase,
-        CarbonIcon::Orbit,
-        alpha_scale(pal.button_secondary, ss_alpha),
-        pal.layer_hover,
-        alpha_scale(pal.text_on_color, ss_alpha),
-        dp,
-        clip,
-        hits,
-        UiAction::ToggleShowcase,
-    );
+    let show_rect = Rect::new(x0 + 2.0 * (kw + gap) + part_r, y, kw, rh);
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            show_rect,
+            s.open_showcase,
+            CarbonIcon::Orbit,
+            alpha_scale(pal.button_secondary, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::ToggleShowcase,
+        );
+    }
     y += rh + 20.0 * dp;
 
     // 2b. IBM Kinetic Screensaver (Toggle ON/OFF + Preview + Timeout 15s / 30s / 60s / 2m)
@@ -2203,20 +2263,21 @@ fn render_system(
     // 3. Live Orientation Selector (`0°`, `90°`, `180°`, `270°`)
     dl.draw_text(
         &s.rotation_section.to_uppercase(),
-        x0,
+        x0 + part_l,
         y,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        pal.text_helper,
+        alpha_scale(pal.text_helper, ss_alpha),
     );
     y += 22.0 * dp;
 
     let rw = (cw - gap * 3.0) / 4.0;
     for (idx, rot) in Rotation::ALL.iter().enumerate() {
-        let r = Rect::new(x0 + idx as f32 * (rw + gap), y, rw, rh);
+        let side_dx = if idx < 2 { part_l } else { part_r };
+        let r = Rect::new(x0 + idx as f32 * (rw + gap) + side_dx, y, rw, rh);
         let active = app.rotation == *rot;
         let pressed = app.pressed_action.as_ref() == Some(&UiAction::SetRotation(*rot));
-        if is_visible(r, clip) {
+        if ss_alpha > 0.01 && is_visible(r, clip) {
             let bg = if pressed {
                 pal.interactive_hover
             } else if active {
@@ -2224,7 +2285,7 @@ fn render_system(
             } else {
                 card_bg
             };
-            dl.fill_rect(r, bg);
+            dl.fill_rect(r, alpha_scale(bg, ss_alpha));
             let lbl = format!("{}°", rot.degrees());
             let lw = measure_text(&lbl, FontFace::PlexMonoRegular, (13.5 * dp).round());
             dl.draw_text(
@@ -2233,11 +2294,14 @@ fn render_system(
                 r.y + 15.0 * dp,
                 FontFace::PlexMonoRegular,
                 (13.5 * dp).round(),
-                if active || pressed {
-                    pal.text_on_color
-                } else {
-                    pal.text_primary
-                },
+                alpha_scale(
+                    if active || pressed {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
             );
             hits.push((clip_rect(r, clip), UiAction::SetRotation(*rot)));
         }
@@ -2247,21 +2311,25 @@ fn render_system(
     // 4. UI Scale (`85%`, `100%`, `115%`)
     dl.draw_text(
         &s.scale_section.to_uppercase(),
-        x0,
+        x0 + part_r,
         y,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        pal.text_helper,
+        alpha_scale(pal.text_helper, ss_alpha),
     );
     y += 22.0 * dp;
 
     let scales = [(0.85f32, "85%"), (1.0f32, "100%"), (1.15f32, "115%")];
     let sw = (cw - gap * 2.0) / 3.0;
     for (idx, (val, lbl)) in scales.iter().enumerate() {
-        let r = Rect::new(x0 + idx as f32 * (sw + gap), y, sw, rh);
+        let side_dx = if idx == 0 { part_l } else { part_r };
+        let r = Rect::new(x0 + idx as f32 * (sw + gap) + side_dx, y, sw, rh);
         let active = (app.ui_scale - *val).abs() < 0.05;
-        if is_visible(r, clip) {
-            dl.fill_rect(r, if active { pal.interactive } else { card_bg });
+        if ss_alpha > 0.01 && is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if active { pal.interactive } else { card_bg }, ss_alpha),
+            );
             let lw = measure_text(lbl, FontFace::PlexMonoRegular, (13.5 * dp).round());
             dl.draw_text(
                 lbl,
@@ -2269,11 +2337,14 @@ fn render_system(
                 r.y + 15.0 * dp,
                 FontFace::PlexMonoRegular,
                 (13.5 * dp).round(),
-                if active {
-                    pal.text_on_color
-                } else {
-                    pal.text_primary
-                },
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
             );
             hits.push((clip_rect(r, clip), UiAction::SetScale(*val)));
         }
@@ -2283,31 +2354,38 @@ fn render_system(
     // 5. Language (`EN`, `DE`)
     dl.draw_text(
         &s.language_section.to_uppercase(),
-        x0,
+        x0 + part_l,
         y,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        pal.text_helper,
+        alpha_scale(pal.text_helper, ss_alpha),
     );
     y += 22.0 * dp;
 
     let lw_btn = (cw - gap) * 0.5;
     for (idx, lang) in [Language::En, Language::De].iter().enumerate() {
-        let r = Rect::new(x0 + idx as f32 * (lw_btn + gap), y, lw_btn, rh);
+        let side_dx = if idx == 0 { part_l } else { part_r };
+        let r = Rect::new(x0 + idx as f32 * (lw_btn + gap) + side_dx, y, lw_btn, rh);
         let active = app.language == *lang;
-        if is_visible(r, clip) {
-            dl.fill_rect(r, if active { pal.interactive } else { card_bg });
+        if ss_alpha > 0.01 && is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if active { pal.interactive } else { card_bg }, ss_alpha),
+            );
             dl.draw_text(
                 lang.label(),
                 r.x + 16.0 * dp,
                 r.y + 15.0 * dp,
                 FontFace::PlexSansMedium,
                 (14.0 * dp).round(),
-                if active {
-                    pal.text_on_color
-                } else {
-                    pal.text_primary
-                },
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
             );
             hits.push((clip_rect(r, clip), UiAction::SetLanguage(*lang)));
         }
@@ -2317,36 +2395,38 @@ fn render_system(
     // 6. Bottom Action Row: Replay Playful IBM Splash + IBM Carbon Danger Exit
     let act_gap = (8.0 * dp).round();
     let act_w = ((cw - act_gap) * 0.5).min(260.0 * dp);
-    let replay_rect = Rect::new(x0, y, act_w, (48.0 * dp).round());
-    let exit_rect = Rect::new(x0 + act_w + act_gap, y, act_w, (48.0 * dp).round());
-    draw_carbon_button(
-        dl,
-        app,
-        replay_rect,
-        s.replay_splash,
-        CarbonIcon::ArrowRight,
-        pal.button_secondary,
-        pal.layer_hover,
-        pal.text_on_color,
-        dp,
-        clip,
-        hits,
-        UiAction::ReplaySplash,
-    );
-    draw_carbon_button(
-        dl,
-        app,
-        exit_rect,
-        s.exit_aura,
-        CarbonIcon::Power,
-        pal.button_danger,
-        ibm::RED_50,
-        pal.text_on_color,
-        dp,
-        clip,
-        hits,
-        UiAction::ExitRuntime,
-    );
+    let replay_rect = Rect::new(x0 + part_l, y, act_w, (48.0 * dp).round());
+    let exit_rect = Rect::new(x0 + act_w + act_gap + part_r, y, act_w, (48.0 * dp).round());
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            replay_rect,
+            s.replay_splash,
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.button_secondary, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::ReplaySplash,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            exit_rect,
+            s.exit_aura,
+            CarbonIcon::Power,
+            alpha_scale(pal.button_danger, ss_alpha),
+            alpha_scale(ibm::RED_50, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::ExitRuntime,
+        );
+    }
     y += exit_rect.h + 24.0 * dp;
 
     (y + scroll_y) - vp.y

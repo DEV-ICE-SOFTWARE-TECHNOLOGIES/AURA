@@ -258,7 +258,7 @@ impl AuraApp {
         self.screensaver_active = true;
         self.pressed_action = None;
         self.screensaver_choreo
-            .start(1.0, 0.64, IbmCurve::ExpressiveStandard);
+            .start(1.0, 0.58, IbmCurve::ExpressiveStandard);
         self.emit_sound(SoundCue::ScreensaverEnter);
     }
 
@@ -270,7 +270,7 @@ impl AuraApp {
         self.screensaver_active = false;
         self.idle_seconds = 0.0;
         self.screensaver_choreo
-            .start(0.0, 0.56, IbmCurve::ExpressiveEntrance);
+            .start(0.0, 0.58, IbmCurve::ExpressiveStandard);
         if let Some((x, y)) = impulse_xy {
             self.kinetic.spawn_impulse(x, y);
             self.spawn_pulse(x, y);
@@ -668,11 +668,11 @@ impl AuraApp {
                 self.kinetic.showcase_fullscreen = !self.kinetic.showcase_fullscreen;
                 if self.kinetic.showcase_fullscreen {
                     self.screensaver_choreo
-                        .start(1.0, 0.62, IbmCurve::ExpressiveStandard);
+                        .start(1.0, 0.58, IbmCurve::ExpressiveStandard);
                     self.emit_sound(SoundCue::ScreensaverEnter);
                 } else {
                     self.screensaver_choreo
-                        .start(0.0, 0.54, IbmCurve::ExpressiveEntrance);
+                        .start(0.0, 0.58, IbmCurve::ExpressiveStandard);
                     self.emit_sound(SoundCue::ScreensaverWake);
                 }
                 FrameOutcome::Redraw

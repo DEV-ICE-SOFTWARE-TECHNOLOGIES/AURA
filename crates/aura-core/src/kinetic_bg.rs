@@ -1,12 +1,18 @@
-//! Endless procedural IBM Design Language kinetic background engine.
+//! Endless procedural IBM Design Language kinetic background engine (9 evolving chapters).
 //!
 //! Inspired by the official IBM Design Philosophy motion film:
-//! precision `IBM Blue 60` & crisp monochrome hairlines, orbiting node dots,
-//! interlocking Venn rings, Bernoulli figure-8 infinity loops, branching Bézier
-//! streamlines over a dot-matrix field, and planetary epicycles.
+//! 0. ORBITAL BONDS        — interlocking Venn circles & harmonic ring ribbon
+//! 1. INFINITE LEMNISCATE  — Bernoulli figure-8 ("Progress <-> Partners") with counter-orbiting nodes
+//! 2. MATRIX STREAMLINES   — full edge-to-edge velocity comets & cubic Bézier branching trajectories
+//! 3. ARCHITECTURAL AXIS   — morphing IBM frame, inscribed precision circle & diagonal vectors
+//! 4. PLANETARY EPICYCLES  — nested rolling orbital circles around tangency points
+//! 5. CONCENTRIC PULSE     — hypnotic expanding/contracting IBM radar rings & sweep arc
+//! 6. HARMONIC LISSAJOUS   — smoothly morphing dual-strand Lissajous phase ribbon
+//! 7. QUANTUM LATTICE      — breathing IBM 2x-Grid architectural cells & diagonal energy waves
+//! 8. GOLDEN ARC DIAL      — counter-rotating Swiss/IBM nested precision arcs & focal satellites
 //!
-//! Uses irrational phase ratios (`PHI`, `SQRT_2`, `E`) and smooth 5-chapter
-//! crossfades so the motion evolves endlessly without visible video loops.
+//! Uses irrational phase ratios (`PHI`, `SQRT_2`, `E`) and smooth 3.2s Expressive crossfades
+//! so the artwork evolves calmly and endlessly without visible loops or edge pops.
 
 use std::f32::consts::{E, PI, SQRT_2, TAU};
 
@@ -17,9 +23,9 @@ use crate::theme::{Palette, Rgba, ibm};
 
 #[allow(clippy::approx_constant)]
 const PHI: f32 = 1.618_034;
-const CHAPTER_DURATION: f32 = 14.0;
-const CHAPTER_COUNT: usize = 5;
-const CROSSFADE_SEC: f32 = 2.6;
+const CHAPTER_DURATION: f32 = 15.0;
+const CHAPTER_COUNT: usize = 9;
+const CROSSFADE_SEC: f32 = 3.2;
 
 /// Interactive ripple spawned when the user taps the kinetic canvas.
 #[derive(Debug, Clone, Copy)]
@@ -54,9 +60,9 @@ pub struct KineticCanvas {
     pub showcase_fullscreen: bool,
     /// Monotonic clock in seconds (never resets to avoid loop seams).
     pub time: f64,
-    /// Optional manual chapter offset (user can tap chapter skip in showcase mode).
+    /// Optional manual chapter offset (user can tap chapter pill in showcase mode).
     pub chapter_offset: usize,
-    /// Smooth fade (`0.0` = ambient UI backdrop, `1.0` = full-vibrancy showcase).
+    /// Smooth foreground blend (`0.0` = ambient UI backdrop, `1.0` = full-vibrancy screensaver/showcase).
     pub showcase_blend: f32,
     pub impulses: Vec<KineticImpulse>,
 }
@@ -66,7 +72,7 @@ impl Default for KineticCanvas {
         Self {
             enabled: true,
             showcase_fullscreen: false,
-            time: 1.5, // Start in a visually compelling orbital state right away
+            time: 1.5,
             chapter_offset: 0,
             showcase_blend: 0.0,
             impulses: Vec::new(),
@@ -109,7 +115,11 @@ impl KineticCanvas {
             1 => "INFINITE LEMNISCATE",
             2 => "MATRIX STREAMLINES",
             3 => "ARCHITECTURAL AXIS",
-            _ => "PLANETARY EPICYCLES",
+            4 => "PLANETARY EPICYCLES",
+            5 => "CONCENTRIC PULSE",
+            6 => "HARMONIC LISSAJOUS",
+            7 => "QUANTUM LATTICE",
+            _ => "GOLDEN ARC DIAL",
         }
     }
 
@@ -126,12 +136,11 @@ impl KineticCanvas {
         if !self.enabled && self.showcase_blend <= 0.005 {
             return;
         }
-        // Subtle ambient intensity behind UI chrome; full IBM film intensity in Screensaver / Showcase.
         let base_amb = if self.enabled { 0.34 } else { 0.0 };
         let intensity = base_amb + (1.0 - base_amb) * self.showcase_blend;
         let t = self.time as f32;
 
-        // Authentic IBM Design video palette: IBM Blue 60 + crisp monochrome ink + subtle Cyan 40 accents
+        // Authentic IBM Design palette: IBM Blue 60/50 + crisp monochrome ink + Cyan 40/Teal 40 highlights
         let blue = if is_dark { ibm::BLUE_50 } else { ibm::BLUE_60 };
         let blue_bright = if is_dark { ibm::BLUE_40 } else { ibm::BLUE_60 };
         let ink = if is_dark { ibm::GRAY_10 } else { ibm::GRAY_100 };
@@ -141,7 +150,7 @@ impl KineticCanvas {
         // 1. Subtle architectural IBM dot-matrix canvas (always present, breathes gently)
         draw_dot_matrix(dl, w, h, dp, t, dot_col, blue, intensity, &self.impulses);
 
-        // 2. Smooth 5-chapter continuous crossfade
+        // 2. Smooth 9-chapter continuous crossfade
         let cycle_pos = self.time / CHAPTER_DURATION as f64;
         let ch_idx = (cycle_pos.floor() as usize + self.chapter_offset) % CHAPTER_COUNT;
         let local_sec = (cycle_pos.fract() as f32) * CHAPTER_DURATION;
@@ -237,8 +246,68 @@ impl KineticCanvas {
                 intensity * weights[4],
             );
         }
+        if weights[5] > 0.01 {
+            draw_chapter_concentric_pulse(
+                dl,
+                cx,
+                cy,
+                min_dim,
+                dp,
+                stroke_w,
+                t,
+                blue,
+                ink,
+                cyan,
+                intensity * weights[5],
+            );
+        }
+        if weights[6] > 0.01 {
+            draw_chapter_lissajous(
+                dl,
+                cx,
+                cy,
+                w,
+                h,
+                dp,
+                stroke_w,
+                t,
+                blue,
+                ink,
+                cyan,
+                intensity * weights[6],
+            );
+        }
+        if weights[7] > 0.01 {
+            draw_chapter_quantum_lattice(
+                dl,
+                w,
+                h,
+                dp,
+                stroke_w,
+                t,
+                blue,
+                ink,
+                cyan,
+                intensity * weights[7],
+            );
+        }
+        if weights[8] > 0.01 {
+            draw_chapter_golden_arcs(
+                dl,
+                cx,
+                cy,
+                min_dim,
+                dp,
+                stroke_w,
+                t,
+                blue,
+                ink,
+                cyan,
+                intensity * weights[8],
+            );
+        }
 
-        // 3. Interactive touch impulses (expanding precision IBM orbital rings + orbiting dot)
+        // 3. Interactive touch impulses (expanding precision IBM orbital rings + orbiting dots)
         for imp in &self.impulses {
             let raw = (imp.elapsed / imp.duration).clamp(0.0, 1.0);
             let ease = IbmCurve::ExpressiveEntrance.sample(raw);
@@ -311,7 +380,7 @@ fn draw_dot_matrix(
     }
 }
 
-/// Chapter 0 (`00:02-00:21`): Overlapping IBM Venn circles + harmonic cascading ring wave + orbiting nodes.
+/// Chapter 0: Overlapping IBM Venn circles + harmonic cascading ring wave + orbiting nodes.
 #[allow(clippy::too_many_arguments)]
 fn draw_chapter_orbital_bonds(
     dl: &mut DisplayList,
@@ -326,14 +395,12 @@ fn draw_chapter_orbital_bonds(
     a: f32,
 ) {
     let base_r = min_dim * 0.28;
-    // Continuous non-repeating breath between concentric (0.0) and wide harmonic wave (1.0)
     let spread =
         (0.5 + 0.5 * (t * 0.29).sin() * (t * 0.13 * PHI).cos().abs().sqrt()).clamp(0.0, 1.0);
     let tilt = (t * 0.11 * SQRT_2).sin() * 0.26;
     let dx = tilt.cos();
     let dy = tilt.sin();
 
-    // Cascading harmonic ribbon of interlocking Blue 60 rings (video 00:10-00:16)
     let count = 7i32;
     let spacing = base_r * (0.14 + spread * 0.58);
     for i in -3..=3 {
@@ -350,7 +417,6 @@ fn draw_chapter_orbital_bonds(
         };
         dl.stroke_circle(rx, ry, ring_r, sw, col);
 
-        // Orbiting crisp node dots on the two hero Venn circles (video 00:03-00:08)
         if i == -1 || i == 1 {
             let phase = t * (0.72 + if i > 0 { 0.19 * PHI } else { -0.14 });
             let nx = rx + ring_r * phase.cos();
@@ -373,13 +439,12 @@ fn draw_chapter_orbital_bonds(
         }
     }
 
-    // Subtle concentric core pulse (video 00:18-00:21)
     let core_r = base_r * (0.16 + 0.08 * (t * 0.9 * E * 0.4).sin());
     dl.stroke_circle(cx, cy, core_r, sw * 0.9, alpha(ink, a * 0.75));
     dl.stroke_circle(cx, cy, core_r * 1.9, sw * 0.8, alpha(blue, a * 0.5));
 }
 
-/// Chapter 1 (`00:46-00:52`): Infinite Bernoulli Lemniscate ("Progress <-> Partners") + counter-orbiting nodes.
+/// Chapter 1: Infinite Bernoulli Lemniscate ("Progress <-> Partners") + counter-orbiting nodes.
 #[allow(clippy::too_many_arguments)]
 fn draw_chapter_lemniscate(
     dl: &mut DisplayList,
@@ -395,7 +460,6 @@ fn draw_chapter_lemniscate(
     grid_col: Rgba,
     a: f32,
 ) {
-    // Subtle architectural coordinate crosshairs (video 00:52)
     let cross_r = w.min(h) * 0.36;
     dl.stroke_line(
         cx - cross_r,
@@ -414,7 +478,6 @@ fn draw_chapter_lemniscate(
         alpha(grid_col, a * 0.55),
     );
 
-    // Figure-8 scale adapts gracefully to both Portrait and Landscape!
     let horizontal = w >= h * 0.85;
     let scale = if horizontal { w * 0.36 } else { h * 0.29 };
     let rot = (t * 0.09 * PHI).sin() * 0.14 + if horizontal { 0.0 } else { PI * 0.5 };
@@ -430,7 +493,6 @@ fn draw_chapter_lemniscate(
         (cx + lx * cr - ly * sr, cy + lx * sr + ly * cr)
     };
 
-    // Draw Left/Top half in IBM Blue 60 and Right/Bottom half in crisp White/Ink
     let segs = 64usize;
     let mut left_pts = Vec::with_capacity(segs + 1);
     let mut right_pts = Vec::with_capacity(segs + 1);
@@ -442,7 +504,6 @@ fn draw_chapter_lemniscate(
     dl.stroke_polyline(&left_pts, false, sw * 1.15, alpha(blue, a * 0.92));
     dl.stroke_polyline(&right_pts, false, sw * 1.15, alpha(ink, a * 0.82));
 
-    // Twin chasing orbital nodes (video 00:47-00:50)
     let u1 = t * 0.82;
     let u2 = u1 + PI;
     let p1 = eval(u1);
@@ -465,7 +526,8 @@ fn draw_chapter_lemniscate(
     );
 }
 
-/// Chapter 2 (`00:58-01:28`): Velocity Streamlines & Organic Cubic Bézier Branching Splines.
+/// Chapter 2: Seamless full edge-to-edge Velocity Streamlines & Cubic Bézier Branching Splines.
+/// Every comet travels strictly from off-screen until its entire tail exits past the opposite edge!
 #[allow(clippy::too_many_arguments)]
 fn draw_chapter_streamlines(
     dl: &mut DisplayList,
@@ -479,45 +541,60 @@ fn draw_chapter_streamlines(
     ink: Rgba,
     a: f32,
 ) {
-    // 1. Horizontal IBM velocity rails & comets (video 01:17-01:28)
     let lane_count = 8usize;
     let margin_y = h * 0.14;
     let usable_h = h - margin_y * 2.0;
+    let pad = 28.0 * dp;
+
     for i in 0..lane_count {
         let fi = i as f32;
         let ly = margin_y + (fi / (lane_count - 1) as f32) * usable_h;
-        let speed = 0.16 + ((i * 7 + 3) % 5) as f32 * 0.055 * (1.0 + 0.1 * PHI);
+        // Fixed per-lane tail length & smooth travel span guarantee ZERO mid-screen pops!
+        let tail_len = w * (0.26 + ((i * 5 + 1) % 4) as f32 * 0.07);
+        let speed_px_per_sec = w * (0.20 + ((i * 7 + 3) % 5) as f32 * 0.048);
         let dir = if i % 3 == 0 { -1.0 } else { 1.0 };
-        let phase = (t * speed + fi * 0.37 * SQRT_2).fract();
-        let head_x = if dir > 0.0 {
-            -w * 0.15 + phase * (w * 1.35)
+        let span = w + tail_len + pad * 2.0;
+        let offset = (fi * 0.37 * SQRT_2).fract() * span;
+        let travel = (t * speed_px_per_sec + offset).rem_euclid(span);
+
+        let (head_x, tail_x) = if dir > 0.0 {
+            let hx = -pad + travel;
+            (hx, hx - tail_len)
         } else {
-            w * 1.15 - phase * (w * 1.35)
+            let hx = w + pad - travel;
+            (hx, hx + tail_len)
         };
-        let tail_len = w * (0.28 + 0.18 * (t * 0.4 + fi).sin().abs());
-        let tail_x = head_x - dir * tail_len;
+
         let is_ink = i % 3 == 1;
         let col = if is_ink { ink } else { blue };
 
-        // Faint full-width rail guide + bright active comet segment
-        dl.stroke_line(0.0, ly, w, ly, sw * 0.55, alpha(blue, a * 0.16));
-        dl.stroke_line(tail_x, ly, head_x, ly, sw * 1.25, alpha(col, a * 0.85));
-        dl.fill_circle(
-            head_x,
-            ly,
-            (3.0 * dp).max(2.0),
-            alpha(if is_ink { blue_bright } else { ink }, a * 0.95),
-        );
+        // Faint full-width precision rail guide
+        dl.stroke_line(0.0, ly, w, ly, sw * 0.5, alpha(blue, a * 0.15));
+
+        // Clamp rendered segment cleanly to [0, w] so it enters & exits seamlessly past screen borders
+        let seg_l = head_x.min(tail_x).clamp(0.0, w);
+        let seg_r = head_x.max(tail_x).clamp(0.0, w);
+        if seg_r > seg_l + 0.5 {
+            dl.stroke_line(seg_l, ly, seg_r, ly, sw * 1.25, alpha(col, a * 0.85));
+        }
+        if head_x >= -6.0 * dp && head_x <= w + 6.0 * dp {
+            dl.fill_circle(
+                head_x,
+                ly,
+                (3.0 * dp).max(2.0),
+                alpha(if is_ink { blue_bright } else { ink }, a * 0.95),
+            );
+        }
     }
 
-    // 2. Organic branching Bézier fan ("To lead, to provoke, to provide", video 01:05-01:08)
-    let origin_x = w * (0.14 + 0.06 * (t * 0.25).sin());
-    let origin_y = h * (0.50 + 0.08 * (t * 0.19 * PHI).cos());
+    // 2. Organic branching Bézier fan ("To lead, to provoke, to provide")
+    let origin_x = w * (0.14 + 0.05 * (t * 0.22).sin());
+    let origin_y = h * (0.50 + 0.06 * (t * 0.17 * PHI).cos());
     for b in -3..=3 {
         let fb = b as f32;
-        let sway = (t * 0.48 + fb * 0.65).sin() * (22.0 * dp);
-        let end_x = origin_x + w * (0.52 + 0.16 * (fb.abs() / 3.0).cos());
-        let end_y = origin_y + fb * (h * 0.075) + sway;
+        let sway = (t * 0.42 + fb * 0.65).sin() * (18.0 * dp);
+        let end_x = origin_x + w * (0.52 + 0.15 * (fb.abs() / 3.0).cos());
+        let end_y = origin_y + fb * (h * 0.072) + sway;
         let c1x = origin_x + (end_x - origin_x) * 0.38;
         let c1y = origin_y;
         let c2x = origin_x + (end_x - origin_x) * 0.66;
@@ -537,7 +614,7 @@ fn draw_chapter_streamlines(
                 + u * u * u * end_y;
             pts.push((x, y));
         }
-        dl.stroke_polyline(&pts, false, sw * 0.95, alpha(blue_bright, a * 0.58));
+        dl.stroke_polyline(&pts, false, sw * 0.95, alpha(blue_bright, a * 0.56));
         dl.stroke_circle(
             end_x,
             end_y,
@@ -554,7 +631,7 @@ fn draw_chapter_streamlines(
     }
 }
 
-/// Chapter 3 (`00:27-00:39`): Morphing IBM Architectural Rectangle + Inscribed Circle + Diagonal Split.
+/// Chapter 3: Morphing IBM Architectural Rectangle + Inscribed Circle + Diagonal Split.
 #[allow(clippy::too_many_arguments)]
 fn draw_chapter_architectural_axis(
     dl: &mut DisplayList,
@@ -576,7 +653,6 @@ fn draw_chapter_architectural_axis(
     let ry = cy - morph_h * 0.5;
     let circle_r = morph_w.min(morph_h) * 0.48;
 
-    // Outer architectural frame + inscribed circle + companion offset circle
     dl.stroke_rect(
         Rect::new(rx, ry, morph_w, morph_h),
         sw * 1.1,
@@ -593,7 +669,6 @@ fn draw_chapter_architectural_axis(
         alpha(cyan, a * 0.55),
     );
 
-    // Precision diagonal vectors & traveling node dots (video 00:33-00:38)
     dl.stroke_line(
         rx,
         ry,
@@ -627,7 +702,7 @@ fn draw_chapter_architectural_axis(
     );
 }
 
-/// Chapter 4 (`01:38-01:46`): Planetary Epicycles — nested rolling orbital circles around tangency points.
+/// Chapter 4: Planetary Epicycles — nested rolling orbital circles around tangency points.
 #[allow(clippy::too_many_arguments)]
 fn draw_chapter_epicycles(
     dl: &mut DisplayList,
@@ -646,7 +721,6 @@ fn draw_chapter_epicycles(
     let r_mid = r_outer * 0.48;
     let r_sat = r_outer * 0.22;
 
-    // Main precision dial ring + sweeping arc
     dl.stroke_circle(cx, cy, r_outer, sw * 1.15, alpha(blue, a * 0.88));
     dl.stroke_arc(
         cx,
@@ -659,7 +733,6 @@ fn draw_chapter_epicycles(
     );
     dl.fill_circle(cx, cy, (3.2 * dp).max(2.0), alpha(blue, a * 0.9));
 
-    // Twin rolling satellite rings at opposite poles (video 01:44-01:46)
     let theta = t * 0.55;
     for sign in [-1.0f32, 1.0] {
         let ang = theta + if sign < 0.0 { PI } else { 0.0 };
@@ -668,14 +741,12 @@ fn draw_chapter_epicycles(
         dl.stroke_circle(sx, sy, r_sat, sw * 1.1, alpha(blue, a * 0.86));
         dl.fill_circle(sx, sy, (3.4 * dp).max(2.2), alpha(ink, a * 0.95));
 
-        // Secondary nested rolling dot
         let sub_ang = -t * 1.15 * PHI + if sign < 0.0 { 1.2 } else { 0.0 };
         let px = sx + r_sat * sub_ang.cos();
         let py = sy + r_sat * sub_ang.sin();
         dl.fill_circle(px, py, (2.6 * dp).max(1.8), alpha(cyan, a * 0.9));
     }
 
-    // Inner counter-rotating harmonic triad (video 01:40-01:43)
     for k in 0..3 {
         let phi_k = -t * 0.42 + (k as f32) * (TAU / 3.0);
         let mx = cx + r_mid * 0.45 * phi_k.cos();
@@ -686,6 +757,244 @@ fn draw_chapter_epicycles(
             r_mid * 0.72,
             sw * 0.9,
             alpha(if k == 0 { ink } else { blue }, a * 0.62),
+        );
+    }
+}
+
+/// Chapter 5: Concentric Pulse — hypnotic IBM radar rings breathing outward with orbital sweep arc.
+#[allow(clippy::too_many_arguments)]
+fn draw_chapter_concentric_pulse(
+    dl: &mut DisplayList,
+    cx: f32,
+    cy: f32,
+    min_dim: f32,
+    dp: f32,
+    sw: f32,
+    t: f32,
+    blue: Rgba,
+    ink: Rgba,
+    cyan: Rgba,
+    a: f32,
+) {
+    let max_r = min_dim * 0.44;
+    let rings = 6usize;
+    for i in 0..rings {
+        let phase = (t * 0.14 + i as f32 / rings as f32).fract();
+        let r = max_r * (0.08 + 0.92 * IbmCurve::ExpressiveEntrance.sample(phase));
+        // Smooth bell envelope: fades softly in from center and softly out near max_r
+        let env = (phase * PI).sin().powf(0.8);
+        let is_ink = i % 3 == 0;
+        let col = if is_ink { ink } else { blue };
+        dl.stroke_circle(
+            cx,
+            cy,
+            r,
+            sw * (0.85 + 0.4 * env),
+            alpha(col, a * env * 0.85),
+        );
+
+        // Orbiting micro-node riding alternate rings
+        if i % 2 == 0 {
+            let ang = t * (0.45 + 0.11 * i as f32) * if i % 4 == 0 { 1.0 } else { -1.0 };
+            dl.fill_circle(
+                cx + r * ang.cos(),
+                cy + r * ang.sin(),
+                (2.8 * dp).max(1.8),
+                alpha(if is_ink { blue } else { cyan }, a * env),
+            );
+        }
+    }
+
+    // Crisp central nucleus & counter-rotating precision sweep arcs
+    let core_r = min_dim * 0.055;
+    dl.stroke_circle(cx, cy, core_r, sw * 1.1, alpha(ink, a * 0.9));
+    dl.fill_circle(cx, cy, (2.6 * dp).max(1.8), alpha(blue, a));
+    dl.stroke_arc(
+        cx,
+        cy,
+        max_r * 0.62,
+        (t * 32.0) % 360.0,
+        78.0,
+        sw * 1.35,
+        alpha(cyan, a * 0.72),
+    );
+    dl.stroke_arc(
+        cx,
+        cy,
+        max_r * 0.62,
+        (t * 32.0 + 180.0) % 360.0,
+        78.0,
+        sw * 1.35,
+        alpha(ink, a * 0.55),
+    );
+}
+
+/// Chapter 6: Harmonic Lissajous — continuously morphing dual-strand precision phase ribbon.
+#[allow(clippy::too_many_arguments)]
+fn draw_chapter_lissajous(
+    dl: &mut DisplayList,
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    dp: f32,
+    sw: f32,
+    t: f32,
+    blue: Rgba,
+    ink: Rgba,
+    cyan: Rgba,
+    a: f32,
+) {
+    let rx = w.min(h) * 0.36;
+    let ry = h.min(w * 1.45) * 0.30;
+    let delta = t * 0.34;
+    let steps = 96usize;
+
+    let mut strand_a = Vec::with_capacity(steps + 1);
+    let mut strand_b = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let u = (i as f32 / steps as f32) * TAU;
+        let x1 = cx + rx * (3.0 * u + delta).sin();
+        let y1 = cy + ry * (2.0 * u).sin();
+        strand_a.push((x1, y1));
+
+        let x2 = cx + rx * 0.86 * (3.0 * u + delta + 0.42).sin();
+        let y2 = cy + ry * 0.86 * (2.0 * u + 0.22).sin();
+        strand_b.push((x2, y2));
+    }
+
+    dl.stroke_polyline(&strand_a, true, sw * 1.1, alpha(blue, a * 0.88));
+    dl.stroke_polyline(&strand_b, true, sw * 0.85, alpha(ink, a * 0.52));
+
+    // Twin phase-locked orbital markers tracing the Lissajous curve
+    let u_dot = (t * 0.72) % TAU;
+    let p1x = cx + rx * (3.0 * u_dot + delta).sin();
+    let p1y = cy + ry * (2.0 * u_dot).sin();
+    dl.fill_circle(p1x, p1y, (4.0 * dp).max(2.5), alpha(ink, a));
+    dl.stroke_circle(
+        p1x,
+        p1y,
+        (10.0 * dp).max(6.0),
+        sw * 0.8,
+        alpha(cyan, a * 0.7),
+    );
+
+    let u_dot2 = (u_dot + PI) % TAU;
+    let p2x = cx + rx * (3.0 * u_dot2 + delta).sin();
+    let p2y = cy + ry * (2.0 * u_dot2).sin();
+    dl.fill_circle(p2x, p2y, (3.6 * dp).max(2.2), alpha(blue, a));
+}
+
+/// Chapter 7: Quantum Lattice — IBM 2x-Grid architectural cells pulsing in smooth diagonal waves.
+#[allow(clippy::too_many_arguments)]
+fn draw_chapter_quantum_lattice(
+    dl: &mut DisplayList,
+    w: f32,
+    h: f32,
+    dp: f32,
+    sw: f32,
+    t: f32,
+    blue: Rgba,
+    ink: Rgba,
+    cyan: Rgba,
+    a: f32,
+) {
+    let cell = (68.0 * dp).round().max(54.0);
+    let cols = ((w / cell).floor() as i32).clamp(3, 12);
+    let rows = ((h / cell).floor() as i32).clamp(4, 16);
+    let ox = (w - cols as f32 * cell) * 0.5;
+    let oy = (h - rows as f32 * cell) * 0.5;
+    let pad = (6.0 * dp).round();
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let x = ox + c as f32 * cell;
+            let y = oy + r as f32 * cell;
+            let diag = (c as f32 * 0.45 + r as f32 * 0.38 - t * 1.15).sin();
+            let cross = (c as f32 * 0.31 - r as f32 * 0.42 + t * 0.72 * PHI).cos();
+            let energy = ((diag * cross + 1.0) * 0.5).powf(2.0);
+            if energy < 0.14 {
+                continue;
+            }
+            let inset = pad + (1.0 - energy) * (8.0 * dp);
+            let side = (cell - inset * 2.0).max(8.0 * dp);
+            let rect = Rect::new(x + (cell - side) * 0.5, y + (cell - side) * 0.5, side, side);
+            let is_cyan = energy > 0.78;
+            let col = if is_cyan {
+                cyan
+            } else if (r + c) % 3 == 0 {
+                ink
+            } else {
+                blue
+            };
+            dl.stroke_rect(
+                rect,
+                sw * (0.7 + 0.5 * energy),
+                alpha(col, a * energy * 0.78),
+            );
+            if energy > 0.68 {
+                let cx = x + cell * 0.5;
+                let cy = y + cell * 0.5;
+                dl.fill_circle(cx, cy, (2.4 * dp).max(1.6), alpha(col, a * energy));
+            }
+        }
+    }
+}
+
+/// Chapter 8: Golden Arc Dial — counter-rotating Swiss/IBM nested precision arcs & focal satellites.
+#[allow(clippy::too_many_arguments)]
+fn draw_chapter_golden_arcs(
+    dl: &mut DisplayList,
+    cx: f32,
+    cy: f32,
+    min_dim: f32,
+    dp: f32,
+    sw: f32,
+    t: f32,
+    blue: Rgba,
+    ink: Rgba,
+    cyan: Rgba,
+    a: f32,
+) {
+    let radii = [0.11f32, 0.17, 0.24, 0.32, 0.41];
+    for (idx, &rf) in radii.iter().enumerate() {
+        let r = min_dim * rf;
+        let dir = if idx % 2 == 0 { 1.0 } else { -1.0 };
+        let speed = (18.0 + idx as f32 * 9.5) * dir;
+        let start = (t * speed + idx as f32 * 67.0).rem_euclid(360.0);
+        let sweep = 110.0 + 95.0 * (t * 0.38 + idx as f32 * PHI).sin().abs();
+
+        // Subtle full guide ring + luminous active precision arc
+        dl.stroke_circle(cx, cy, r, sw * 0.5, alpha(ink, a * 0.16));
+        let col = match idx % 3 {
+            0 => blue,
+            1 => ink,
+            _ => cyan,
+        };
+        dl.stroke_arc(cx, cy, r, start, sweep, sw * 1.35, alpha(col, a * 0.88));
+
+        // Crisp leading & trailing endpoint dots
+        let a_lead = (start + sweep).to_radians();
+        dl.fill_circle(
+            cx + r * a_lead.cos(),
+            cy + r * a_lead.sin(),
+            (3.0 * dp).max(2.0),
+            alpha(if idx % 2 == 0 { ink } else { blue }, a * 0.95),
+        );
+    }
+
+    // Precision crosshair ticks at the cardinal compass points
+    let tick_in = min_dim * 0.43;
+    let tick_out = min_dim * 0.46;
+    for k in 0..4 {
+        let ang = (k as f32) * (PI * 0.5) + (t * 0.08).sin() * 0.12;
+        dl.stroke_line(
+            cx + tick_in * ang.cos(),
+            cy + tick_in * ang.sin(),
+            cx + tick_out * ang.cos(),
+            cy + tick_out * ang.sin(),
+            sw,
+            alpha(blue, a * 0.72),
         );
     }
 }
