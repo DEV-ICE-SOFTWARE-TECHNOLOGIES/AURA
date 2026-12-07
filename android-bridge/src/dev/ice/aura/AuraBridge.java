@@ -84,28 +84,38 @@ public final class AuraBridge {
         sTextPaint.setHinting(Paint.HINTING_ON);
     }
 
+    private static void initSystemTypefaces() {
+        // Standalone app_process64 does not inherit Zygote's preloaded font map on Android 14-17.
+        // Calling loadPreinstalledSystemFontMap() initializes libhwui's gDefaultTypeface cleanly!
+        try {
+            Method m = Typeface.class.getDeclaredMethod("loadPreinstalledSystemFontMap");
+            m.setAccessible(true);
+            m.invoke(null);
+        } catch (Throwable ignored) {}
+    }
+
     private static Typeface loadSingleTtf(File f) {
         if (f == null || !f.isFile() || f.length() <= 1024) return null;
-        // 1. Android 10-17+ (API 29+) direct FontFamily -> CustomFallbackBuilder (works standalone without Zygote!)
+        // 1. Android 10-17+ (API 29+) direct FontFamily -> CustomFallbackBuilder
         try {
             Font font = new Font.Builder(f).build();
             FontFamily family = new FontFamily.Builder(font).build();
-            Typeface tf = new Typeface.CustomFallbackBuilder(family).build();
-            sTextPaint.setTypeface(tf);
-            return tf;
-        } catch (Throwable ignored) {}
-        // 2. Classic createFromFile fallback (verified immediately against sTextPaint)
+            return new Typeface.CustomFallbackBuilder(family).build();
+        } catch (Throwable e1) {
+            System.err.println("AuraBridge: CustomFallbackBuilder failed for " + f.getName() + ": " + e1);
+        }
+        // 2. Classic createFromFile fallback
         try {
             Typeface tf = Typeface.createFromFile(f);
-            if (tf != null) {
-                sTextPaint.setTypeface(tf);
-                return tf;
-            }
-        } catch (Throwable ignored) {}
+            if (tf != null) return tf;
+        } catch (Throwable e2) {
+            System.err.println("AuraBridge: createFromFile failed for " + f.getName() + ": " + e2);
+        }
         return null;
     }
 
     private static void loadFonts(String fontDir) {
+        initSystemTypefaces();
         String[] names = {
             "IBMPlexSans-Light.ttf",
             "IBMPlexSans-Regular.ttf",
@@ -117,21 +127,33 @@ public final class AuraBridge {
             if (fontDir != null && !fontDir.isEmpty()) {
                 tf = loadSingleTtf(new File(fontDir, names[i]));
             }
-            if (tf == null) {
-                // Safe verified fallback (never store an uninitialized Typeface on standalone app_process)
+            if (tf != null) {
                 try {
-                    Typeface cand = (i == 3) ? Typeface.MONOSPACE : Typeface.SANS_SERIF;
-                    if (cand != null) {
-                        sTextPaint.setTypeface(cand);
-                        tf = cand;
-                    }
-                } catch (Throwable ignored) {
-                    tf = null;
-                }
+                    // Register first loaded IBM Plex font as libhwui's native default if still unset
+                    Method setDef = Typeface.class.getDeclaredMethod("setDefault", Typeface.class);
+                    setDef.setAccessible(true);
+                    if (i == 1) setDef.invoke(null, tf);
+                } catch (Throwable ignored) {}
             }
             sFonts[i] = tf;
         }
-        sTextPaint.setTypeface(sFonts[1]);
+        // Fill any missing slot with a loaded IBM Plex face or verified system Typeface (never null!)
+        Typeface anyLoaded = sFonts[1] != null ? sFonts[1]
+                : (sFonts[0] != null ? sFonts[0] : (sFonts[2] != null ? sFonts[2] : sFonts[3]));
+        for (int i = 0; i < 4; i++) {
+            if (sFonts[i] == null) {
+                sFonts[i] = anyLoaded != null ? anyLoaded : Typeface.SANS_SERIF;
+            }
+        }
+        if (sFonts[1] != null) {
+            try {
+                Method setDef = Typeface.class.getDeclaredMethod("setDefault", Typeface.class);
+                setDef.setAccessible(true);
+                setDef.invoke(null, sFonts[1]);
+            } catch (Throwable ignored) {}
+            sTextPaint.setTypeface(sFonts[1]);
+        }
+        System.err.flush();
     }
 
     private static void initPowerManager() {
