@@ -31,8 +31,6 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Clean-room Android 10-17 GPU-Accelerated SurfaceControl & WakeLock bridge for AURA
@@ -78,41 +76,188 @@ public final class AuraBridge {
     private static final Paint sTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private static final RectF sArcRect = new RectF();
     private static final Paint.FontMetrics sFontMetrics = new Paint.FontMetrics();
-    private static final byte[][] sAudioClips = new byte[16][];
-    private static final ExecutorService sAudioExec = Executors.newFixedThreadPool(3);
+    private static final short[][] sAudioClips = new short[16][];
     private static final int AUDIO_SAMPLE_RATE = 48000;
+    private static final int STREAM_MUSIC = 3;
 
-    private static void playSoundAsync(int id) {
-        if (id < 0 || id >= sAudioClips.length) return;
-        final byte[] pcm = sAudioClips[id];
-        if (pcm == null || pcm.length < 4) return;
-        sAudioExec.execute(new Runnable() {
+    // Polyphonic 8-voice USAGE_MEDIA AudioTrack mixer (eliminates amp-wakeup drops & muted ringer!)
+    private static final Object sAudioLock = new Object();
+    private static final short[][] sVoiceBuf = new short[8][];
+    private static final int[] sVoicePos = new int[8];
+    private static volatile boolean sAudioRunning = true;
+    private static Thread sAudioThread;
+
+    // Real Android IAudioService Binder interface (reads 100 steps with module or 15/25 stock!)
+    private static Object sAudioService;
+    private static int sVolCurrent = 10;
+    private static int sVolMax = 15;
+
+    private static void initAudioService() {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "audio");
+            if (binder == null) return;
+            Class<?> stub = Class.forName("android.media.IAudioService$Stub");
+            sAudioService = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            if (sAudioService == null) return;
+            try {
+                Object maxObj = sAudioService.getClass()
+                        .getMethod("getStreamMaxVolume", int.class)
+                        .invoke(sAudioService, STREAM_MUSIC);
+                if (maxObj instanceof Integer) {
+                    int m = (Integer) maxObj;
+                    if (m >= 1 && m <= 200) sVolMax = m;
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Object curObj = sAudioService.getClass()
+                        .getMethod("getStreamVolume", int.class)
+                        .invoke(sAudioService, STREAM_MUSIC);
+                if (curObj instanceof Integer) {
+                    int c = (Integer) curObj;
+                    if (c >= 0 && c <= sVolMax) sVolCurrent = c;
+                }
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private static void setSystemMediaVolume(int index) {
+        int clamped = Math.max(0, Math.min(sVolMax, index));
+        sVolCurrent = clamped;
+        if (sAudioService == null) return;
+        for (Method m : sAudioService.getClass().getMethods()) {
+            if (!"setStreamVolume".equals(m.getName())) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length < 3 || pt[0] != int.class || pt[1] != int.class || pt[2] != int.class) {
+                continue;
+            }
+            Object[] args = new Object[pt.length];
+            args[0] = STREAM_MUSIC;
+            args[1] = clamped;
+            args[2] = 0; // flags = 0 (AURA renders its own IBM Carbon Volume HUD)
+            for (int i = 3; i < pt.length; i++) {
+                if (pt[i] == String.class) args[i] = "android";
+                else if (pt[i] == int.class) args[i] = 0;
+                else if (pt[i] == boolean.class) args[i] = Boolean.FALSE;
+                else args[i] = null;
+            }
+            try {
+                m.invoke(sAudioService, args);
+                return;
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void storeAudioClip(int id, byte[] pcmLe) {
+        if (id < 0 || id >= sAudioClips.length || pcmLe == null || pcmLe.length < 4) return;
+        int n = pcmLe.length / 2;
+        short[] samples = new short[n];
+        for (int i = 0; i < n; i++) {
+            int lo = pcmLe[i * 2] & 0xFF;
+            int hi = pcmLe[i * 2 + 1];
+            samples[i] = (short) ((hi << 8) | lo);
+        }
+        sAudioClips[id] = samples;
+    }
+
+    private static void startAudioMixer() {
+        sAudioRunning = true;
+        sAudioThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                final int chunkSamples = 960; // 20 ms @ 48 kHz
+                short[] mix = new short[chunkSamples];
                 AudioTrack track = null;
+                boolean playing = false;
+                int silentChunks = 0;
                 try {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build();
-                    AudioFormat fmt = new AudioFormat.Builder()
-                            .setSampleRate(AUDIO_SAMPLE_RATE)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build();
-                    track = new AudioTrack.Builder()
-                            .setAudioAttributes(attrs)
-                            .setAudioFormat(fmt)
-                            .setBufferSizeInBytes(pcm.length)
-                            .setTransferMode(AudioTrack.MODE_STATIC)
-                            .build();
-                    if (track.getState() == AudioTrack.STATE_INITIALIZED) {
-                        track.write(pcm, 0, pcm.length);
-                        track.play();
-                        long durMs = ((long) (pcm.length / 2) * 1000L) / AUDIO_SAMPLE_RATE + 60L;
-                        Thread.sleep(Math.min(durMs, 2500L));
+                    while (sAudioRunning) {
+                        boolean anyActive = false;
+                        synchronized (sAudioLock) {
+                            for (int i = 0; i < chunkSamples; i++) mix[i] = 0;
+                            for (int v = 0; v < sVoiceBuf.length; v++) {
+                                short[] src = sVoiceBuf[v];
+                                if (src == null) continue;
+                                anyActive = true;
+                                int pos = sVoicePos[v];
+                                int rem = src.length - pos;
+                                int take = Math.min(rem, chunkSamples);
+                                for (int i = 0; i < take; i++) {
+                                    int sum = mix[i] + src[pos + i];
+                                    if (sum > 32767) sum = 32767;
+                                    else if (sum < -32768) sum = -32768;
+                                    mix[i] = (short) sum;
+                                }
+                                pos += take;
+                                if (pos >= src.length) {
+                                    sVoiceBuf[v] = null;
+                                    sVoicePos[v] = 0;
+                                } else {
+                                    sVoicePos[v] = pos;
+                                }
+                            }
+                            if (!anyActive && !playing) {
+                                try {
+                                    sAudioLock.wait(250);
+                                } catch (InterruptedException ie) {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+
+                        if (track == null) {
+                            int minBuf = AudioTrack.getMinBufferSize(
+                                    AUDIO_SAMPLE_RATE,
+                                    AudioFormat.CHANNEL_OUT_MONO,
+                                    AudioFormat.ENCODING_PCM_16BIT);
+                            int bufBytes = Math.max(minBuf * 2, chunkSamples * 4);
+                            AudioAttributes attrs = new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build();
+                            AudioFormat fmt = new AudioFormat.Builder()
+                                    .setSampleRate(AUDIO_SAMPLE_RATE)
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                    .build();
+                            track = new AudioTrack.Builder()
+                                    .setAudioAttributes(attrs)
+                                    .setAudioFormat(fmt)
+                                    .setBufferSizeInBytes(bufBytes)
+                                    .setTransferMode(AudioTrack.MODE_STREAM)
+                                    .build();
+                            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                                track.release();
+                                track = null;
+                                Thread.sleep(200);
+                                continue;
+                            }
+                            track.setVolume(1.0f);
+                        }
+
+                        if (!playing) {
+                            track.play();
+                            playing = true;
+                            silentChunks = 0;
+                        }
+                        track.write(mix, 0, chunkSamples, AudioTrack.WRITE_BLOCKING);
+
+                        if (anyActive) {
+                            silentChunks = 0;
+                        } else {
+                            silentChunks++;
+                            if (silentChunks >= 120) { // ~2.4s silence -> sleep amp cleanly
+                                try { track.pause(); } catch (Throwable ignored) {}
+                                try { track.flush(); } catch (Throwable ignored) {}
+                                playing = false;
+                                silentChunks = 0;
+                            }
+                        }
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable err) {
+                    System.err.println("AuraBridge audio mixer error: " + err);
+                    System.err.flush();
                 } finally {
                     if (track != null) {
                         try { track.stop(); } catch (Throwable ignored) {}
@@ -120,7 +265,34 @@ public final class AuraBridge {
                     }
                 }
             }
-        });
+        }, "aura-audio-mixer");
+        sAudioThread.setDaemon(true);
+        sAudioThread.start();
+    }
+
+    private static void playSoundAsync(int id) {
+        if (id < 0 || id >= sAudioClips.length) return;
+        short[] samples = sAudioClips[id];
+        if (samples == null || samples.length == 0) return;
+        synchronized (sAudioLock) {
+            int slot = -1;
+            int oldestPos = -1;
+            for (int v = 0; v < sVoiceBuf.length; v++) {
+                if (sVoiceBuf[v] == null) {
+                    slot = v;
+                    break;
+                }
+                if (sVoicePos[v] > oldestPos) {
+                    oldestPos = sVoicePos[v];
+                    slot = v;
+                }
+            }
+            if (slot >= 0) {
+                sVoiceBuf[slot] = samples;
+                sVoicePos[slot] = 0;
+            }
+            sAudioLock.notifyAll();
+        }
     }
 
     static {
@@ -561,6 +733,8 @@ public final class AuraBridge {
 
         loadFonts(fontDir);
         initPowerManager();
+        initAudioService();
+        startAudioMixer();
         acquireWakeLock();
         pokeWake();
 
@@ -602,7 +776,8 @@ public final class AuraBridge {
             surface = new Surface(sc);
 
             OutputStream out = System.out;
-            out.write(("READY " + w + " " + h + " " + fps + "\n").getBytes("UTF-8"));
+            out.write(("READY " + w + " " + h + " " + fps + " " + sVolCurrent + " " + sVolMax + "\n")
+                    .getBytes("UTF-8"));
             out.flush();
 
             BufferedInputStream in = new BufferedInputStream(System.in, 65536);
@@ -674,15 +849,17 @@ public final class AuraBridge {
                     if (pcmLen > 0 && pcmLen <= 2 * 1024 * 1024) {
                         byte[] clip = new byte[pcmLen];
                         readFully(in, clip, pcmLen);
-                        if (id < sAudioClips.length) {
-                            sAudioClips[id] = clip;
-                        }
+                        storeAudioClip(id, clip);
                     }
                 } else if (cmd == 'P') {
                     int id = in.read();
                     if (id >= 0) {
                         playSoundAsync(id);
                     }
+                } else if (cmd == 'V') {
+                    readFully(in, header, 2);
+                    int vol = readU16LE(header, 0);
+                    setSystemMediaVolume(vol);
                 } else if (cmd == 'W') {
                     pokeWake();
                 } else if (cmd == 'Q') {
@@ -697,7 +874,10 @@ public final class AuraBridge {
                 System.out.flush();
             } catch (Throwable ignored) {}
         } finally {
-            sAudioExec.shutdownNow();
+            sAudioRunning = false;
+            synchronized (sAudioLock) {
+                sAudioLock.notifyAll();
+            }
             releaseWakeLock();
             if (surface != null) {
                 try { surface.release(); } catch (Throwable ignored) {}

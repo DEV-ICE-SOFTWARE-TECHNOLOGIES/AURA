@@ -130,6 +130,7 @@ mod live_linux {
         let (phys_w, phys_h) = display.physical_dimensions();
         let (log_w, log_h) = display.dimensions();
         let hz = display.refresh_hz();
+        let (vol_cur, vol_max) = display.volume_state();
 
         let mut input = LinuxEvdevInput::open(phys_w, phys_h, true);
         input.set_rotation(rotation);
@@ -140,19 +141,22 @@ mod live_linux {
         app.theme = theme;
         app.theme_from = theme.palette();
         app.rotation = rotation;
+        app.set_volume_state(vol_cur, vol_max);
         app.start_splash();
         for cue in app.take_pending_sounds() {
             display.play_sound(cue);
         }
 
         println!(
-            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, mode=GPU-DisplayList)",
+            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, vol={}/{}, mode=GPU-DisplayList)",
             env!("CARGO_PKG_VERSION"),
             log_w,
             log_h,
             hz,
             rotation.degrees(),
-            theme.label()
+            theme.label(),
+            vol_cur,
+            vol_max
         );
 
         let mut dirty = true;
@@ -183,6 +187,10 @@ mod live_linux {
                         if let Err(err) = apply_module_toggle(&id, enabled) {
                             app.status_banner = Some(format!("Toggle failed: {err}"));
                         }
+                        dirty = true;
+                    }
+                    FrameOutcome::VolumeChanged(new_vol) => {
+                        display.set_volume(new_vol);
                         dirty = true;
                     }
                     FrameOutcome::Exit => {

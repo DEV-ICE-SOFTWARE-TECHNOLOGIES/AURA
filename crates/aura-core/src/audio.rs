@@ -64,10 +64,12 @@ pub enum SoundCue {
     ScreensaverWake = 7,
     /// Delicate resonant water-glass droplet when spawning interactive kinetic ripples.
     RipplePing = 8,
+    /// Soft crystalline marimba tick when adjusting volume steps.
+    VolumeTick = 9,
 }
 
 impl SoundCue {
-    pub const ALL: [SoundCue; 9] = [
+    pub const ALL: [SoundCue; 10] = [
         SoundCue::SplashMnemonic,
         SoundCue::TouchPluck,
         SoundCue::ActionConfirm,
@@ -77,6 +79,7 @@ impl SoundCue {
         SoundCue::ScreensaverEnter,
         SoundCue::ScreensaverWake,
         SoundCue::RipplePing,
+        SoundCue::VolumeTick,
     ];
 
     pub const fn id(self) -> u8 {
@@ -86,7 +89,9 @@ impl SoundCue {
     pub const fn category(self) -> SoundCategory {
         match self {
             SoundCue::SplashMnemonic => SoundCategory::Splash,
-            SoundCue::TouchPluck | SoundCue::ActionConfirm => SoundCategory::Touch,
+            SoundCue::TouchPluck | SoundCue::ActionConfirm | SoundCue::VolumeTick => {
+                SoundCategory::Touch
+            }
             SoundCue::NavForward | SoundCue::NavBack | SoundCue::ThemeMorph => {
                 SoundCategory::Transitions
             }
@@ -159,13 +164,21 @@ pub fn synthesize_cue_pcm16_le(cue: SoundCue) -> Vec<u8> {
         SoundCue::ScreensaverEnter => synth_screensaver_enter(),
         SoundCue::ScreensaverWake => synth_screensaver_wake(),
         SoundCue::RipplePing => synth_ripple_ping(),
+        SoundCue::VolumeTick => synth_volume_tick(),
+    };
+
+    // Normalize cleanly to a crisp, clearly audible IBM mastering level (~-2 dBFS peak)
+    let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    let norm = if peak > 0.001 {
+        (0.78 / peak).min(2.4)
+    } else {
+        1.0
     };
 
     let mut out = Vec::with_capacity(samples.len() * 2);
     for s in samples {
-        // Soft limiter prevents any digital clipping while preserving crisp transients
-        let soft = (s * 0.88).tanh();
-        let pcm = (soft * 31_000.0).clamp(-32_767.0, 32_767.0) as i16;
+        let soft = (s * norm).tanh();
+        let pcm = (soft * 31_500.0).clamp(-32_767.0, 32_767.0) as i16;
         out.extend_from_slice(&pcm.to_le_bytes());
     }
     out
@@ -290,6 +303,13 @@ fn synth_ripple_ping() -> Vec<f32> {
     let mut buf = vec![0.0f32; (0.34 * SAMPLE_RATE as f32) as usize];
     mix_mallet_note(&mut buf, 0.0, 987.77, 0.28, 0.20, 0.88); // B5
     mix_mallet_note(&mut buf, 0.02, 1479.98, 0.24, 0.12, 0.95); // F#6 shimmer
+    buf
+}
+
+/// Crisp, minimal wooden marimba pulse for 1-step volume adjustments (pleasant even on 100-step hold).
+fn synth_volume_tick() -> Vec<f32> {
+    let mut buf = vec![0.0f32; (0.055 * SAMPLE_RATE as f32) as usize];
+    mix_mallet_note(&mut buf, 0.0, 659.25, 0.050, 0.28, 0.35); // E5 soft tactile marimba
     buf
 }
 

@@ -251,6 +251,67 @@ fn scan_downloads(root: &str) -> Vec<DownloadArtifact> {
     out
 }
 
+/// Parse `ro.config.media_vol_steps=<N>` from a `.prop` file text.
+pub fn parse_media_vol_steps_prop(text: &str) -> Option<u32> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "ro.config.media_vol_steps"
+            && let Ok(n) = v.trim().parse::<u32>()
+            && (1..=200).contains(&n)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Detect configured media volume step count across Android OS & Custom Recovery:
+/// 1. Live `getprop ro.config.media_vol_steps`
+/// 2. Active systemless modules (`/data/adb/modules/*/system.prop`, skipping disabled modules)
+/// 3. System `/system/build.prop` / `/product/etc/build.prop` / `/vendor/build.prop`
+/// 4. AOSP standard default (`15`) when no custom steps are configured.
+pub fn detect_media_volume_steps() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(raw) = getprop("ro.config.media_vol_steps")
+            && let Ok(n) = raw.trim().parse::<u32>()
+            && (1..=200).contains(&n)
+        {
+            return n;
+        }
+        if let Ok(entries) = fs::read_dir("/data/adb/modules") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() || path.join("disable").exists() || path.join("remove").exists() {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(path.join("system.prop"))
+                    && let Some(n) = parse_media_vol_steps_prop(&text)
+                {
+                    return n;
+                }
+            }
+        }
+        for prop_file in [
+            "/system/build.prop",
+            "/system_root/system/build.prop",
+            "/product/etc/build.prop",
+            "/vendor/build.prop",
+        ] {
+            if let Ok(text) = fs::read_to_string(prop_file)
+                && let Some(n) = parse_media_vol_steps_prop(&text)
+            {
+                return n;
+            }
+        }
+    }
+    15
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +325,12 @@ mod tests {
         assert_eq!(m.version, "v1.2");
         assert_eq!(m.author, "DEV-ICE");
         assert!(m.enabled);
+    }
+
+    #[test]
+    fn parses_media_vol_steps_from_system_prop() {
+        let prop = "# custom audio module\nro.config.media_vol_steps=100\n";
+        assert_eq!(parse_media_vol_steps_prop(prop), Some(100));
+        assert_eq!(parse_media_vol_steps_prop("ro.product.model=Pixel\n"), None);
     }
 }

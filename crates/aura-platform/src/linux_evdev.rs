@@ -10,7 +10,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aura_core::{InputEvent, KeyCode, RemoteCommand, Rotation};
 
@@ -99,6 +99,7 @@ pub struct LinuxEvdevInput {
     phys_w: u32,
     phys_h: u32,
     rotation: Rotation,
+    held_vol_key: Option<(KeyCode, Instant)>,
 }
 
 impl LinuxEvdevInput {
@@ -130,6 +131,7 @@ impl LinuxEvdevInput {
             phys_w,
             phys_h,
             rotation: Rotation::Deg0,
+            held_vol_key: None,
         }
     }
 
@@ -145,12 +147,26 @@ impl LinuxEvdevInput {
                 self.queue.push_back(ev);
             }
         }
+        // 1b. Smooth software auto-repeat when holding physical Volume Up/Down (ideal for 100-step volume!)
+        if let Some((key, next_at)) = self.held_vol_key {
+            let now = Instant::now();
+            if now >= next_at {
+                self.queue.push_back(InputEvent::KeyPress(key));
+                self.held_vol_key = Some((key, now + Duration::from_millis(38)));
+            }
+        }
         if !self.queue.is_empty() || self.devices.is_empty() {
             if self.queue.is_empty() && timeout_ms > 0 {
                 thread::sleep(Duration::from_millis(timeout_ms.min(16) as u64));
             }
             return;
         }
+
+        let eff_timeout = if self.held_vol_key.is_some() {
+            timeout_ms.min(12)
+        } else {
+            timeout_ms
+        };
 
         let mut pollfds: Vec<libc::pollfd> = self
             .devices
@@ -166,7 +182,7 @@ impl LinuxEvdevInput {
             libc::poll(
                 pollfds.as_mut_ptr(),
                 pollfds.len() as libc::nfds_t,
-                timeout_ms.clamp(0, 50),
+                eff_timeout.clamp(0, 50),
             )
         };
         if rc <= 0 {
@@ -194,6 +210,7 @@ impl LinuxEvdevInput {
                     self.phys_w,
                     self.phys_h,
                     self.rotation,
+                    &mut self.held_vol_key,
                     &mut self.queue,
                 );
             }
@@ -293,8 +310,28 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
         return None;
     }
 
+    // Detect dedicated volume-key gpio device (has VolumeUp/VolumeDown and NO Power key)
+    // so AURA can grab Volume cleanly without ever grabbing the Power key!
+    let mut is_dedicated_volume_keys = false;
+    if !is_touch && has_key {
+        let mut keybits = [0u8; 96];
+        let krc = unsafe {
+            libc::ioctl(
+                fd,
+                ioc_read(b'E', 0x20 + EV_KEY as u8, keybits.len()) as _,
+                keybits.as_mut_ptr(),
+            )
+        };
+        if krc >= 0 {
+            let has_vol_up = test_bit(115, &keybits);
+            let has_vol_dn = test_bit(114, &keybits);
+            let has_power = test_bit(116, &keybits);
+            is_dedicated_volume_keys = has_vol_up && has_vol_dn && !has_power;
+        }
+    }
+
     let mut grabbed = false;
-    if is_touch && grab_touch {
+    if grab_touch && (is_touch || is_dedicated_volume_keys) {
         let grc = unsafe { libc::ioctl(fd, EVIOCGRAB as _, 1 as libc::c_int) };
         if grc == 0 {
             grabbed = true;
@@ -325,6 +362,7 @@ fn process_evdev_event(
     phys_w: u32,
     phys_h: u32,
     rot: Rotation,
+    held_vol_key: &mut Option<(KeyCode, Instant)>,
     out: &mut VecDeque<InputEvent>,
 ) {
     if dev.is_touch {
@@ -385,16 +423,31 @@ fn process_evdev_event(
             }
             _ => {}
         }
-    } else if ev.type_ == EV_KEY && ev.value == 1 {
-        let mapped = match ev.code {
-            115 => Some(KeyCode::VolumeUp),
-            114 => Some(KeyCode::VolumeDown),
-            116 => Some(KeyCode::Power),
-            158 | 14 => Some(KeyCode::Back),
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            out.push_back(InputEvent::KeyPress(k));
+    } else if ev.type_ == EV_KEY {
+        match (ev.code, ev.value) {
+            (115, 1) => {
+                *held_vol_key = Some((
+                    KeyCode::VolumeUp,
+                    Instant::now() + Duration::from_millis(320),
+                ));
+                out.push_back(InputEvent::KeyPress(KeyCode::VolumeUp));
+            }
+            (114, 1) => {
+                *held_vol_key = Some((
+                    KeyCode::VolumeDown,
+                    Instant::now() + Duration::from_millis(320),
+                ));
+                out.push_back(InputEvent::KeyPress(KeyCode::VolumeDown));
+            }
+            (115, 0) | (114, 0) => {
+                *held_vol_key = None;
+            }
+            (115, 2) => out.push_back(InputEvent::KeyPress(KeyCode::VolumeUp)),
+            (114, 2) => out.push_back(InputEvent::KeyPress(KeyCode::VolumeDown)),
+            (116, 1) => out.push_back(InputEvent::KeyPress(KeyCode::Power)),
+            (158 | 14, 1) => out.push_back(InputEvent::KeyPress(KeyCode::Back)),
+            (28 | 102, 1) => out.push_back(InputEvent::KeyPress(KeyCode::Select)),
+            _ => {}
         }
     }
 }

@@ -73,6 +73,7 @@ pub enum FrameOutcome {
     Redraw,
     RotationChanged(Rotation),
     ModuleToggled { id: String, enabled: bool },
+    VolumeChanged(u32),
     Exit,
 }
 
@@ -103,6 +104,12 @@ pub struct AuraApp {
     pub screensaver_choreo: Tween,
     /// Granular Android-style IBM Sonic Brand audio toggles.
     pub audio: AudioSettings,
+    /// Dynamic hardware volume steps (e.g. 100 with system.prop module, 15/25 stock, works in Android & Recovery).
+    pub volume_current: u32,
+    pub volume_max: u32,
+    pub volume_hud_timer: f32,
+    pub volume_hud_anim: Tween,
+    volume_tick_cooldown: f32,
     /// Queued sound cues for the platform audio backend to play asynchronously.
     pending_sounds: Vec<SoundCue>,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
@@ -163,6 +170,11 @@ impl AuraApp {
             screensaver_active: false,
             screensaver_choreo: Tween::settled(0.0),
             audio: AudioSettings::default(),
+            volume_current: 10,
+            volume_max: 15,
+            volume_hud_timer: 0.0,
+            volume_hud_anim: Tween::settled(0.0),
+            volume_tick_cooldown: 0.0,
             pending_sounds: Vec::new(),
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
@@ -188,6 +200,30 @@ impl AuraApp {
     pub fn with_telemetry(mut self, telemetry: DeviceTelemetry) -> Self {
         self.telemetry = telemetry;
         self
+    }
+
+    /// Configure detected hardware volume range (`max` from Android `IAudioService` or Recovery `ro.config.media_vol_steps`).
+    pub fn set_volume_state(&mut self, current: u32, max: u32) {
+        let m = max.clamp(1, 200);
+        self.volume_max = m;
+        self.volume_current = current.min(m);
+    }
+
+    /// Step volume by `delta` (`+1` / `-1`), trigger the IBM Carbon Volume HUD, and return the new index.
+    pub fn adjust_volume(&mut self, delta: i32) -> u32 {
+        let next = (self.volume_current as i32 + delta).clamp(0, self.volume_max as i32) as u32;
+        self.volume_current = next;
+        let was_hidden = self.volume_hud_timer <= 0.0;
+        self.volume_hud_timer = 1.85;
+        if was_hidden {
+            self.volume_hud_anim
+                .start(1.0, 0.16, IbmCurve::ExpressiveEntrance);
+        }
+        if next > 0 && self.volume_tick_cooldown <= 0.0 {
+            self.emit_sound(SoundCue::VolumeTick);
+            self.volume_tick_cooldown = 0.075;
+        }
+        next
     }
 
     /// Queue an IBM Sonic Brand sound cue if permitted by the user's granular audio toggles.
@@ -286,6 +322,8 @@ impl AuraApp {
             || self.kinetic.showcase_fullscreen
             || self.screensaver_active
             || self.screensaver_choreo.is_active()
+            || self.volume_hud_timer > 0.0
+            || self.volume_hud_anim.is_active()
             || self.theme_morph.is_active()
             || self.nav_indicator.is_active()
             || self.view_transition.is_active()
@@ -316,6 +354,19 @@ impl AuraApp {
 
         changed |= self.screensaver_choreo.advance(dt);
         changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
+
+        if self.volume_tick_cooldown > 0.0 {
+            self.volume_tick_cooldown = (self.volume_tick_cooldown - dt).max(0.0);
+        }
+        if self.volume_hud_timer > 0.0 {
+            self.volume_hud_timer = (self.volume_hud_timer - dt).max(0.0);
+            if self.volume_hud_timer == 0.0 {
+                self.volume_hud_anim
+                    .start(0.0, 0.22, IbmCurve::ProductiveStandard);
+            }
+            changed = true;
+        }
+        changed |= self.volume_hud_anim.advance(dt);
 
         let (splash_changed, entered_exit) = self.splash.advance(dt);
         changed |= splash_changed;
@@ -389,6 +440,19 @@ impl AuraApp {
 
     pub fn handle_event(&mut self, event: InputEvent) -> FrameOutcome {
         self.idle_seconds = 0.0;
+
+        // Volume keys ALWAYS adjust real hardware volume (never hijack navigation or wake screensaver!)
+        match event {
+            InputEvent::KeyPress(KeyCode::VolumeUp) => {
+                let next = self.adjust_volume(1);
+                return FrameOutcome::VolumeChanged(next);
+            }
+            InputEvent::KeyPress(KeyCode::VolumeDown) => {
+                let next = self.adjust_volume(-1);
+                return FrameOutcome::VolumeChanged(next);
+            }
+            _ => {}
+        }
 
         // Any tap or key during splash skips smoothly into the exit curtain!
         if self.splash.active {
@@ -514,20 +578,6 @@ impl AuraApp {
                 } else {
                     FrameOutcome::Exit
                 }
-            }
-            InputEvent::KeyPress(KeyCode::VolumeUp) => {
-                if self.kinetic.showcase_fullscreen {
-                    self.kinetic.next_chapter();
-                    self.emit_sound(SoundCue::NavForward);
-                } else {
-                    let next = NavTab::from_index(self.active_tab.index() + 1);
-                    self.switch_tab(next);
-                }
-                FrameOutcome::Redraw
-            }
-            InputEvent::KeyPress(KeyCode::VolumeDown) => {
-                self.set_theme_animated(self.theme.next());
-                FrameOutcome::Redraw
             }
             InputEvent::KeyPress(KeyCode::Power) => FrameOutcome::Exit,
             _ => FrameOutcome::Idle,

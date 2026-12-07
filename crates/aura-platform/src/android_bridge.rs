@@ -18,6 +18,7 @@ use aura_core::{
 use tiny_skia::Pixmap;
 
 use crate::rotation::{blit_rotated_rgba, logical_dimensions};
+use crate::telemetry::detect_media_volume_steps;
 use crate::{DisplayBackend, PlatformError};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_dex.rs"));
@@ -36,6 +37,8 @@ pub struct AndroidBridgeDisplay {
     phys_w: u32,
     phys_h: u32,
     refresh_hz: u32,
+    vol_current: u32,
+    vol_max: u32,
     rotation: Rotation,
 }
 
@@ -116,6 +119,17 @@ impl AndroidBridgeDisplay {
             .parse()
             .map_err(|_| PlatformError::Display("invalid bridge height".into()))?;
         let refresh_hz: u32 = parts[2].parse().unwrap_or(60);
+        let fallback_max = detect_media_volume_steps();
+        let vol_max: u32 = parts
+            .get(4)
+            .and_then(|s| s.parse().ok())
+            .filter(|&n| (1..=200).contains(&n))
+            .unwrap_or(fallback_max);
+        let vol_current: u32 = parts
+            .get(3)
+            .and_then(|s| s.parse().ok())
+            .map(|c: u32| c.min(vol_max))
+            .unwrap_or((vol_max * 2) / 3);
 
         let mut bridge = Self {
             child,
@@ -126,6 +140,8 @@ impl AndroidBridgeDisplay {
             phys_w,
             phys_h,
             refresh_hz,
+            vol_current,
+            vol_max,
             rotation: Rotation::Deg0,
         };
         bridge.preload_ibm_sounds();
@@ -150,6 +166,20 @@ impl AndroidBridgeDisplay {
     /// Fire-and-forget asynchronous playback of a preloaded IBM Sonic Brand cue (zero frame stall).
     pub fn play_sound(&mut self, cue: SoundCue) {
         let _ = self.stdin.write_all(&[b'P', cue.id()]);
+        let _ = self.stdin.flush();
+    }
+
+    /// Current & maximum hardware media volume steps reported by Android `IAudioService` (e.g. 57/100 or 10/15).
+    pub fn volume_state(&self) -> (u32, u32) {
+        (self.vol_current, self.vol_max)
+    }
+
+    /// Set Android `STREAM_MUSIC` hardware volume to an exact step (`0..=vol_max`).
+    pub fn set_volume(&mut self, vol: u32) {
+        let clamped = vol.min(self.vol_max);
+        self.vol_current = clamped;
+        let bytes = (clamped as u16).to_le_bytes();
+        let _ = self.stdin.write_all(&[b'V', bytes[0], bytes[1]]);
         let _ = self.stdin.flush();
     }
 

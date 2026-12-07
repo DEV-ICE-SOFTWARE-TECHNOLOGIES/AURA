@@ -134,6 +134,11 @@ pub fn render_shell_to_display_list(
         render_splash_overlay(dl, app, pal);
     }
 
+    // 7. IBM Carbon Live Volume HUD overlay (appears smoothly on Volume Up/Down in Android & Recovery)
+    if app.volume_hud_anim.value() > 0.01 {
+        render_volume_hud(dl, app, pal);
+    }
+
     (hits, max_scroll)
 }
 
@@ -150,6 +155,91 @@ fn card_surface(pal: Palette, app: &AuraApp) -> Rgba {
         pal.layer_01.with_alpha(a)
     } else {
         pal.layer_01
+    }
+}
+
+/// Architectural IBM Carbon Live Volume HUD overlay (respects dynamic 15/25/100 volume steps).
+fn render_volume_hud(dl: &mut DisplayList, app: &AuraApp, pal: Palette) {
+    let k = app.volume_hud_anim.value().clamp(0.0, 1.0);
+    if k <= 0.01 {
+        return;
+    }
+    let m = app.metrics;
+    let dp = m.dp;
+    let w = m.width as f32;
+    let hud_w = (w - 32.0 * dp).min(340.0 * dp);
+    let hud_h = (60.0 * dp).round();
+    let hud_x = ((w - hud_w) * 0.5).round();
+    let base_y = m.top_bar.h + (14.0 * dp).round();
+    let hud_y = base_y - (1.0 - k) * (26.0 * dp);
+    let rect = Rect::new(hud_x, hud_y, hud_w, hud_h);
+
+    let bg = if app.theme.is_dark() {
+        ibm::GRAY_90.with_alpha(242)
+    } else {
+        ibm::WHITE.with_alpha(245)
+    };
+    dl.fill_rect(rect, alpha_scale(bg, k));
+    dl.stroke_rect(
+        rect,
+        (1.0 * dp).max(1.0),
+        alpha_scale(pal.border_strong, k * 0.85),
+    );
+    let accent = if app.volume_current == 0 {
+        pal.text_helper
+    } else {
+        pal.interactive
+    };
+    dl.fill_rect(
+        Rect::new(rect.x, rect.y, (3.0 * dp).round(), rect.h),
+        alpha_scale(accent, k),
+    );
+
+    let lsz = (11.5 * dp).round();
+    let pad_x = 16.0 * dp;
+    let title = if app.volume_current == 0 {
+        "AUDIO · MUTED"
+    } else {
+        "MEDIA VOLUME"
+    };
+    dl.draw_text(
+        title,
+        rect.x + pad_x,
+        rect.y + 12.0 * dp,
+        FontFace::PlexMonoRegular,
+        lsz,
+        alpha_scale(pal.text_secondary, k),
+    );
+
+    let val_str = format!("{} / {}", app.volume_current, app.volume_max);
+    let vw = measure_text(&val_str, FontFace::PlexMonoRegular, lsz);
+    dl.draw_text(
+        &val_str,
+        rect.x + rect.w - pad_x - vw,
+        rect.y + 12.0 * dp,
+        FontFace::PlexMonoRegular,
+        lsz,
+        alpha_scale(pal.text_primary, k),
+    );
+
+    let track_h = (6.0 * dp).round().max(4.0);
+    let track = Rect::new(
+        rect.x + pad_x,
+        rect.y + 38.0 * dp,
+        rect.w - pad_x * 2.0,
+        track_h,
+    );
+    dl.fill_rect(track, alpha_scale(pal.layer_02, k));
+    let ratio = if app.volume_max > 0 {
+        (app.volume_current as f32 / app.volume_max as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if ratio > 0.001 {
+        dl.fill_rect(
+            Rect::new(track.x, track.y, track.w * ratio, track.h),
+            alpha_scale(accent, k),
+        );
     }
 }
 
