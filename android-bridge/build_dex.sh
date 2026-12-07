@@ -14,7 +14,7 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$TMP_DIR" \
 
 mkdir -p "$ROOT_DIR/crates/aura-platform/assets"
 "$D8_BIN" --min-api 29 --lib "$ANDROID_JAR" --output "$TMP_DIR" \
-  "$TMP_DIR/dev/ice/aura/AuraBridge.class"
+  "$TMP_DIR"/dev/ice/aura/*.class
 
 cp "$TMP_DIR/classes.dex" "$ROOT_DIR/crates/aura-platform/assets/aura_bridge.dex"
 ls -lh "$ROOT_DIR/crates/aura-platform/assets/aura_bridge.dex"
