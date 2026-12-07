@@ -1,53 +1,153 @@
 #!/sbin/sh
 # AURA Universal Runtime — Dual-Mode Flashable ZIP Entry Point
-# Works seamlessly in BOTH Magisk/KernelSU/APatch App AND Custom Recovery (OrangeFox/TWRP).
+# Works seamlessly in BOTH:
+#   - Booted Android (Magisk / KernelSU / APatch App -> BOOTMODE=true)
+#   - Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery -> BOOTMODE=false)
+#     * Launches AURA DRM/KMS Touch GUI (clean pidfd_getfd DRM master handoff)
+#     * Installs the systemless module to /data/adb/modules/dev.ice.aura when /data/adb is accessible
 
 umask 022
-OUTFD=$2
-ZIPFILE=$3
+OUTFD="$2"
+ZIPFILE="$3"
+MODID="dev.ice.aura"
 
 ui_print() {
-  echo -e "ui_print $1\nui_print" >> /proc/self/fd/$OUTFD
+  if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+    printf 'ui_print %s\nui_print\n' "$1" > "/proc/self/fd/$OUTFD" 2>/dev/null && return 0
+  fi
+  printf '%s\n' "$1"
 }
 
-# If Magisk's standard module_installer is present (Magisk App / Magisk in Recovery), delegate cleanly!
-if [ -f /data/adb/magisk/util_functions.sh ] && [ -x /data/adb/magisk/busybox ]; then
-  # Booted Android OS -> standard Magisk module installer (sources customize.sh -> launches AURA GUI!)
-  if [ -x /system/bin/app_process64 ] && [ ! -f /sbin/recovery ] && [ ! -f /system/bin/recovery ]; then
-    export BOOTMODE=true
-    TMPDIR=/dev/tmp
-    rm -rf "$TMPDIR"
-    mkdir -p "$TMPDIR"
-    unzip -o "$ZIPFILE" -d "$TMPDIR" >&2
-    MODID="dev.ice.aura"
-    MODPATH="/data/adb/modules_update/$MODID"
-    rm -rf "$MODPATH"
-    mkdir -p "$MODPATH"
-    cp -af "$TMPDIR/." "$MODPATH/"
-    . "$MODPATH/customize.sh"
-    mkdir -p "/data/adb/modules/$MODID"
-    cp -f "$MODPATH/module.prop" "/data/adb/modules/$MODID/module.prop"
-    touch "/data/adb/modules/$MODID/update"
-    rm -rf "$TMPDIR"
-    exit 0
+abort() {
+  ui_print "! $1"
+  exit 1
+}
+
+set_perm() {
+  chown "$2:$3" "$1" 2>/dev/null || true
+  chmod "$4" "$1" 2>/dev/null || true
+}
+
+set_perm_recursive() {
+  find "$1" -type d 2>/dev/null | while IFS= read -r d; do
+    chown "$2:$3" "$d" 2>/dev/null || true
+    chmod "$4" "$d" 2>/dev/null || true
+  done
+  find "$1" -type f 2>/dev/null | while IFS= read -r f; do
+    chown "$2:$3" "$f" 2>/dev/null || true
+    chmod "$5" "$f" 2>/dev/null || true
+  done
+}
+
+# Detect Booted Android vs Custom Recovery reliably
+case "$BOOTMODE" in
+  true|1)  BOOTMODE=true ;;
+  false|0) BOOTMODE=false ;;
+  *)
+    if (ps -A 2>/dev/null || ps 2>/dev/null) | grep -qE "zygote|surfaceflinger" \
+       || [ -n "$(pidof zygote zygote64 surfaceflinger 2>/dev/null)" ]; then
+      BOOTMODE=true
+    else
+      BOOTMODE=false
+    fi
+    ;;
+esac
+export BOOTMODE OUTFD ZIPFILE
+
+# ── Booted Android OS (Magisk App) ─────────────────────────────────────────────
+if [ "$BOOTMODE" = "true" ]; then
+  if [ -f /data/adb/magisk/util_functions.sh ]; then
+    . /data/adb/magisk/util_functions.sh
+    install_module
+    exit $?
   fi
+
+  TMPDIR="/dev/tmp/aura_inst"
+  rm -rf "$TMPDIR"
+  mkdir -p "$TMPDIR"
+  unzip -o "$ZIPFILE" -d "$TMPDIR" >/dev/null 2>&1 || abort "Failed to unpack $ZIPFILE"
+
+  MODPATH="/data/adb/modules_update/$MODID"
+  rm -rf "$MODPATH"
+  mkdir -p "$MODPATH"
+  cp -af "$TMPDIR/." "$MODPATH/"
+  export MODPATH TMPDIR
+  [ -f "$MODPATH/customize.sh" ] && . "$MODPATH/customize.sh"
+  rm -rf "$MODPATH/META-INF" 2>/dev/null || true
+  mkdir -p "/data/adb/modules/$MODID"
+  cp -f "$MODPATH/module.prop" "/data/adb/modules/$MODID/module.prop"
+  touch "/data/adb/modules/$MODID/update"
+  set_perm_recursive "$MODPATH" 0 0 0755 0644
+  chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/action.sh" 2>/dev/null || true
+  rm -rf "$TMPDIR"
+  exit 0
 fi
 
-# Custom Recovery direct execution path (OrangeFox / TWRP / Lineage Recovery)
-ui_print "DEV-ICE AURA — Launching Recovery DRM/KMS Touch GUI..."
-TMPDIR=/tmp/aura_zip
+# ── Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery) ───────────────
+ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+ui_print "  DEV-ICE AURA — Universal Runtime"
+ui_print "  Recovery DRM/KMS Touch GUI & Installer"
+ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+TMPDIR="/tmp/aura_zip"
 rm -rf "$TMPDIR"
 mkdir -p "$TMPDIR"
-unzip -o "$ZIPFILE" "system/bin/aura" -d "$TMPDIR" >&2
-chmod 0755 "$TMPDIR/system/bin/aura"
+unzip -o "$ZIPFILE" -d "$TMPDIR" >/dev/null 2>&1 || abort "Failed to unpack $ZIPFILE"
 
-"$TMPDIR/system/bin/aura" run --theme g100 --backend recovery > /tmp/aura_zip_recovery.log 2>&1
-RC=$?
-if [ "$RC" -ne 0 ]; then
-  ui_print "! Recovery DRM busy while Recovery UI holds master (exit $RC)."
-  ui_print "  Log saved to /tmp/aura_zip_recovery.log"
-else
-  ui_print "- AURA Recovery session completed cleanly."
+AURA_BIN="$TMPDIR/system/bin/aura"
+if [ ! -f "$AURA_BIN" ]; then
+  rm -rf "$TMPDIR"
+  abort "Missing system/bin/aura inside archive."
 fi
+chmod 0755 "$AURA_BIN"
+
+ui_print "- Launching AURA Recovery DRM/KMS Touch GUI..."
+(
+  unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
+  export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
+  exec "$AURA_BIN" run --theme g100 --backend recovery
+) > /tmp/aura_zip_recovery.log 2>&1
+RC=$?
+
+if [ "$RC" -ne 0 ]; then
+  ui_print "! AURA Recovery GUI exited with code $RC (see /tmp/aura_zip_recovery.log)."
+  ui_print "- Continuing systemless module installation..."
+else
+  ui_print "- AURA Recovery GUI session completed cleanly."
+fi
+export AURA_GUI_DONE=1
+
+# Install systemless Magisk / KernelSU / APatch module if /data/adb is mounted & decrypted
+if ! grep -q " /data " /proc/mounts 2>/dev/null; then
+  mount /data 2>/dev/null || true
+fi
+
+if [ -d /data/adb ]; then
+  if [ -f /data/adb/magisk/util_functions.sh ]; then
+    ui_print "- Installing AURA module via Magisk util_functions.sh..."
+    . /data/adb/magisk/util_functions.sh
+    install_module
+    INST_RC=$?
+    rm -rf "$TMPDIR"
+    exit "$INST_RC"
+  fi
+
+  # Standalone KernelSU / APatch / decrypted Recovery installation
+  mkdir -p /data/adb/modules
+  MODPATH="/data/adb/modules/$MODID"
+  rm -rf "$MODPATH"
+  mkdir -p "$MODPATH/system/bin"
+  cp -f "$TMPDIR/module.prop" "$MODPATH/module.prop"
+  cp -f "$TMPDIR/action.sh" "$MODPATH/action.sh" 2>/dev/null || true
+  cp -f "$AURA_BIN" "$MODPATH/system/bin/aura"
+  set_perm_recursive "$MODPATH" 0 0 0755 0644
+  chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/action.sh" 2>/dev/null || true
+  ui_print "- Installed module '$MODID' to $MODPATH"
+  ui_print "- Installed CLI: /system/bin/aura"
+else
+  ui_print "! /data/adb not accessible (encrypted /data or no root manager)."
+  ui_print "- AURA ran in standalone Recovery mode; flash in Magisk/KSU/APatch app to install module."
+fi
+
 rm -rf "$TMPDIR"
 exit 0

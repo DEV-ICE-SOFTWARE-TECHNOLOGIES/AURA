@@ -72,7 +72,7 @@ mod live_linux {
     use aura_pkg::{execute_live_package_install, inspect_zip_package};
     use aura_platform::android_bridge::AndroidBridgeDisplay;
     use aura_platform::headless::save_pixmap_png;
-    use aura_platform::linux_drm::RecoveryDisplay;
+    use aura_platform::linux_drm::{RecoveryDisplay, emergency_resume_recovery};
     use aura_platform::linux_evdev::LinuxEvdevInput;
     use aura_platform::linux_recovery::detect_runtime_mode;
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
@@ -87,6 +87,14 @@ mod live_linux {
 
     extern "C" fn handle_snap_signal(_sig: libc::c_int) {
         SNAP_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    extern "C" fn handle_fatal_signal(sig: libc::c_int) {
+        emergency_resume_recovery();
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
     }
 
     enum LiveDisplay {
@@ -246,6 +254,12 @@ mod live_linux {
             i += 1;
         }
 
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            emergency_resume_recovery();
+            prev_hook(info);
+        }));
+
         EXIT_REQUESTED.store(false, Ordering::SeqCst);
         SNAP_REQUESTED.store(false, Ordering::SeqCst);
         unsafe {
@@ -261,6 +275,12 @@ mod live_linux {
                 libc::SIGUSR1,
                 handle_snap_signal as *const () as libc::sighandler_t,
             );
+            for fatal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS] {
+                libc::signal(
+                    fatal,
+                    handle_fatal_signal as *const () as libc::sighandler_t,
+                );
+            }
         }
 
         let mut display = LiveDisplay::open(&backend_req, bridge_dex.as_deref().map(Path::new))

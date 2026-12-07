@@ -11,13 +11,34 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use aura_core::{Rotation, SoundCue};
 use tiny_skia::Pixmap;
 
+use crate::linux_recovery::detect_runtime_mode;
 use crate::rotation::{blit_rotated_rgba_strided, logical_dimensions};
 use crate::telemetry::detect_media_volume_steps;
-use crate::{DisplayBackend, PlatformError};
+use crate::{DisplayBackend, PlatformError, RuntimeMode};
+
+// Linux 5.6+ pidfd syscalls (same numbers on aarch64, arm, x86_64, riscv64)
+const SYS_PIDFD_OPEN: libc::c_long = 434;
+const SYS_PIDFD_GETFD: libc::c_long = 438;
+
+/// Tracks a paused recovery process so fatal-signal/panic guards can always resume it.
+static PAUSED_RECOVERY_PID: AtomicI32 = AtomicI32::new(0);
+
+/// Emergency helper callable from signal handlers or panic hooks to resume a paused recovery.
+pub fn emergency_resume_recovery() {
+    let pid = PAUSED_RECOVERY_PID.swap(0, Ordering::SeqCst);
+    if pid > 1 {
+        unsafe {
+            libc::kill(pid, libc::SIGCONT);
+        }
+    }
+}
 
 // ── Linux ioctl encoding (identical on aarch64, x86_64, arm, riscv64) ──────────
 const IOC_NONE: u32 = 0;
@@ -384,6 +405,177 @@ fn ioctl_void(fd: i32, req: libc::c_ulong) {
     }
 }
 
+#[allow(clippy::unnecessary_cast)]
+fn ioctl_void_ok(fd: i32, req: libc::c_ulong) -> bool {
+    unsafe { libc::ioctl(fd, req as _) == 0 }
+}
+
+struct DrmMasterHandoff {
+    owner_pid: libc::pid_t,
+    owner_dup_fd: i32,
+    paused_owner: bool,
+}
+
+fn proc_comm_is_blocked(pid: libc::pid_t) -> bool {
+    let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) else {
+        return true;
+    };
+    let c = comm.trim();
+    c.is_empty() || c == "init" || c == "adbd" || c == "surfaceflinger" || c.contains("composer")
+}
+
+fn read_ppid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = stat.rfind(')')?;
+    let rest = stat.get(rparen + 2..)?;
+    let mut parts = rest.split_whitespace();
+    let _state = parts.next()?;
+    let ppid = parts.next()?.parse::<libc::pid_t>().ok()?;
+    if ppid > 1 && ppid != pid {
+        Some(ppid)
+    } else {
+        None
+    }
+}
+
+fn wait_pid_stopped(pid: libc::pid_t) {
+    for _ in 0..10 {
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(rparen) = stat.rfind(')')
+            && stat.as_bytes().get(rparen + 2) == Some(&b'T')
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn try_steal_master_from_pid(
+    our_fd: i32,
+    pid: libc::pid_t,
+    card_path: &str,
+) -> Option<DrmMasterHandoff> {
+    if proc_comm_is_blocked(pid) {
+        return None;
+    }
+    let fd_dir = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    let mut cand_fds = Vec::new();
+    for entry in fd_dir.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(fd_num) = name.parse::<i32>() else {
+            continue;
+        };
+        if let Ok(target) = fs::read_link(entry.path())
+            && target.to_string_lossy() == card_path
+        {
+            cand_fds.push(fd_num);
+            if cand_fds.len() >= 16 {
+                break;
+            }
+        }
+    }
+    if cand_fds.is_empty() {
+        return None;
+    }
+
+    let paused_owner = unsafe { libc::kill(pid, libc::SIGSTOP) == 0 };
+    if paused_owner {
+        PAUSED_RECOVERY_PID.store(pid, Ordering::SeqCst);
+        wait_pid_stopped(pid);
+    }
+
+    for target_fd in cand_fds {
+        let pidfd =
+            unsafe { libc::syscall(SYS_PIDFD_OPEN, pid as libc::c_long, 0 as libc::c_long) } as i32;
+        if pidfd < 0 {
+            continue;
+        }
+        let dup_fd = unsafe {
+            libc::syscall(
+                SYS_PIDFD_GETFD,
+                pidfd as libc::c_long,
+                target_fd as libc::c_long,
+                0 as libc::c_long,
+            )
+        } as i32;
+        unsafe {
+            libc::close(pidfd);
+        }
+        if dup_fd < 0 {
+            continue;
+        }
+
+        if ioctl_void_ok(dup_fd, DRM_IOCTL_DROP_MASTER) {
+            if ioctl_void_ok(our_fd, DRM_IOCTL_SET_MASTER) {
+                eprintln!(
+                    "[aura-drm] Acquired DRM master from pid={pid} fd={target_fd} via pidfd_getfd"
+                );
+                return Some(DrmMasterHandoff {
+                    owner_pid: pid,
+                    owner_dup_fd: dup_fd,
+                    paused_owner,
+                });
+            }
+            // Restore master if our SET_MASTER failed
+            ioctl_void(dup_fd, DRM_IOCTL_SET_MASTER);
+        }
+        unsafe {
+            libc::close(dup_fd);
+        }
+    }
+
+    if paused_owner {
+        PAUSED_RECOVERY_PID.store(0, Ordering::SeqCst);
+        unsafe {
+            libc::kill(pid, libc::SIGCONT);
+        }
+    }
+    None
+}
+
+fn acquire_recovery_drm_master(our_fd: i32, card_path: &str) -> Option<DrmMasterHandoff> {
+    if detect_runtime_mode() != RuntimeMode::AndroidRecovery {
+        return None;
+    }
+    if std::env::var("AURA_DRM_NO_STEAL").as_deref() == Ok("1") {
+        return None;
+    }
+
+    let self_pid = unsafe { libc::getpid() };
+    let mut ancestors = Vec::new();
+    let mut cur = unsafe { libc::getppid() };
+    while cur > 1 && ancestors.len() < 8 {
+        ancestors.push(cur);
+        if let Some(h) = try_steal_master_from_pid(our_fd, cur, card_path) {
+            return Some(h);
+        }
+        match read_ppid(cur) {
+            Some(next) => cur = next,
+            None => break,
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<libc::pid_t>() else {
+                continue;
+            };
+            if pid <= 1 || pid == self_pid || ancestors.contains(&pid) {
+                continue;
+            }
+            if let Some(h) = try_steal_master_from_pid(our_fd, pid, card_path) {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
 fn drm_obj_props(fd: i32, obj_id: u32, obj_type: u32) -> Vec<(String, u32, u64)> {
     let mut gp = DrmModeObjGetProperties {
         obj_id,
@@ -462,6 +654,8 @@ struct DrmKmsBackend {
     buffers: [DumbBuffer; 2],
     front_idx: usize,
     atomic: Option<AtomicProps>,
+    saved_fb_id: u32,
+    handoff: Option<DrmMasterHandoff>,
     modeset_done: bool,
     format_name: &'static str,
 }
@@ -485,8 +679,11 @@ impl DrmKmsBackend {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let fd = file.as_raw_fd();
 
-        // Try acquiring DRM master (harmless if already master)
-        ioctl_void(fd, DRM_IOCTL_SET_MASTER);
+        // Try acquiring DRM master directly; if Recovery holds master, perform clean pidfd_getfd handoff.
+        let mut handoff = None;
+        if !ioctl_void_ok(fd, DRM_IOCTL_SET_MASTER) {
+            handoff = acquire_recovery_drm_master(fd, path);
+        }
 
         let mut cap_planes = DrmSetClientCap {
             capability: DRM_CLIENT_CAP_UNIVERSAL_PLANES,
@@ -604,9 +801,13 @@ impl DrmKmsBackend {
         }
         let crtc_idx = crtcs.iter().position(|&c| c == crtc_id).unwrap_or(0);
 
-        // Probe primary plane & native supported FourCC formats
+        // Probe primary plane & native supported FourCC formats.
+        // Prefer the plane already scanning out on this CRTC so we also capture saved_fb_id for clean handback.
         let mut primary_plane_id = 0u32;
+        let mut saved_fb_id = 0u32;
         let mut plane_formats: Vec<u32> = Vec::new();
+        let mut fallback_plane_id = 0u32;
+        let mut fallback_formats: Vec<u32> = Vec::new();
         let mut pres = DrmModeGetPlaneRes::default();
         if ioctl_ok(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &mut pres).is_ok()
             && pres.count_planes > 0
@@ -636,12 +837,24 @@ impl DrmKmsBackend {
                     let mut fmts = vec![0u32; pl.count_format_types.max(1) as usize];
                     pl.format_type_ptr = fmts.as_mut_ptr() as u64;
                     if ioctl_ok(fd, DRM_IOCTL_MODE_GETPLANE, &mut pl).is_ok() {
-                        primary_plane_id = pid;
-                        plane_formats = fmts[..pl.count_format_types as usize].to_vec();
-                        break;
+                        let fmt_vec = fmts[..pl.count_format_types as usize].to_vec();
+                        if pl.crtc_id == crtc_id && pl.fb_id != 0 {
+                            primary_plane_id = pid;
+                            saved_fb_id = pl.fb_id;
+                            plane_formats = fmt_vec;
+                            break;
+                        }
+                        if fallback_plane_id == 0 {
+                            fallback_plane_id = pid;
+                            fallback_formats = fmt_vec;
+                        }
                     }
                 }
             }
+        }
+        if primary_plane_id == 0 && fallback_plane_id != 0 {
+            primary_plane_id = fallback_plane_id;
+            plane_formats = fallback_formats;
         }
 
         // Choose best pixel format: prefer zero-swap ABGR8888/XBGR8888 (matches tiny-skia [R,G,B,A] directly!)
@@ -757,6 +970,8 @@ impl DrmKmsBackend {
             buffers: [buf0, buf1],
             front_idx: 0,
             atomic,
+            saved_fb_id,
+            handoff,
             modeset_done: false,
             format_name,
         })
@@ -848,6 +1063,52 @@ impl DrmKmsBackend {
 
         if let Some(a) = self.atomic {
             if !self.modeset_done {
+                // When taking over an already-active recovery CRTC, try a fast plane-only commit first
+                // so we avoid an unnecessary panel modeset flicker.
+                if self.handoff.is_some() && self.saved_fb_id != 0 {
+                    let objs = [a.plane_id];
+                    let counts = [10u32];
+                    let props = [
+                        a.plane_fb_id,
+                        a.plane_crtc_id,
+                        a.plane_src_x,
+                        a.plane_src_y,
+                        a.plane_src_w,
+                        a.plane_src_h,
+                        a.plane_crtc_x,
+                        a.plane_crtc_y,
+                        a.plane_crtc_w,
+                        a.plane_crtc_h,
+                    ];
+                    let vals = [
+                        u64::from(fb_id),
+                        u64::from(self.crtc_id),
+                        0u64,
+                        0u64,
+                        u64::from(self.width) << 16,
+                        u64::from(self.height) << 16,
+                        0u64,
+                        0u64,
+                        u64::from(self.width),
+                        u64::from(self.height),
+                    ];
+                    let mut fast_req = DrmModeAtomic {
+                        flags: 0,
+                        count_objs: 1,
+                        objs_ptr: objs.as_ptr() as u64,
+                        count_props_ptr: counts.as_ptr() as u64,
+                        props_ptr: props.as_ptr() as u64,
+                        prop_values_ptr: vals.as_ptr() as u64,
+                        reserved: 0,
+                        user_data: 0,
+                    };
+                    if ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut fast_req).is_ok() {
+                        self.modeset_done = true;
+                        self.front_idx = back_idx;
+                        return Ok(());
+                    }
+                }
+
                 let objs = [self.connector_id, self.crtc_id, a.plane_id];
                 let counts = [1u32, 2u32, 10u32];
                 let props = [
@@ -941,6 +1202,43 @@ impl DrmKmsBackend {
 impl Drop for DrmKmsBackend {
     fn drop(&mut self) {
         let fd = self.file.as_raw_fd();
+
+        // Restore recovery's previous scanout FB BEFORE removing AURA's dumb buffers,
+        // so the parent recovery never gets -EINVAL or a blank CRTC upon handback.
+        if self.saved_fb_id != 0 {
+            if let Some(a) = self.atomic {
+                let objs = [a.plane_id];
+                let counts = [1u32];
+                let props = [a.plane_fb_id];
+                let vals = [u64::from(self.saved_fb_id)];
+                let mut req = DrmModeAtomic {
+                    flags: 0,
+                    count_objs: 1,
+                    objs_ptr: objs.as_ptr() as u64,
+                    count_props_ptr: counts.as_ptr() as u64,
+                    props_ptr: props.as_ptr() as u64,
+                    prop_values_ptr: vals.as_ptr() as u64,
+                    reserved: 0,
+                    user_data: 0,
+                };
+                let _ = ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req);
+            } else {
+                let mut conn = self.connector_id;
+                let mut crtc = DrmModeCrtc {
+                    set_connectors_ptr: &mut conn as *mut u32 as u64,
+                    count_connectors: 1,
+                    crtc_id: self.crtc_id,
+                    fb_id: self.saved_fb_id,
+                    x: 0,
+                    y: 0,
+                    gamma_size: 0,
+                    mode_valid: 1,
+                    mode: self.mode,
+                };
+                let _ = ioctl_ok(fd, DRM_IOCTL_MODE_SETCRTC, &mut crtc);
+            }
+        }
+
         if let Some(a) = self.atomic {
             let mut dblob = DrmModeDestroyBlob {
                 blob_id: a.mode_blob_id,
@@ -960,6 +1258,21 @@ impl Drop for DrmKmsBackend {
             let _ = ioctl_ok(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &mut dreq);
         }
         ioctl_void(fd, DRM_IOCTL_DROP_MASTER);
+
+        if let Some(h) = self.handoff.take() {
+            if h.owner_dup_fd >= 0 {
+                ioctl_void(h.owner_dup_fd, DRM_IOCTL_SET_MASTER);
+                unsafe {
+                    libc::close(h.owner_dup_fd);
+                }
+            }
+            if h.paused_owner {
+                PAUSED_RECOVERY_PID.store(0, Ordering::SeqCst);
+                unsafe {
+                    libc::kill(h.owner_pid, libc::SIGCONT);
+                }
+            }
+        }
     }
 }
 

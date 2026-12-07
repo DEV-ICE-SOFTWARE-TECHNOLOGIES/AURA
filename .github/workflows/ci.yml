@@ -59,11 +59,45 @@ jobs:
           cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
           cp target/aarch64-unknown-linux-musl/release/aura target/aura-arm64
           ls -lh target/aura-arm64
+      - name: Package dual-mode flashable ZIP (AURA-Universal-Installer-arm64.zip)
+        run: |
+          sh -n packaging/flashable-zip/META-INF/com/google/android/update-binary
+          sh -n packaging/flashable-zip/customize.sh
+          sh -n packaging/flashable-zip/action.sh
+          python3 - << 'PY'
+          import zipfile
+          from pathlib import Path
+
+          stage = Path("packaging/flashable-zip")
+          out_zip = Path("target/AURA-Universal-Installer-arm64.zip")
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "module.prop"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "aura"}
+
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(stage.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = p.relative_to(stage).as_posix()
+                  data = p.read_bytes()
+                  if p.name in lf_names:
+                      data = data.replace(b"\r\n", b"\n")
+                  zi = zipfile.ZipInfo(rel)
+                  zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
+                  zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
+
+              bin_data = Path("target/aura-arm64").read_bytes()
+              zi = zipfile.ZipInfo("system/bin/aura")
+              zi.external_attr = 0o755 << 16
+              zf.writestr(zi, bin_data, compress_type=zipfile.ZIP_DEFLATED)
+
+          print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes)")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: aura-android-static-binaries
           path: |
             target/aura-arm64
+            target/AURA-Universal-Installer-arm64.zip
             crates/aura-platform/assets/aura_bridge.dex
 
   build-wasm:
