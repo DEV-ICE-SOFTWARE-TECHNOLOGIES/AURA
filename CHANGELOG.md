@@ -4,6 +4,14 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261203] — 2026-12-07
+
+### Changes
+- fix(ci): enforce embedded AuraBridge.dex in release builds & support AURA_DISPATCH secret (`90f0eb6`)
+- feat(release): exclude AROMA/ANI from Online Hub, add auto-updated CHANGELOG.md & downstream auto-dispatch (`47994bc`)
+
+---
+
 ## [V261202] — 2026-12-07
 
 ### 🌐 AURA Online Hub, Reusable GitHub Action & Ecosystem Auto-Updates
