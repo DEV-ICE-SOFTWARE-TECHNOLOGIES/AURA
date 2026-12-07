@@ -4,6 +4,14 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261205] — 2026-12-07
+
+### Changes
+- fix(haptics): align FfEffect union to 8 bytes (offset 16, size 48) for 64-bit Linux UAPI (`5f0508a`)
+- feat(recovery): add Direct-ALSA PCM fallback and IBM Tactile Haptics with Settings UI (`a814827`)
+
+---
+
 ## [V261204] — 2026-12-07
 
 ### Changes
