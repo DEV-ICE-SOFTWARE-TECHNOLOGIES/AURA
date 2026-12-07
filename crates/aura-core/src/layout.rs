@@ -117,6 +117,7 @@ pub struct ShellMetrics {
     pub top_bar: Rect,
     pub nav_bar: Rect,
     pub content_viewport: Rect,
+    pub top_canvas_btn: Rect,
     pub top_theme_btn: Rect,
     pub top_rotate_btn: Rect,
     pub top_exit_btn: Rect,
@@ -213,6 +214,7 @@ impl ShellMetrics {
         let top_exit_btn = Rect::new(w - act_w, 0.0, act_w, top_h);
         let top_rotate_btn = Rect::new(w - act_w * 2.0, 0.0, act_w, top_h);
         let top_theme_btn = Rect::new(w - act_w * 3.0, 0.0, act_w, top_h);
+        let top_canvas_btn = Rect::new(w - act_w * 4.0, 0.0, act_w, top_h);
 
         Self {
             width,
@@ -226,6 +228,7 @@ impl ShellMetrics {
             top_bar,
             nav_bar,
             content_viewport,
+            top_canvas_btn,
             top_theme_btn,
             top_rotate_btn,
             top_exit_btn,

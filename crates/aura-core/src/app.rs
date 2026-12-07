@@ -1,8 +1,10 @@
+use crate::display_list::DisplayList;
 use crate::i18n::{Language, Strings};
 use crate::input::{InputEvent, KeyCode};
+use crate::kinetic_bg::KineticCanvas;
 use crate::layout::{Rect, Rotation, ShellMetrics};
 use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
-use crate::renderer::render_shell;
+use crate::renderer::render_shell_to_display_list;
 use crate::schema::WizardManifest;
 use crate::telemetry::DeviceTelemetry;
 use crate::theme::{Palette, ThemeId, ibm};
@@ -50,6 +52,9 @@ pub enum UiAction {
     SetRotation(Rotation),
     SetScale(f32),
     SetLanguage(Language),
+    SetKineticBg(bool),
+    ToggleShowcase,
+    NextKineticChapter,
     SelectModule(usize),
     ToggleModule(usize),
     ReplaySplash,
@@ -82,6 +87,8 @@ pub struct AuraApp {
     pub metrics: ShellMetrics,
     /// Playful IBM 8-Bar + AURA typography launch splashscreen.
     pub splash: SplashState,
+    /// Endless procedural IBM Design Philosophy kinetic background engine.
+    pub kinetic: KineticCanvas,
     /// IBM Productive glide for active nav indicator (`0.0..3.0`).
     pub nav_indicator: Tween,
     /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
@@ -104,6 +111,10 @@ pub struct AuraApp {
     pub hit_regions: Vec<(Rect, UiAction)>,
     /// Last user status feedback banner inside the shell.
     pub status_banner: Option<String>,
+    /// Reusable compact binary GPU DisplayList (zero allocations per frame).
+    frame_list: DisplayList,
+    /// Reusable CPU framebuffer (eliminates 18 MB per-frame heap allocations in software mode).
+    cached_pixmap: Option<Pixmap>,
     // Pointer gesture tracking
     touch_down_pos: Option<(i32, i32)>,
     touch_last_pos: Option<(i32, i32)>,
@@ -127,6 +138,7 @@ impl AuraApp {
             ui_scale: 1.0,
             metrics: ShellMetrics::compute(width, height, 1.0),
             splash: SplashState::finished(),
+            kinetic: KineticCanvas::default(),
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
             tab_direction: 1.0,
@@ -138,6 +150,8 @@ impl AuraApp {
             pressed_action: None,
             hit_regions: Vec::new(),
             status_banner: None,
+            frame_list: DisplayList::new(width, height),
+            cached_pixmap: None,
             touch_down_pos: None,
             touch_last_pos: None,
             touch_dragging: false,
@@ -152,6 +166,7 @@ impl AuraApp {
 
     /// Start the playful IBM Splashscreen choreography (used on live hardware startup).
     pub fn start_splash(&mut self) {
+        self.kinetic.showcase_fullscreen = false;
         self.splash = SplashState::playing();
         self.view_transition = Tween::settled(0.0);
         self.storage_fill = Tween::settled(0.0);
@@ -176,6 +191,7 @@ impl AuraApp {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.metrics = ShellMetrics::compute(width, height, self.ui_scale);
         self.scroll.reset();
+        self.cached_pixmap = None;
         self.view_transition
             .restart(0.0, 1.0, 0.26, IbmCurve::ExpressiveEntrance);
     }
@@ -195,6 +211,8 @@ impl AuraApp {
 
     pub fn is_animating(&self) -> bool {
         self.splash.active
+            || self.kinetic.enabled
+            || self.kinetic.showcase_fullscreen
             || self.theme_morph.is_active()
             || self.nav_indicator.is_active()
             || self.view_transition.is_active()
@@ -205,15 +223,16 @@ impl AuraApp {
             || !self.pulses.is_empty()
     }
 
-    /// Advance IBM Productive/Expressive animations, splash choreography, pulses, and kinetic scroll.
+    /// Advance IBM Productive/Expressive animations, kinetic canvas, splash, pulses, and scroll.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.001, 0.08);
         let mut changed = false;
 
+        changed |= self.kinetic.tick(dt);
+
         let (splash_changed, entered_exit) = self.splash.advance(dt);
         changed |= splash_changed;
         if entered_exit {
-            // Trigger Overview 2x-Grid staggered cascade right as the splash curtain lifts!
             self.view_transition
                 .restart(0.0, 1.0, 0.42, IbmCurve::ExpressiveEntrance);
             self.storage_fill
@@ -301,6 +320,10 @@ impl AuraApp {
                 self.last_drag_vy = 0.0;
                 self.scroll.velocity = 0.0;
                 self.pressed_action = self.hit_test(x as f32, y as f32);
+                if self.kinetic.showcase_fullscreen && self.pressed_action.is_none() {
+                    self.kinetic.spawn_impulse(x as f32, y as f32);
+                    return FrameOutcome::Redraw;
+                }
                 if self.pressed_action.is_some() {
                     FrameOutcome::Redraw
                 } else {
@@ -311,6 +334,15 @@ impl AuraApp {
                 let Some((sx, sy)) = self.touch_down_pos else {
                     return FrameOutcome::Idle;
                 };
+                if self.kinetic.showcase_fullscreen {
+                    let (lx, ly) = self.touch_last_pos.unwrap_or((sx, sy));
+                    if ((x - lx) as f32).hypot((y - ly) as f32) > 48.0 * self.metrics.dp {
+                        self.kinetic.spawn_impulse(x as f32, y as f32);
+                        self.touch_last_pos = Some((x, y));
+                        return FrameOutcome::Redraw;
+                    }
+                    return FrameOutcome::Idle;
+                }
                 let (_lx, ly) = self.touch_last_pos.unwrap_or((sx, sy));
                 let total_dist = ((x - sx) as f32).hypot((y - sy) as f32);
                 let drag_threshold = (12.0 * self.metrics.dp).max(10.0);
@@ -347,7 +379,12 @@ impl AuraApp {
                 }
             }
             InputEvent::KeyPress(KeyCode::Back) => {
-                if self.active_tab != NavTab::Overview {
+                if self.kinetic.showcase_fullscreen {
+                    self.kinetic.showcase_fullscreen = false;
+                    self.view_transition
+                        .restart(0.0, 1.0, 0.30, IbmCurve::ExpressiveEntrance);
+                    FrameOutcome::Redraw
+                } else if self.active_tab != NavTab::Overview {
                     self.switch_tab(NavTab::Overview);
                     FrameOutcome::Redraw
                 } else {
@@ -355,8 +392,12 @@ impl AuraApp {
                 }
             }
             InputEvent::KeyPress(KeyCode::VolumeUp) => {
-                let next = NavTab::from_index(self.active_tab.index() + 1);
-                self.switch_tab(next);
+                if self.kinetic.showcase_fullscreen {
+                    self.kinetic.next_chapter();
+                } else {
+                    let next = NavTab::from_index(self.active_tab.index() + 1);
+                    self.switch_tab(next);
+                }
                 FrameOutcome::Redraw
             }
             InputEvent::KeyPress(KeyCode::VolumeDown) => {
@@ -370,14 +411,21 @@ impl AuraApp {
 
     fn handle_tap(&mut self, x: f32, y: f32) -> FrameOutcome {
         if self.hit_regions.is_empty() {
-            let _ = self.render();
+            let _ = self.render_display_list();
         }
         let Some(action) = self.hit_test(x, y) else {
+            if self.kinetic.enabled || self.kinetic.showcase_fullscreen {
+                self.kinetic.spawn_impulse(x, y);
+                return FrameOutcome::Redraw;
+            }
             return FrameOutcome::Idle;
         };
 
-        // Playful IBM geometric touch pulse at tap location
+        // Playful IBM geometric touch pulse + subtle background orbital ripple
         self.spawn_pulse(x, y);
+        if self.kinetic.enabled {
+            self.kinetic.spawn_impulse(x, y);
+        }
 
         match action {
             UiAction::SelectTab(tab) => {
@@ -415,6 +463,32 @@ impl AuraApp {
                 self.status_banner = Some(format!("Language: {}", lang.label()));
                 FrameOutcome::Redraw
             }
+            UiAction::SetKineticBg(enabled) => {
+                self.kinetic.enabled = enabled;
+                self.status_banner = Some(format!(
+                    "IBM Kinetic Canvas: {}",
+                    if enabled {
+                        "Dynamic 120Hz"
+                    } else {
+                        "Static Carbon"
+                    }
+                ));
+                FrameOutcome::Redraw
+            }
+            UiAction::ToggleShowcase => {
+                self.kinetic.showcase_fullscreen = !self.kinetic.showcase_fullscreen;
+                if self.kinetic.showcase_fullscreen {
+                    self.kinetic.enabled = true;
+                } else {
+                    self.view_transition
+                        .restart(0.0, 1.0, 0.30, IbmCurve::ExpressiveEntrance);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::NextKineticChapter => {
+                self.kinetic.next_chapter();
+                FrameOutcome::Redraw
+            }
             UiAction::SelectModule(idx) => {
                 if idx < self.telemetry.modules.len() {
                     self.selected_module = idx;
@@ -449,11 +523,39 @@ impl AuraApp {
         }
     }
 
-    /// Render the current IBM Carbon UI frame into a `Pixmap` and update exact hit regions.
-    pub fn render(&mut self) -> Option<Pixmap> {
-        let (pix, hits, max_scroll) = render_shell(self)?;
+    /// Build the compact binary GPU `DisplayList` (~3-10 KB/frame) and update exact hit regions.
+    pub fn render_display_list(&mut self) -> &DisplayList {
+        let mut dl = std::mem::take(&mut self.frame_list);
+        let (hits, max_scroll) = render_shell_to_display_list(self, &mut dl);
         self.hit_regions = hits;
         self.scroll.set_bounds(max_scroll);
+        self.frame_list = dl;
+        &self.frame_list
+    }
+
+    /// Render via the Turbo-CPU software rasterizer into a reused internal `Pixmap`
+    /// (zero 18 MB per-frame reallocations for Recovery / Headless / WASM).
+    pub fn render_into_cached(&mut self) -> Option<&Pixmap> {
+        let w = self.metrics.width;
+        let h = self.metrics.height;
+        let _ = self.render_display_list();
+        let needs_alloc = self
+            .cached_pixmap
+            .as_ref()
+            .is_none_or(|p| p.width() != w || p.height() != h);
+        if needs_alloc {
+            self.cached_pixmap = Pixmap::new(w, h);
+        }
+        let pix = self.cached_pixmap.as_mut()?;
+        self.frame_list.rasterize_into(pix);
+        self.cached_pixmap.as_ref()
+    }
+
+    /// Render a standalone owned `Pixmap` (used by `aura render` CLI & tests).
+    pub fn render(&mut self) -> Option<Pixmap> {
+        let _ = self.render_display_list();
+        let mut pix = Pixmap::new(self.metrics.width, self.metrics.height)?;
+        self.frame_list.rasterize_into(&mut pix);
         Some(pix)
     }
 }
@@ -463,12 +565,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_splash_and_all_tabs_with_ibm_theme_morph() {
+    fn renders_splash_showcase_and_all_tabs_with_ibm_theme_morph() {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
         app.start_splash();
         app.tick(0.75);
         assert!(app.splash.active);
-        assert!(app.render().is_some());
+        assert!(!app.render_display_list().is_empty());
 
         // Complete splash into Overview (simulating 50ms frame ticks)
         for _ in 0..45 {
@@ -490,10 +592,28 @@ mod tests {
         assert!(app.theme_morph.is_active());
         assert!(!app.pulses.is_empty());
 
+        // Enter Fullscreen IBM Kinetic Canvas showcase mode via top Orbit button
+        let cx = (app.metrics.top_canvas_btn.x + 20.0) as i32;
+        let cy = (app.metrics.top_canvas_btn.y + 20.0) as i32;
+        assert_eq!(
+            app.handle_event(InputEvent::TouchUp { x: cx, y: cy }),
+            FrameOutcome::Redraw
+        );
+        assert!(app.kinetic.showcase_fullscreen);
+        app.tick(0.25);
+        assert!(app.render_into_cached().is_some());
+
+        // Exit showcase via Back key
+        assert_eq!(
+            app.handle_event(InputEvent::KeyPress(KeyCode::Back)),
+            FrameOutcome::Redraw
+        );
+        assert!(!app.kinetic.showcase_fullscreen);
+
         for tab in NavTab::ALL {
             app.switch_tab(tab);
             app.tick(0.4);
-            assert!(app.render().is_some());
+            assert!(app.render_into_cached().is_some());
         }
     }
 }

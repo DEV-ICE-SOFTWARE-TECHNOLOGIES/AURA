@@ -2,7 +2,12 @@ package dev.ice.aura;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Looper;
@@ -11,6 +16,10 @@ import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceControl;
 
+import java.io.BufferedInputStream;
+import java.io.EOFException;
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
@@ -19,7 +28,7 @@ import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 
 /**
- * Clean-room Android 10-17 SurfaceControl & WakeLock bridge for AURA
+ * Clean-room Android 10-17 GPU-Accelerated SurfaceControl & WakeLock bridge for AURA
  * (All-in-One Universal Runtime for Android).
  *
  * Dual-licensed under MIT OR Apache-2.0.
@@ -27,12 +36,26 @@ import java.nio.channels.FileChannel;
  * IPC Protocol (stdin/stdout):
  *   Startup stdout: "READY <width> <height> <refresh_hz>\n" or "ERR <msg>\n"
  *   stdin commands:
- *     'F' (0x46) -> blit shared mmap RGBA8888 framebuffer to SurfaceControl, reply 'K'
+ *     'D' (0x44) + rotIdx(u8) + len(u32 LE) + displayList[len]
+ *         -> GPU-accelerated HWUI (Skia Vulkan/GLES) vector replay via Surface.lockHardwareCanvas(), reply 'K'
+ *     'F' (0x46) -> legacy shared mmap RGBA8888 framebuffer blit, reply 'K'
  *     'W' (0x57) -> poke IPowerManager.userActivity so screen stays awake
  *     'Q' (0x51) or EOF -> tear down SurfaceControl, release WakeLock, exit
  */
 public final class AuraBridge {
     private static final int WAKE_LOCK_FLAGS = 0x2000000a; // SCREEN_BRIGHT_WAKE_LOCK | ON_AFTER_RELEASE
+
+    private static final int OP_CLEAR = 0x01;
+    private static final int OP_PUSH_CLIP = 0x02;
+    private static final int OP_POP_CLIP = 0x03;
+    private static final int OP_FILL_RECT = 0x04;
+    private static final int OP_STROKE_RECT = 0x05;
+    private static final int OP_STROKE_LINE = 0x06;
+    private static final int OP_FILL_CIRCLE = 0x07;
+    private static final int OP_STROKE_CIRCLE = 0x08;
+    private static final int OP_STROKE_ARC = 0x09;
+    private static final int OP_DRAW_TEXT = 0x0A;
+    private static final int OP_STROKE_POLYLINE = 0x0B;
 
     private static Object sPowerManager;
     private static Method sUserActivity4;
@@ -40,6 +63,52 @@ public final class AuraBridge {
     private static IBinder sWakeLockToken;
     private static boolean sWakeLockHeld = false;
     private static long sLastWakeMs = 0L;
+
+    private static final Typeface[] sFonts = new Typeface[4];
+    private static final Paint sFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint sRectPaint = new Paint(0);
+    private static final Paint sStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint sTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    private static final RectF sArcRect = new RectF();
+    private static final Path sPolyPath = new Path();
+    private static final Paint.FontMetrics sFontMetrics = new Paint.FontMetrics();
+
+    static {
+        sFillPaint.setStyle(Paint.Style.FILL);
+        sRectPaint.setStyle(Paint.Style.FILL);
+        sStrokePaint.setStyle(Paint.Style.STROKE);
+        sStrokePaint.setStrokeCap(Paint.Cap.SQUARE);
+        sStrokePaint.setStrokeJoin(Paint.Join.MITER);
+        sTextPaint.setStyle(Paint.Style.FILL);
+        sTextPaint.setHinting(Paint.HINTING_ON);
+    }
+
+    private static void loadFonts(String fontDir) {
+        String[] names = {
+            "IBMPlexSans-Light.ttf",
+            "IBMPlexSans-Regular.ttf",
+            "IBMPlexSans-Medium.ttf",
+            "IBMPlexMono-Regular.ttf"
+        };
+        Typeface[] fallbacks = {
+            Typeface.create("sans-serif-light", Typeface.NORMAL),
+            Typeface.SANS_SERIF,
+            Typeface.create("sans-serif-medium", Typeface.NORMAL),
+            Typeface.MONOSPACE
+        };
+        for (int i = 0; i < 4; i++) {
+            sFonts[i] = fallbacks[i];
+            if (fontDir != null && !fontDir.isEmpty()) {
+                File f = new File(fontDir, names[i]);
+                if (f.isFile() && f.length() > 1024) {
+                    try {
+                        Typeface tf = Typeface.createFromFile(f);
+                        if (tf != null) sFonts[i] = tf;
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
 
     private static void initPowerManager() {
         try {
@@ -133,10 +202,253 @@ public final class AuraBridge {
                     w = di.getClass().getField("logicalWidth").getInt(di);
                     h = di.getClass().getField("logicalHeight").getInt(di);
                 }
+                // Detect highest native refresh rate for current resolution (e.g. 120Hz on Pixel 7 Pro)
+                try {
+                    Object modesObj = di.getClass().getField("supportedModes").get(di);
+                    if (modesObj instanceof Display.Mode[]) {
+                        Display.Mode[] modes = (Display.Mode[]) modesObj;
+                        for (Display.Mode m : modes) {
+                            if (m != null && m.getPhysicalWidth() == w && m.getPhysicalHeight() == h) {
+                                int r = Math.round(m.getRefreshRate());
+                                if (r > fps && r <= 240) fps = r;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
         if (w < 240 || h < 240 || w > 4096 || h > 4096) return null;
         return new int[]{w, h, fps};
+    }
+
+    private static void requestHighRefreshRate(SurfaceControl.Transaction tx, SurfaceControl sc, int fps) {
+        if (fps <= 60) return;
+        // Android 12+ (API 31+): setFrameRate(SurfaceControl, float, int compatibility, int changeStrategy)
+        try {
+            Method m4 = tx.getClass().getMethod(
+                    "setFrameRate", SurfaceControl.class, float.class, int.class, int.class);
+            m4.invoke(tx, sc, (float) fps, 1 /* FIXED_SOURCE */, 1 /* CHANGE_FRAME_RATE_ALWAYS */);
+            return;
+        } catch (Throwable ignored) {}
+        // Android 11 (API 30): setFrameRate(SurfaceControl, float, int compatibility)
+        try {
+            Method m3 = tx.getClass().getMethod(
+                    "setFrameRate", SurfaceControl.class, float.class, int.class);
+            m3.invoke(tx, sc, (float) fps, 1 /* FIXED_SOURCE */);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void readFully(InputStream in, byte[] dst, int len) throws IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(dst, off, len - off);
+            if (n < 0) throw new EOFException();
+            off += n;
+        }
+    }
+
+    private static int readIntLE(byte[] b, int o) {
+        return (b[o] & 0xFF)
+                | ((b[o + 1] & 0xFF) << 8)
+                | ((b[o + 2] & 0xFF) << 16)
+                | ((b[o + 3] & 0xFF) << 24);
+    }
+
+    private static int readU16LE(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8);
+    }
+
+    private static float readFloatLE(byte[] b, int o) {
+        return Float.intBitsToFloat(readIntLE(b, o));
+    }
+
+    private static int readRgbaColor(byte[] b, int o) {
+        int r = b[o] & 0xFF;
+        int g = b[o + 1] & 0xFF;
+        int bl = b[o + 2] & 0xFF;
+        int a = b[o + 3] & 0xFF;
+        return Color.argb(a, r, g, bl);
+    }
+
+    private static void replayDisplayList(Canvas canvas, byte[] buf, int len, int rotIdx, int physW, int physH) {
+        int rootSave = canvas.save();
+        if (rotIdx == 1) { // 90 deg CW
+            canvas.translate(physW, 0f);
+            canvas.rotate(90f);
+        } else if (rotIdx == 2) { // 180 deg
+            canvas.translate(physW, physH);
+            canvas.rotate(180f);
+        } else if (rotIdx == 3) { // 270 deg CW
+            canvas.translate(0f, physH);
+            canvas.rotate(270f);
+        }
+
+        int pos = 0;
+        int clipDepth = 0;
+        while (pos < len) {
+            int op = buf[pos++] & 0xFF;
+            switch (op) {
+                case OP_CLEAR: {
+                    if (pos + 4 > len) break;
+                    int col = readRgbaColor(buf, pos);
+                    pos += 4;
+                    canvas.drawColor(col);
+                    break;
+                }
+                case OP_PUSH_CLIP: {
+                    if (pos + 16 > len) break;
+                    float x = readFloatLE(buf, pos);
+                    float y = readFloatLE(buf, pos + 4);
+                    float w = readFloatLE(buf, pos + 8);
+                    float h = readFloatLE(buf, pos + 12);
+                    pos += 16;
+                    canvas.save();
+                    clipDepth++;
+                    canvas.clipRect(x, y, x + w, y + h);
+                    break;
+                }
+                case OP_POP_CLIP: {
+                    if (clipDepth > 0) {
+                        canvas.restore();
+                        clipDepth--;
+                    }
+                    break;
+                }
+                case OP_FILL_RECT: {
+                    if (pos + 20 > len) break;
+                    float x = readFloatLE(buf, pos);
+                    float y = readFloatLE(buf, pos + 4);
+                    float w = readFloatLE(buf, pos + 8);
+                    float h = readFloatLE(buf, pos + 12);
+                    int col = readRgbaColor(buf, pos + 16);
+                    pos += 20;
+                    sRectPaint.setColor(col);
+                    canvas.drawRect(x, y, x + w, y + h, sRectPaint);
+                    break;
+                }
+                case OP_STROKE_RECT: {
+                    if (pos + 24 > len) break;
+                    float x = readFloatLE(buf, pos);
+                    float y = readFloatLE(buf, pos + 4);
+                    float w = readFloatLE(buf, pos + 8);
+                    float h = readFloatLE(buf, pos + 12);
+                    float sw = readFloatLE(buf, pos + 16);
+                    int col = readRgbaColor(buf, pos + 20);
+                    pos += 24;
+                    sStrokePaint.setStrokeWidth(sw);
+                    sStrokePaint.setColor(col);
+                    canvas.drawRect(x, y, x + w, y + h, sStrokePaint);
+                    break;
+                }
+                case OP_STROKE_LINE: {
+                    if (pos + 24 > len) break;
+                    float x0 = readFloatLE(buf, pos);
+                    float y0 = readFloatLE(buf, pos + 4);
+                    float x1 = readFloatLE(buf, pos + 8);
+                    float y1 = readFloatLE(buf, pos + 12);
+                    float sw = readFloatLE(buf, pos + 16);
+                    int col = readRgbaColor(buf, pos + 20);
+                    pos += 24;
+                    sStrokePaint.setStrokeWidth(sw);
+                    sStrokePaint.setColor(col);
+                    canvas.drawLine(x0, y0, x1, y1, sStrokePaint);
+                    break;
+                }
+                case OP_FILL_CIRCLE: {
+                    if (pos + 16 > len) break;
+                    float cx = readFloatLE(buf, pos);
+                    float cy = readFloatLE(buf, pos + 4);
+                    float r = readFloatLE(buf, pos + 8);
+                    int col = readRgbaColor(buf, pos + 12);
+                    pos += 16;
+                    sFillPaint.setColor(col);
+                    canvas.drawCircle(cx, cy, r, sFillPaint);
+                    break;
+                }
+                case OP_STROKE_CIRCLE: {
+                    if (pos + 20 > len) break;
+                    float cx = readFloatLE(buf, pos);
+                    float cy = readFloatLE(buf, pos + 4);
+                    float r = readFloatLE(buf, pos + 8);
+                    float sw = readFloatLE(buf, pos + 12);
+                    int col = readRgbaColor(buf, pos + 16);
+                    pos += 20;
+                    sStrokePaint.setStrokeWidth(sw);
+                    sStrokePaint.setColor(col);
+                    canvas.drawCircle(cx, cy, r, sStrokePaint);
+                    break;
+                }
+                case OP_STROKE_ARC: {
+                    if (pos + 28 > len) break;
+                    float cx = readFloatLE(buf, pos);
+                    float cy = readFloatLE(buf, pos + 4);
+                    float r = readFloatLE(buf, pos + 8);
+                    float startDeg = readFloatLE(buf, pos + 12);
+                    float sweepDeg = readFloatLE(buf, pos + 16);
+                    float sw = readFloatLE(buf, pos + 20);
+                    int col = readRgbaColor(buf, pos + 24);
+                    pos += 28;
+                    sArcRect.set(cx - r, cy - r, cx + r, cy + r);
+                    sStrokePaint.setStrokeWidth(sw);
+                    sStrokePaint.setColor(col);
+                    canvas.drawArc(sArcRect, startDeg, sweepDeg, false, sStrokePaint);
+                    break;
+                }
+                case OP_DRAW_TEXT: {
+                    if (pos + 19 > len) break;
+                    float x = readFloatLE(buf, pos);
+                    float topY = readFloatLE(buf, pos + 4);
+                    float px = readFloatLE(buf, pos + 8);
+                    int faceId = buf[pos + 12] & 0xFF;
+                    int col = readRgbaColor(buf, pos + 13);
+                    int slen = readU16LE(buf, pos + 17);
+                    pos += 19;
+                    if (pos + slen > len) {
+                        pos = len;
+                        break;
+                    }
+                    String text = new String(buf, pos, slen, java.nio.charset.StandardCharsets.UTF_8);
+                    pos += slen;
+                    sTextPaint.setTypeface(sFonts[faceId & 3]);
+                    sTextPaint.setTextSize(px);
+                    sTextPaint.setColor(col);
+                    sTextPaint.getFontMetrics(sFontMetrics);
+                    float baseline = topY - sFontMetrics.ascent;
+                    canvas.drawText(text, x, baseline, sTextPaint);
+                    break;
+                }
+                case OP_STROKE_POLYLINE: {
+                    if (pos + 11 > len) break;
+                    boolean closed = buf[pos] != 0;
+                    float sw = readFloatLE(buf, pos + 1);
+                    int col = readRgbaColor(buf, pos + 5);
+                    int count = readU16LE(buf, pos + 9);
+                    pos += 11;
+                    int bytesNeeded = count * 8;
+                    if (pos + bytesNeeded > len) {
+                        pos = len;
+                        break;
+                    }
+                    sPolyPath.rewind();
+                    for (int i = 0; i < count; i++) {
+                        float px = readFloatLE(buf, pos);
+                        float py = readFloatLE(buf, pos + 4);
+                        pos += 8;
+                        if (i == 0) sPolyPath.moveTo(px, py);
+                        else sPolyPath.lineTo(px, py);
+                    }
+                    if (closed) sPolyPath.close();
+                    sStrokePaint.setStrokeWidth(sw);
+                    sStrokePaint.setColor(col);
+                    canvas.drawPath(sPolyPath, sStrokePaint);
+                    break;
+                }
+                default:
+                    pos = len;
+                    break;
+            }
+        }
+        canvas.restoreToCount(rootSave);
     }
 
     public static void main(String[] args) {
@@ -146,11 +458,13 @@ public final class AuraBridge {
             System.exit(1);
         }
         String fbPath = args[0];
+        String fontDir = args.length >= 2 ? args[1] : null;
 
         try {
             if (Looper.myLooper() == null) Looper.prepareMainLooper();
         } catch (Throwable ignored) {}
 
+        loadFonts(fontDir);
         initPowerManager();
         acquireWakeLock();
         pokeWake();
@@ -170,13 +484,10 @@ public final class AuraBridge {
         SurfaceControl sc = null;
         Surface surface = null;
         RandomAccessFile raf = null;
+        MappedByteBuffer mapped = null;
+        Bitmap bmp = null;
 
         try {
-            raf = new RandomAccessFile(fbPath, "rw");
-            if (raf.length() < fbBytes) raf.setLength(fbBytes);
-            MappedByteBuffer mapped = raf.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, fbBytes);
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-
             SurfaceControl.Builder builder = new SurfaceControl.Builder()
                     .setName("AURA-Runtime")
                     .setBufferSize(w, h)
@@ -190,6 +501,7 @@ public final class AuraBridge {
             tx.setLayer(sc, Integer.MAX_VALUE - 1);
             tx.setPosition(sc, 0f, 0f);
             tx.setVisibility(sc, true);
+            requestHighRefreshRate(tx, sc, fps);
             tx.apply();
 
             surface = new Surface(sc);
@@ -198,10 +510,42 @@ public final class AuraBridge {
             out.write(("READY " + w + " " + h + " " + fps + "\n").getBytes("UTF-8"));
             out.flush();
 
-            InputStream in = System.in;
+            BufferedInputStream in = new BufferedInputStream(System.in, 65536);
+            byte[] header = new byte[5];
+            byte[] dlBuf = new byte[65536];
             int cmd;
             while ((cmd = in.read()) != -1) {
-                if (cmd == 'F') {
+                if (cmd == 'D') {
+                    readFully(in, header, 5);
+                    int rotIdx = header[0] & 0x03;
+                    int dlLen = readIntLE(header, 1);
+                    if (dlLen > 0 && dlLen <= 8 * 1024 * 1024) {
+                        if (dlBuf.length < dlLen) {
+                            dlBuf = new byte[Math.max(dlLen, dlBuf.length * 2)];
+                        }
+                        readFully(in, dlBuf, dlLen);
+                        Canvas canvas = null;
+                        try {
+                            canvas = surface.lockHardwareCanvas();
+                        } catch (Throwable ignored) {}
+                        if (canvas == null) {
+                            canvas = surface.lockCanvas(null);
+                        }
+                        if (canvas != null) {
+                            replayDisplayList(canvas, dlBuf, dlLen, rotIdx, w, h);
+                            surface.unlockCanvasAndPost(canvas);
+                        }
+                    }
+                    out.write('K');
+                    out.flush();
+                } else if (cmd == 'F') {
+                    // Lazy-init mmap framebuffer only if legacy pixel-blit command is used
+                    if (mapped == null) {
+                        raf = new RandomAccessFile(fbPath, "rw");
+                        if (raf.length() < fbBytes) raf.setLength(fbBytes);
+                        mapped = raf.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, fbBytes);
+                        bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    }
                     mapped.position(0);
                     bmp.copyPixelsFromBuffer(mapped);
                     Canvas canvas = null;

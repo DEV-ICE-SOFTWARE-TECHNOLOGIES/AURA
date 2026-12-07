@@ -3,9 +3,11 @@
 //! Inspired by amarullz's AROMA Installer. Clean-room Rust implementation (MIT OR Apache-2.0).
 
 pub mod app;
+pub mod display_list;
 pub mod i18n;
 pub mod icons;
 pub mod input;
+pub mod kinetic_bg;
 pub mod layout;
 pub mod motion;
 pub mod renderer;
@@ -15,13 +17,15 @@ pub mod theme;
 pub mod typography;
 
 pub use app::{AuraApp, FrameOutcome, NavTab, UiAction};
+pub use display_list::DisplayList;
 pub use i18n::{Language, Strings};
 pub use icons::CarbonIcon;
 pub use input::{InputEvent, KeyCode, RemoteCommand};
+pub use kinetic_bg::{KineticCanvas, KineticImpulse};
 pub use layout::{NavPlacement, Rect, Rotation, ShellMetrics, ViewportClass};
 pub use motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween, stagger_progress};
-pub use renderer::render_shell;
+pub use renderer::{render_shell, render_shell_to_display_list};
 pub use schema::{PageKind, WizardItem, WizardManifest, WizardPage};
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use theme::{Palette, Rgba, ThemeId, ibm};
-pub use typography::FontFace;
+pub use typography::{FontFace, embedded_font_bytes};

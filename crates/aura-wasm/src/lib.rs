@@ -27,7 +27,7 @@ fn with_state<R>(f: impl FnOnce(&mut WasmState) -> R) -> R {
 
 impl WasmState {
     fn redraw(&mut self) {
-        if let Some(pix) = self.app.render() {
+        if let Some(pix) = self.app.render_into_cached() {
             self.rgba_buf.clear();
             self.rgba_buf.extend_from_slice(pix.data());
         }

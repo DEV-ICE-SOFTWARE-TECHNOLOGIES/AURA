@@ -143,7 +143,7 @@ mod live_linux {
         app.start_splash();
 
         println!(
-            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={})",
+            "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, mode=GPU-DisplayList)",
             env!("CARGO_PKG_VERSION"),
             log_w,
             log_h,
@@ -154,10 +154,14 @@ mod live_linux {
 
         let mut dirty = true;
         let mut last_tick = Instant::now();
-        let frame_budget = Duration::from_millis((1000 / hz.clamp(30, 120)) as u64);
+        let mut fps_start = Instant::now();
+        let mut fps_frames: u32 = 0;
+        let mut fps_logged = false;
+        let frame_budget = Duration::from_micros(1_000_000 / u64::from(hz.clamp(30, 144)));
 
         while !EXIT_REQUESTED.load(Ordering::SeqCst) {
-            let poll_ms = if dirty || app.is_animating() { 2 } else { 32 };
+            let animating = app.is_animating();
+            let poll_ms = if dirty || animating { 0 } else { 24 };
             input.pump(poll_ms);
 
             while let Some(ev) = input.poll_event() {
@@ -190,21 +194,46 @@ mod live_linux {
             }
 
             let now = Instant::now();
-            let dt = now.duration_since(last_tick).as_secs_f32();
-            if app.is_animating() && now.duration_since(last_tick) >= frame_budget {
-                last_tick = now;
-                if app.tick(dt) {
-                    dirty = true;
+            let elapsed = now.duration_since(last_tick);
+            if animating {
+                if elapsed >= frame_budget || dirty {
+                    let dt = elapsed.as_secs_f32();
+                    last_tick = now;
+                    if app.tick(dt) {
+                        dirty = true;
+                    }
+                } else {
+                    let rem = frame_budget.saturating_sub(elapsed);
+                    if rem > Duration::from_millis(1) {
+                        std::thread::sleep(rem - Duration::from_micros(500));
+                    }
+                    continue;
                 }
-            } else if !app.is_animating() {
+            } else {
                 last_tick = now;
             }
 
             if dirty {
-                if let Some(frame) = app.render() {
-                    display.present(&frame).map_err(|e| e.to_string())?;
-                }
+                let dl = app.render_display_list();
+                let dl_bytes = dl.as_bytes().len();
+                display
+                    .present_display_list(dl)
+                    .map_err(|e| e.to_string())?;
                 dirty = false;
+                fps_frames += 1;
+                if !fps_logged && fps_frames >= 120 {
+                    let secs = fps_start.elapsed().as_secs_f32().max(0.001);
+                    println!(
+                        "AURA GPU telemetry: {:.1} FPS avg ({} frames in {:.2}s, DisplayList={:.1} KB/frame)",
+                        fps_frames as f32 / secs,
+                        fps_frames,
+                        secs,
+                        dl_bytes as f32 / 1024.0
+                    );
+                    fps_logged = true;
+                    fps_start = Instant::now();
+                    fps_frames = 0;
+                }
             }
         }
 
@@ -232,6 +261,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut tab = NavTab::Overview;
     let mut scale: f32 = 1.0;
     let mut splash_frac: Option<f32> = None;
+    let mut showcase_chapter: Option<usize> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -291,6 +321,15 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                         .map_err(|_| "invalid --splash")?,
                 );
             }
+            "--showcase" => {
+                let next_ch = args.get(i + 1).and_then(|v| v.parse::<usize>().ok());
+                if let Some(ch) = next_ch {
+                    i += 1;
+                    showcase_chapter = Some(ch);
+                } else {
+                    showcase_chapter = Some(0);
+                }
+            }
             other => return Err(format!("unknown option '{other}'")),
         }
         i += 1;
@@ -313,6 +352,13 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     }
     if let Some(frac) = splash_frac {
         app.splash.set_fraction(frac);
+    }
+    if let Some(ch) = showcase_chapter {
+        app.kinetic.enabled = true;
+        app.kinetic.showcase_fullscreen = true;
+        app.kinetic.showcase_blend = 1.0;
+        app.kinetic.chapter_offset = ch;
+        app.kinetic.time = 3.6;
     }
 
     let frame = app.render().ok_or("failed to allocate pixmap")?;

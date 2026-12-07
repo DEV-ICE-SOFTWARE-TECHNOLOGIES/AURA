@@ -1,7 +1,7 @@
-//! Authentic IBM Carbon 32x32 geometric vector iconography rendered via `tiny-skia`.
+//! Authentic IBM Carbon 32x32 geometric vector iconography emitted directly into `DisplayList`.
 
-use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
-
+use crate::display_list::DisplayList;
+use crate::layout::Rect;
 use crate::theme::Rgba;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,189 +20,171 @@ pub enum CarbonIcon {
     Chip,
     Storage,
     Shield,
+    /// IBM orbital / kinetic canvas icon (concentric ring + orbiting node)
+    Orbit,
 }
 
-/// Draw a Carbon vector icon mapped from the canonical 32x32 IBM icon grid into `(x, y, size)`.
-pub fn draw_icon(pix: &mut Pixmap, icon: CarbonIcon, x: f32, y: f32, size: f32, color: Rgba) {
-    let mut pb = PathBuilder::new();
+/// Emit a Carbon vector icon mapped from the canonical 32x32 IBM grid into `(x, y, size)`.
+pub fn draw_icon(dl: &mut DisplayList, icon: CarbonIcon, x: f32, y: f32, size: f32, color: Rgba) {
+    let s = size / 32.0;
+    let sw = (2.0 * s).max(1.2);
+    let tx = |vx: f32| x + vx * s;
+    let ty = |vy: f32| y + vy * s;
+    let rect = |dl: &mut DisplayList, rx: f32, ry: f32, rw: f32, rh: f32| {
+        dl.stroke_rect(Rect::new(tx(rx), ty(ry), rw * s, rh * s), sw, color);
+    };
+    let line = |dl: &mut DisplayList, x0: f32, y0: f32, x1: f32, y1: f32| {
+        dl.stroke_line(tx(x0), ty(y0), tx(x1), ty(y1), sw, color);
+    };
+    let poly = |dl: &mut DisplayList, raw: &[(f32, f32)], closed: bool| {
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(raw.len());
+        for &(px, py) in raw {
+            pts.push((tx(px), ty(py)));
+        }
+        dl.stroke_polyline(&pts, closed, sw, color);
+    };
+
     match icon {
         CarbonIcon::Dashboard => {
-            // IBM Carbon dashboard grid (4 crisp rectangles)
-            add_rect(&mut pb, 4.0, 4.0, 10.0, 10.0);
-            add_rect(&mut pb, 18.0, 4.0, 10.0, 10.0);
-            add_rect(&mut pb, 4.0, 18.0, 10.0, 10.0);
-            add_rect(&mut pb, 18.0, 18.0, 10.0, 10.0);
+            rect(dl, 4.0, 4.0, 10.0, 10.0);
+            rect(dl, 18.0, 4.0, 10.0, 10.0);
+            rect(dl, 4.0, 18.0, 10.0, 10.0);
+            rect(dl, 18.0, 18.0, 10.0, 10.0);
         }
         CarbonIcon::Modules => {
-            // IBM Carbon isometric cube
-            pb.move_to(16.0, 4.0);
-            pb.line_to(27.0, 10.0);
-            pb.line_to(27.0, 22.0);
-            pb.line_to(16.0, 28.0);
-            pb.line_to(5.0, 22.0);
-            pb.line_to(5.0, 10.0);
-            pb.close();
-            pb.move_to(5.0, 10.0);
-            pb.line_to(16.0, 16.0);
-            pb.line_to(27.0, 10.0);
-            pb.move_to(16.0, 16.0);
-            pb.line_to(16.0, 28.0);
+            poly(
+                dl,
+                &[
+                    (16.0, 4.0),
+                    (27.0, 10.0),
+                    (27.0, 22.0),
+                    (16.0, 28.0),
+                    (5.0, 22.0),
+                    (5.0, 10.0),
+                ],
+                true,
+            );
+            poly(dl, &[(5.0, 10.0), (16.0, 16.0), (27.0, 10.0)], false);
+            line(dl, 16.0, 16.0, 16.0, 28.0);
         }
         CarbonIcon::Rescue => {
-            // IBM Carbon folder / storage rescue
-            pb.move_to(4.0, 8.0);
-            pb.line_to(13.0, 8.0);
-            pb.line_to(16.0, 11.0);
-            pb.line_to(28.0, 11.0);
-            pb.line_to(28.0, 25.0);
-            pb.line_to(4.0, 25.0);
-            pb.close();
-            pb.move_to(16.0, 15.0);
-            pb.line_to(16.0, 21.0);
-            pb.move_to(13.0, 18.0);
-            pb.line_to(19.0, 18.0);
+            poly(
+                dl,
+                &[
+                    (4.0, 8.0),
+                    (13.0, 8.0),
+                    (16.0, 11.0),
+                    (28.0, 11.0),
+                    (28.0, 25.0),
+                    (4.0, 25.0),
+                ],
+                true,
+            );
+            line(dl, 16.0, 15.0, 16.0, 21.0);
+            line(dl, 13.0, 18.0, 19.0, 18.0);
         }
         CarbonIcon::Settings => {
-            // IBM Carbon settings sliders (3 horizontal rails + knobs)
-            pb.move_to(4.0, 9.0);
-            pb.line_to(11.0, 9.0);
-            pb.move_to(17.0, 9.0);
-            pb.line_to(28.0, 9.0);
-            add_rect(&mut pb, 11.0, 6.0, 6.0, 6.0);
+            line(dl, 4.0, 9.0, 11.0, 9.0);
+            line(dl, 17.0, 9.0, 28.0, 9.0);
+            rect(dl, 11.0, 6.0, 6.0, 6.0);
 
-            pb.move_to(4.0, 16.0);
-            pb.line_to(19.0, 16.0);
-            pb.move_to(25.0, 16.0);
-            pb.line_to(28.0, 16.0);
-            add_rect(&mut pb, 19.0, 13.0, 6.0, 6.0);
+            line(dl, 4.0, 16.0, 19.0, 16.0);
+            line(dl, 25.0, 16.0, 28.0, 16.0);
+            rect(dl, 19.0, 13.0, 6.0, 6.0);
 
-            pb.move_to(4.0, 23.0);
-            pb.line_to(9.0, 23.0);
-            pb.move_to(15.0, 23.0);
-            pb.line_to(28.0, 23.0);
-            add_rect(&mut pb, 9.0, 20.0, 6.0, 6.0);
+            line(dl, 4.0, 23.0, 9.0, 23.0);
+            line(dl, 15.0, 23.0, 28.0, 23.0);
+            rect(dl, 9.0, 20.0, 6.0, 6.0);
         }
         CarbonIcon::Contrast => {
-            // IBM Carbon contrast square + diagonal split
-            add_rect(&mut pb, 5.0, 5.0, 22.0, 22.0);
-            pb.move_to(16.0, 5.0);
-            pb.line_to(16.0, 27.0);
-            pb.move_to(16.0, 10.0);
-            pb.line_to(27.0, 10.0);
-            pb.move_to(16.0, 16.0);
-            pb.line_to(27.0, 16.0);
-            pb.move_to(16.0, 22.0);
-            pb.line_to(27.0, 22.0);
+            rect(dl, 5.0, 5.0, 22.0, 22.0);
+            line(dl, 16.0, 5.0, 16.0, 27.0);
+            line(dl, 16.0, 10.0, 27.0, 10.0);
+            line(dl, 16.0, 16.0, 27.0, 16.0);
+            line(dl, 16.0, 22.0, 27.0, 22.0);
         }
         CarbonIcon::Rotate => {
-            // IBM Carbon rotate-clockwise-alt
-            pb.move_to(25.0, 11.0);
-            pb.line_to(25.0, 6.0);
-            pb.line_to(20.0, 6.0);
-            pb.move_to(25.0, 6.0);
-            pb.line_to(18.0, 13.0);
-            pb.move_to(26.0, 16.0);
-            pb.line_to(26.0, 25.0);
-            pb.line_to(7.0, 25.0);
-            pb.line_to(7.0, 9.0);
-            pb.line_to(14.0, 9.0);
+            poly(dl, &[(25.0, 11.0), (25.0, 6.0), (20.0, 6.0)], false);
+            line(dl, 25.0, 6.0, 18.0, 13.0);
+            poly(
+                dl,
+                &[
+                    (26.0, 16.0),
+                    (26.0, 25.0),
+                    (7.0, 25.0),
+                    (7.0, 9.0),
+                    (14.0, 9.0),
+                ],
+                false,
+            );
         }
         CarbonIcon::Power => {
-            pb.move_to(16.0, 4.0);
-            pb.line_to(16.0, 16.0);
-            pb.move_to(10.0, 8.5);
-            pb.line_to(6.0, 14.0);
-            pb.line_to(6.0, 21.0);
-            pb.line_to(11.0, 26.0);
-            pb.line_to(21.0, 26.0);
-            pb.line_to(26.0, 21.0);
-            pb.line_to(26.0, 14.0);
-            pb.line_to(22.0, 8.5);
+            line(dl, 16.0, 4.0, 16.0, 16.0);
+            poly(
+                dl,
+                &[
+                    (10.0, 8.5),
+                    (6.0, 14.0),
+                    (6.0, 21.0),
+                    (11.0, 26.0),
+                    (21.0, 26.0),
+                    (26.0, 21.0),
+                    (26.0, 14.0),
+                    (22.0, 8.5),
+                ],
+                false,
+            );
         }
         CarbonIcon::ArrowRight => {
-            pb.move_to(6.0, 16.0);
-            pb.line_to(25.0, 16.0);
-            pb.move_to(18.0, 9.0);
-            pb.line_to(25.0, 16.0);
-            pb.line_to(18.0, 23.0);
+            line(dl, 6.0, 16.0, 25.0, 16.0);
+            poly(dl, &[(18.0, 9.0), (25.0, 16.0), (18.0, 23.0)], false);
         }
         CarbonIcon::ChevronRight => {
-            pb.move_to(12.0, 8.0);
-            pb.line_to(20.0, 16.0);
-            pb.line_to(12.0, 24.0);
+            poly(dl, &[(12.0, 8.0), (20.0, 16.0), (12.0, 24.0)], false);
         }
         CarbonIcon::Checkmark => {
-            pb.move_to(6.0, 16.5);
-            pb.line_to(13.0, 23.5);
-            pb.line_to(26.0, 9.5);
+            poly(dl, &[(6.0, 16.5), (13.0, 23.5), (26.0, 9.5)], false);
         }
         CarbonIcon::Warning => {
-            pb.move_to(16.0, 5.0);
-            pb.line_to(28.0, 26.0);
-            pb.line_to(4.0, 26.0);
-            pb.close();
-            pb.move_to(16.0, 12.0);
-            pb.line_to(16.0, 19.0);
-            pb.move_to(16.0, 22.0);
-            pb.line_to(16.0, 23.5);
+            poly(dl, &[(16.0, 5.0), (28.0, 26.0), (4.0, 26.0)], true);
+            line(dl, 16.0, 12.0, 16.0, 19.0);
+            line(dl, 16.0, 22.0, 16.0, 23.5);
         }
         CarbonIcon::Chip => {
-            add_rect(&mut pb, 9.0, 9.0, 14.0, 14.0);
-            add_rect(&mut pb, 13.0, 13.0, 6.0, 6.0);
+            rect(dl, 9.0, 9.0, 14.0, 14.0);
+            rect(dl, 13.0, 13.0, 6.0, 6.0);
             for p in [12.0, 16.0, 20.0] {
-                pb.move_to(p, 4.0);
-                pb.line_to(p, 9.0);
-                pb.move_to(p, 23.0);
-                pb.line_to(p, 28.0);
-                pb.move_to(4.0, p);
-                pb.line_to(9.0, p);
-                pb.move_to(23.0, p);
-                pb.line_to(28.0, p);
+                line(dl, p, 4.0, p, 9.0);
+                line(dl, p, 23.0, p, 28.0);
+                line(dl, 4.0, p, 9.0, p);
+                line(dl, 23.0, p, 28.0, p);
             }
         }
         CarbonIcon::Storage => {
-            add_rect(&mut pb, 5.0, 6.0, 22.0, 8.0);
-            add_rect(&mut pb, 5.0, 18.0, 22.0, 8.0);
-            pb.move_to(9.0, 10.0);
-            pb.line_to(11.0, 10.0);
-            pb.move_to(9.0, 22.0);
-            pb.line_to(11.0, 22.0);
+            rect(dl, 5.0, 6.0, 22.0, 8.0);
+            rect(dl, 5.0, 18.0, 22.0, 8.0);
+            line(dl, 9.0, 10.0, 11.0, 10.0);
+            line(dl, 9.0, 22.0, 11.0, 22.0);
         }
         CarbonIcon::Shield => {
-            pb.move_to(16.0, 4.0);
-            pb.line_to(26.0, 8.0);
-            pb.line_to(26.0, 16.0);
-            pb.line_to(16.0, 28.0);
-            pb.line_to(6.0, 16.0);
-            pb.line_to(6.0, 8.0);
-            pb.close();
-            pb.move_to(11.5, 16.0);
-            pb.line_to(14.8, 19.5);
-            pb.line_to(21.0, 12.5);
+            poly(
+                dl,
+                &[
+                    (16.0, 4.0),
+                    (26.0, 8.0),
+                    (26.0, 16.0),
+                    (16.0, 28.0),
+                    (6.0, 16.0),
+                    (6.0, 8.0),
+                ],
+                true,
+            );
+            poly(dl, &[(11.5, 16.0), (14.8, 19.5), (21.0, 12.5)], false);
+        }
+        CarbonIcon::Orbit => {
+            dl.stroke_circle(tx(16.0), ty(16.0), 10.5 * s, sw, color);
+            dl.stroke_circle(tx(16.0), ty(16.0), 4.5 * s, sw * 0.85, color);
+            dl.fill_circle(tx(23.5), ty(8.5), 2.5 * s, color);
         }
     }
-
-    let Some(path) = pb.finish() else {
-        return;
-    };
-    let scale = size / 32.0;
-    let xf = Transform::from_scale(scale, scale).post_translate(x, y);
-    let mut paint = Paint::default();
-    paint.set_color(color.to_skia());
-    paint.anti_alias = true;
-    let stroke = Stroke {
-        width: 2.0,
-        line_cap: LineCap::Square,
-        line_join: LineJoin::Miter,
-        ..Stroke::default()
-    };
-    pix.stroke_path(&path, &paint, &stroke, xf, None);
-}
-
-fn add_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32) {
-    pb.move_to(x, y);
-    pb.line_to(x + w, y);
-    pb.line_to(x + w, y + h);
-    pb.line_to(x, y + h);
-    pb.close();
 }
