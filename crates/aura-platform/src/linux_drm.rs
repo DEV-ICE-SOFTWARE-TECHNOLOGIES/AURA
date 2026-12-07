@@ -628,6 +628,74 @@ fn find_prop(props: &[(String, u32, u64)], wanted: &str) -> Option<u32> {
         .map(|(_, id, _)| *id)
 }
 
+fn find_prop_val(props: &[(String, u32, u64)], wanted: &str) -> Option<(u32, u64)> {
+    props
+        .iter()
+        .find(|(n, _, _)| n == wanted)
+        .map(|(_, id, val)| (*id, *val))
+}
+
+#[derive(Clone, Copy)]
+struct SavedPlaneState {
+    plane_id: u32,
+    prop_fb_id: u32,
+    prop_crtc_id: u32,
+    prop_src_x: u32,
+    prop_src_y: u32,
+    prop_src_w: u32,
+    prop_src_h: u32,
+    prop_crtc_x: u32,
+    prop_crtc_y: u32,
+    prop_crtc_w: u32,
+    prop_crtc_h: u32,
+    fb_id: u64,
+    crtc_id: u64,
+    src_x: u64,
+    src_y: u64,
+    src_w: u64,
+    src_h: u64,
+    crtc_x: u64,
+    crtc_y: u64,
+    crtc_w: u64,
+    crtc_h: u64,
+}
+
+fn capture_plane_state(plane_id: u32, pprops: &[(String, u32, u64)]) -> Option<SavedPlaneState> {
+    let (prop_fb_id, fb_id) = find_prop_val(pprops, "FB_ID")?;
+    let (prop_crtc_id, crtc_id) = find_prop_val(pprops, "CRTC_ID")?;
+    let (prop_src_x, src_x) = find_prop_val(pprops, "SRC_X")?;
+    let (prop_src_y, src_y) = find_prop_val(pprops, "SRC_Y")?;
+    let (prop_src_w, src_w) = find_prop_val(pprops, "SRC_W")?;
+    let (prop_src_h, src_h) = find_prop_val(pprops, "SRC_H")?;
+    let (prop_crtc_x, crtc_x) = find_prop_val(pprops, "CRTC_X")?;
+    let (prop_crtc_y, crtc_y) = find_prop_val(pprops, "CRTC_Y")?;
+    let (prop_crtc_w, crtc_w) = find_prop_val(pprops, "CRTC_W")?;
+    let (prop_crtc_h, crtc_h) = find_prop_val(pprops, "CRTC_H")?;
+    Some(SavedPlaneState {
+        plane_id,
+        prop_fb_id,
+        prop_crtc_id,
+        prop_src_x,
+        prop_src_y,
+        prop_src_w,
+        prop_src_h,
+        prop_crtc_x,
+        prop_crtc_y,
+        prop_crtc_w,
+        prop_crtc_h,
+        fb_id,
+        crtc_id,
+        src_x,
+        src_y,
+        src_w,
+        src_h,
+        crtc_x,
+        crtc_y,
+        crtc_w,
+        crtc_h,
+    })
+}
+
 struct DumbBuffer {
     handle: u32,
     fb_id: u32,
@@ -668,6 +736,7 @@ struct DrmKmsBackend {
     front_idx: usize,
     atomic: Option<AtomicProps>,
     saved_fb_id: u32,
+    saved_planes: Vec<SavedPlaneState>,
     handoff: Option<DrmMasterHandoff>,
     modeset_done: bool,
     format_name: &'static str,
@@ -814,10 +883,13 @@ impl DrmKmsBackend {
         }
         let crtc_idx = crtcs.iter().position(|&c| c == crtc_id).unwrap_or(0);
 
-        // Probe primary plane & native supported FourCC formats.
-        // Prefer the plane already scanning out on this CRTC so we also capture saved_fb_id for clean handback.
+        // Probe primary plane, native supported FourCC formats, AND all active planes on this CRTC.
+        // Modern dual-pipe DPUs (e.g. exynos-drm / QHD+ split scanout) split left & right halves
+        // across plane-0 and plane-1; we must disable extra planes while AURA owns scanout and
+        // restore every plane's exact geometry on handback.
         let mut primary_plane_id = 0u32;
         let mut saved_fb_id = 0u32;
+        let mut saved_planes: Vec<SavedPlaneState> = Vec::new();
         let mut plane_formats: Vec<u32> = Vec::new();
         let mut fallback_plane_id = 0u32;
         let mut fallback_formats: Vec<u32> = Vec::new();
@@ -840,6 +912,12 @@ impl DrmKmsBackend {
                         continue;
                     }
                     let pprops = drm_obj_props(fd, pid, DRM_MODE_OBJECT_PLANE);
+                    if pl.crtc_id == crtc_id
+                        && pl.fb_id != 0
+                        && let Some(sp) = capture_plane_state(pid, &pprops)
+                    {
+                        saved_planes.push(sp);
+                    }
                     let is_primary = pprops
                         .iter()
                         .find(|(n, _, _)| n == "type")
@@ -851,13 +929,11 @@ impl DrmKmsBackend {
                     pl.format_type_ptr = fmts.as_mut_ptr() as u64;
                     if ioctl_ok(fd, DRM_IOCTL_MODE_GETPLANE, &mut pl).is_ok() {
                         let fmt_vec = fmts[..pl.count_format_types as usize].to_vec();
-                        if pl.crtc_id == crtc_id && pl.fb_id != 0 {
+                        if primary_plane_id == 0 && pl.crtc_id == crtc_id && pl.fb_id != 0 {
                             primary_plane_id = pid;
                             saved_fb_id = pl.fb_id;
                             plane_formats = fmt_vec;
-                            break;
-                        }
-                        if fallback_plane_id == 0 {
+                        } else if fallback_plane_id == 0 {
                             fallback_plane_id = pid;
                             fallback_formats = fmt_vec;
                         }
@@ -1003,6 +1079,7 @@ impl DrmKmsBackend {
             front_idx: 0,
             atomic,
             saved_fb_id,
+            saved_planes,
             handoff,
             modeset_done: false,
             format_name,
@@ -1096,11 +1173,12 @@ impl DrmKmsBackend {
         if let Some(a) = self.atomic {
             if !self.modeset_done {
                 // When taking over an already-active recovery CRTC, try a fast plane-only commit first
-                // so we avoid an unnecessary panel modeset flicker.
+                // so we avoid an unnecessary panel modeset flicker. Disable any extra overlay/split
+                // planes (e.g. exynos-drm right-half plane-1) in the same atomic commit.
                 if self.handoff.is_some() && self.saved_fb_id != 0 {
-                    let objs = [a.plane_id];
-                    let counts = [10u32];
-                    let props = [
+                    let mut objs = vec![a.plane_id];
+                    let mut counts = vec![10u32];
+                    let mut props = vec![
                         a.plane_fb_id,
                         a.plane_crtc_id,
                         a.plane_src_x,
@@ -1112,7 +1190,7 @@ impl DrmKmsBackend {
                         a.plane_crtc_w,
                         a.plane_crtc_h,
                     ];
-                    let vals = [
+                    let mut vals = vec![
                         u64::from(fb_id),
                         u64::from(self.crtc_id),
                         0u64,
@@ -1124,9 +1202,20 @@ impl DrmKmsBackend {
                         u64::from(self.width),
                         u64::from(self.height),
                     ];
+                    for sp in &self.saved_planes {
+                        if sp.plane_id == a.plane_id {
+                            continue;
+                        }
+                        objs.push(sp.plane_id);
+                        counts.push(2);
+                        props.push(sp.prop_fb_id);
+                        props.push(sp.prop_crtc_id);
+                        vals.push(0);
+                        vals.push(0);
+                    }
                     let mut fast_req = DrmModeAtomic {
                         flags: 0,
-                        count_objs: 1,
+                        count_objs: objs.len() as u32,
                         objs_ptr: objs.as_ptr() as u64,
                         count_props_ptr: counts.as_ptr() as u64,
                         props_ptr: props.as_ptr() as u64,
@@ -1141,9 +1230,9 @@ impl DrmKmsBackend {
                     }
                 }
 
-                let objs = [self.connector_id, self.crtc_id, a.plane_id];
-                let counts = [1u32, 2u32, 10u32];
-                let props = [
+                let mut objs = vec![self.connector_id, self.crtc_id, a.plane_id];
+                let mut counts = vec![1u32, 2u32, 10u32];
+                let mut props = vec![
                     a.conn_crtc_id,
                     a.crtc_mode_id,
                     a.crtc_active,
@@ -1158,7 +1247,7 @@ impl DrmKmsBackend {
                     a.plane_crtc_w,
                     a.plane_crtc_h,
                 ];
-                let vals = [
+                let mut vals = vec![
                     u64::from(self.crtc_id),
                     u64::from(a.mode_blob_id),
                     1u64,
@@ -1173,6 +1262,17 @@ impl DrmKmsBackend {
                     u64::from(self.width),
                     u64::from(self.height),
                 ];
+                for sp in &self.saved_planes {
+                    if sp.plane_id == a.plane_id {
+                        continue;
+                    }
+                    objs.push(sp.plane_id);
+                    counts.push(2);
+                    props.push(sp.prop_fb_id);
+                    props.push(sp.prop_crtc_id);
+                    vals.push(0);
+                    vals.push(0);
+                }
                 let mut req = DrmModeAtomic {
                     flags: DRM_MODE_ATOMIC_ALLOW_MODESET,
                     count_objs: objs.len() as u32,
@@ -1235,25 +1335,63 @@ impl Drop for DrmKmsBackend {
     fn drop(&mut self) {
         let fd = self.file.as_raw_fd();
 
-        // Restore recovery's previous scanout FB BEFORE removing AURA's dumb buffers,
-        // so the parent recovery never gets -EINVAL or a blank CRTC upon handback.
+        // Restore recovery's previous scanout plane(s) BEFORE removing AURA's dumb buffers,
+        // so single-plane AND split-scanout (dual-plane) recoveries resume cleanly upon handback.
         if self.saved_fb_id != 0 {
             if let Some(a) = self.atomic {
-                let objs = [a.plane_id];
-                let counts = [1u32];
-                let props = [a.plane_fb_id];
-                let vals = [u64::from(self.saved_fb_id)];
-                let mut req = DrmModeAtomic {
-                    flags: 0,
-                    count_objs: 1,
-                    objs_ptr: objs.as_ptr() as u64,
-                    count_props_ptr: counts.as_ptr() as u64,
-                    props_ptr: props.as_ptr() as u64,
-                    prop_values_ptr: vals.as_ptr() as u64,
-                    reserved: 0,
-                    user_data: 0,
-                };
-                let _ = ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req);
+                if !self.saved_planes.is_empty() {
+                    let mut objs = Vec::with_capacity(self.saved_planes.len());
+                    let mut counts = Vec::with_capacity(self.saved_planes.len());
+                    let mut props = Vec::with_capacity(self.saved_planes.len() * 10);
+                    let mut vals = Vec::with_capacity(self.saved_planes.len() * 10);
+                    for sp in &self.saved_planes {
+                        objs.push(sp.plane_id);
+                        counts.push(10u32);
+                        props.extend_from_slice(&[
+                            sp.prop_fb_id,
+                            sp.prop_crtc_id,
+                            sp.prop_src_x,
+                            sp.prop_src_y,
+                            sp.prop_src_w,
+                            sp.prop_src_h,
+                            sp.prop_crtc_x,
+                            sp.prop_crtc_y,
+                            sp.prop_crtc_w,
+                            sp.prop_crtc_h,
+                        ]);
+                        vals.extend_from_slice(&[
+                            sp.fb_id, sp.crtc_id, sp.src_x, sp.src_y, sp.src_w, sp.src_h,
+                            sp.crtc_x, sp.crtc_y, sp.crtc_w, sp.crtc_h,
+                        ]);
+                    }
+                    let mut req = DrmModeAtomic {
+                        flags: 0,
+                        count_objs: objs.len() as u32,
+                        objs_ptr: objs.as_ptr() as u64,
+                        count_props_ptr: counts.as_ptr() as u64,
+                        props_ptr: props.as_ptr() as u64,
+                        prop_values_ptr: vals.as_ptr() as u64,
+                        reserved: 0,
+                        user_data: 0,
+                    };
+                    let _ = ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req);
+                } else {
+                    let objs = [a.plane_id];
+                    let counts = [1u32];
+                    let props = [a.plane_fb_id];
+                    let vals = [u64::from(self.saved_fb_id)];
+                    let mut req = DrmModeAtomic {
+                        flags: 0,
+                        count_objs: 1,
+                        objs_ptr: objs.as_ptr() as u64,
+                        count_props_ptr: counts.as_ptr() as u64,
+                        props_ptr: props.as_ptr() as u64,
+                        prop_values_ptr: vals.as_ptr() as u64,
+                        reserved: 0,
+                        user_data: 0,
+                    };
+                    let _ = ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req);
+                }
             } else {
                 let mut conn = self.connector_id;
                 let mut crtc = DrmModeCrtc {
