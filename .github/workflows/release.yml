@@ -82,10 +82,12 @@ jobs:
       - name: Build static ARM64 binary (with embedded AuraBridge.dex)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          AURA_REQUIRE_EMBEDDED_DEX: "1"
         run: |
           cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
           mkdir -p dist
           cp target/aarch64-unknown-linux-musl/release/aura dist/aura-arm64
+          grep -a -q "Ldev/ice/aura/AuraBridge;" dist/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from dist/aura-arm64!" && exit 1)
           ls -lh dist/aura-arm64
 
       - name: Package dual-mode flashable ZIP (VYYMMXX)
@@ -269,14 +271,13 @@ jobs:
 
       - name: Trigger automatic rebuilds across all AURA-powered repos
         env:
-          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          DISPATCH_TOKEN: ${{ secrets.AURA_DISPATCH || secrets.DISPATCH_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           SELF_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
           if [ -z "$DISPATCH_TOKEN" ]; then
-            echo "[info] DISPATCH_TOKEN secret is not configured; skipping cross-repo auto-update dispatch."
-            echo "[info] Add a GitHub PAT with 'repo' + 'workflow' scope as repo secret DISPATCH_TOKEN to enable zero-touch downstream rebuilds."
+            echo "[info] AURA_DISPATCH / DISPATCH_TOKEN secret is not configured; skipping cross-repo auto-update dispatch."
             exit 0
           fi
           python3 - << 'PY'

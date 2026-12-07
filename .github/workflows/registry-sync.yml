@@ -34,7 +34,7 @@ jobs:
 
       - name: Discover active AURA-powered repos & prune dead entries
         env:
-          GITHUB_TOKEN: ${{ secrets.DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.AURA_DISPATCH || secrets.DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           EXTRA="${{ github.event.inputs.extra_repo || github.event.client_payload.repo || '' }}"
           python3 scripts/sync_registry.py \

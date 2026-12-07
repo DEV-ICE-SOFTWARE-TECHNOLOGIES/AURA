@@ -55,9 +55,11 @@ jobs:
       - name: Build static aarch64 binary (with embedded AuraBridge.dex)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          AURA_REQUIRE_EMBEDDED_DEX: "1"
         run: |
           cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
           cp target/aarch64-unknown-linux-musl/release/aura target/aura-arm64
+          grep -a -q "Ldev/ice/aura/AuraBridge;" target/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from target/aura-arm64!" && exit 1)
           ls -lh target/aura-arm64
       - name: Package dual-mode flashable ZIP (AURA-Universal-Installer-arm64.zip)
         run: |
