@@ -163,6 +163,15 @@ impl AndroidBridgeDisplay {
         self.stdin.flush()?;
         let mut ack = [0u8; 1];
         self.stdout.read_exact(&mut ack)?;
+        if ack[0] != b'K' {
+            let mut rest = String::new();
+            let _ = self.stdout.read_line(&mut rest);
+            return Err(PlatformError::Display(format!(
+                "AuraBridge error: {}{}",
+                ack[0] as char,
+                rest.trim()
+            )));
+        }
         Ok(())
     }
 

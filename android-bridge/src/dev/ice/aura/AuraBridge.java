@@ -70,7 +70,6 @@ public final class AuraBridge {
     private static final Paint sStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint sTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private static final RectF sArcRect = new RectF();
-    private static final Path sPolyPath = new Path();
     private static final Paint.FontMetrics sFontMetrics = new Paint.FontMetrics();
 
     static {
@@ -429,18 +428,18 @@ public final class AuraBridge {
                         pos = len;
                         break;
                     }
-                    sPolyPath.rewind();
+                    Path polyPath = new Path();
                     for (int i = 0; i < count; i++) {
                         float px = readFloatLE(buf, pos);
                         float py = readFloatLE(buf, pos + 4);
                         pos += 8;
-                        if (i == 0) sPolyPath.moveTo(px, py);
-                        else sPolyPath.lineTo(px, py);
+                        if (i == 0) polyPath.moveTo(px, py);
+                        else polyPath.lineTo(px, py);
                     }
-                    if (closed) sPolyPath.close();
+                    if (closed) polyPath.close();
                     sStrokePaint.setStrokeWidth(sw);
                     sStrokePaint.setColor(col);
-                    canvas.drawPath(sPolyPath, sStrokePaint);
+                    canvas.drawPath(polyPath, sStrokePaint);
                     break;
                 }
                 default:
@@ -513,6 +512,7 @@ public final class AuraBridge {
             BufferedInputStream in = new BufferedInputStream(System.in, 65536);
             byte[] header = new byte[5];
             byte[] dlBuf = new byte[65536];
+            boolean useHardwareCanvas = true;
             int cmd;
             while ((cmd = in.read()) != -1) {
                 if (cmd == 'D') {
@@ -525,15 +525,24 @@ public final class AuraBridge {
                         }
                         readFully(in, dlBuf, dlLen);
                         Canvas canvas = null;
-                        try {
-                            canvas = surface.lockHardwareCanvas();
-                        } catch (Throwable ignored) {}
+                        if (useHardwareCanvas) {
+                            try {
+                                canvas = surface.lockHardwareCanvas();
+                            } catch (Throwable hwErr) {
+                                System.err.println("AuraBridge: lockHardwareCanvas failed, falling back to software Canvas: " + hwErr);
+                                System.err.flush();
+                                useHardwareCanvas = false;
+                            }
+                        }
                         if (canvas == null) {
                             canvas = surface.lockCanvas(null);
                         }
                         if (canvas != null) {
-                            replayDisplayList(canvas, dlBuf, dlLen, rotIdx, w, h);
-                            surface.unlockCanvasAndPost(canvas);
+                            try {
+                                replayDisplayList(canvas, dlBuf, dlLen, rotIdx, w, h);
+                            } finally {
+                                surface.unlockCanvasAndPost(canvas);
+                            }
                         }
                     }
                     out.write('K');
@@ -568,6 +577,8 @@ public final class AuraBridge {
                 }
             }
         } catch (Throwable t) {
+            t.printStackTrace(System.err);
+            System.err.flush();
             try {
                 System.out.println("ERR " + t.getClass().getSimpleName() + ": " + t.getMessage());
                 System.out.flush();
