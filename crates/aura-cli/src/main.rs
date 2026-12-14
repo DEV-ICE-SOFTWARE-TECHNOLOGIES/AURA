@@ -570,6 +570,14 @@ mod live_linux {
                     }
                     continue;
                 }
+            } else if app.screensaver_enabled {
+                if elapsed >= Duration::from_millis(100) {
+                    let dt = elapsed.as_secs_f32();
+                    last_tick = now;
+                    if app.tick(dt) {
+                        dirty = true;
+                    }
+                }
             } else {
                 last_tick = now;
             }
@@ -662,6 +670,12 @@ mod live_linux {
         };
         rt.snapshot_count = snaps.len();
         rt.latest_snapshot_id = snaps.last().map(|s| s.id.clone());
+
+        if let Ok(raw) = std::fs::read_to_string(AURAD_STATE_PATH)
+            && let Ok(state) = serde_json::from_str::<TakeoverState>(&raw)
+        {
+            rt.aura_su_manager_active = state.sole_manager;
+        }
 
         (schema, rt)
     }

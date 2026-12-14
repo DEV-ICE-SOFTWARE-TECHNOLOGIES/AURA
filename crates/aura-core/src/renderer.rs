@@ -147,6 +147,11 @@ pub fn render_shell_to_display_list(
         render_exit_confirm_modal(dl, app, pal, &mut hits);
     }
 
+    // 7a. IBM Carbon "USE AURA SU MANAGER?" Modal (shown when opening Root tab under another root app)
+    if app.su_manager_modal_anim.value() > 0.01 {
+        render_su_manager_modal(dl, app, pal, &mut hits);
+    }
+
     // 7b. IBM Carbon Root / Rollback Confirmation Modal
     if app.root_confirm_anim.value() > 0.01 {
         render_root_confirm_modal(dl, app, pal, &mut hits);
@@ -198,11 +203,14 @@ fn render_exit_confirm_modal(
     pal: Palette,
     hits: &mut Vec<(Rect, UiAction)>,
 ) {
-    let k = app.exit_confirm_anim.value().clamp(0.0, 1.0);
+    let ss = app.screensaver_choreo.value().clamp(0.0, 1.0);
+    let (_, ss_alpha) = part_curve(ss, 0);
+    let k = app.exit_confirm_anim.value().clamp(0.0, 1.0) * ss_alpha;
     if k <= 0.01 {
         return;
     }
-    if app.exit_confirm_open {
+    let interactive = app.exit_confirm_open && !app.screensaver_active && ss < 0.25;
+    if interactive {
         // Block background taps while modal is active
         hits.clear();
     }
@@ -230,7 +238,7 @@ fn render_exit_confirm_modal(
         (216.0 * dp).round()
     };
     let mx = ((w - modal_w) * 0.5).round();
-    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp);
+    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp) + ss * (32.0 * dp);
     let card = Rect::new(mx, my, modal_w, modal_h);
 
     let bg = if app.theme.is_dark() {
@@ -314,7 +322,7 @@ fn render_exit_confirm_modal(
     let confirm_rect = Rect::new(card.x + half_w, btn_y, card.w - half_w, btn_h);
     let modal_clip = (0.0, h);
 
-    if app.exit_confirm_open {
+    if interactive {
         draw_carbon_button(
             dl,
             app,
@@ -1592,20 +1600,167 @@ fn badge_colors(tone: BadgeTone, pal: Palette) -> (Rgba, Rgba) {
     }
 }
 
+fn render_su_manager_modal(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let ss = app.screensaver_choreo.value().clamp(0.0, 1.0);
+    let (_, ss_alpha) = part_curve(ss, 0);
+    let k = app.su_manager_modal_anim.value().clamp(0.0, 1.0) * ss_alpha;
+    if k <= 0.01 {
+        return;
+    }
+    let interactive = app.su_manager_modal_open && !app.screensaver_active && ss < 0.25;
+    if interactive {
+        hits.clear();
+    }
+
+    let m = app.metrics;
+    let dp = m.dp;
+    let w = m.width as f32;
+    let h = m.height as f32;
+    let s = app.strings();
+
+    // Translucent dark Carbon modal scrim
+    dl.fill_rect(
+        Rect::new(0.0, 0.0, w, h),
+        alpha_scale(ibm::GRAY_100.with_alpha(198), k),
+    );
+
+    let modal_w = (w - 36.0 * dp).min(420.0 * dp);
+    let modal_h = (232.0 * dp).round();
+    let mx = ((w - modal_w) * 0.5).round();
+    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp) + ss * (32.0 * dp);
+    let card = Rect::new(mx, my, modal_w, modal_h);
+
+    let bg = if app.theme.is_dark() {
+        ibm::GRAY_90
+    } else {
+        ibm::WHITE
+    };
+    dl.fill_rect(card, alpha_scale(bg, k));
+    dl.stroke_rect(
+        card,
+        (1.0 * dp).max(1.0),
+        alpha_scale(pal.border_strong, k * 0.9),
+    );
+    // Crisp 3dp IBM Blue 60 accent rail along top edge
+    dl.fill_rect(
+        Rect::new(card.x, card.y, card.w, (3.0 * dp).round()),
+        alpha_scale(pal.interactive, k),
+    );
+
+    let pad = 20.0 * dp;
+    let isz = (18.0 * dp).round();
+    draw_icon(
+        dl,
+        CarbonIcon::Shield,
+        card.x + pad,
+        card.y + 20.0 * dp,
+        isz,
+        alpha_scale(pal.interactive, k),
+    );
+    dl.draw_text(
+        s.su_manager_modal_eyebrow,
+        card.x + pad + isz + 10.0 * dp,
+        card.y + 22.0 * dp,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.interactive, k),
+    );
+
+    dl.draw_text(
+        &truncate_to_width(
+            s.su_manager_modal_title,
+            FontFace::PlexSansLight,
+            (22.0 * dp).round(),
+            card.w - pad * 2.0,
+        ),
+        card.x + pad,
+        card.y + 52.0 * dp,
+        FontFace::PlexSansLight,
+        (22.0 * dp).round(),
+        alpha_scale(pal.text_primary, k),
+    );
+
+    let method = app.root_schema.capabilities.display_root_method();
+    let body = format!(
+        "{}{method}{}",
+        s.su_manager_modal_body_prefix, s.su_manager_modal_body_suffix
+    );
+    draw_text_wrapped_dl(
+        dl,
+        &body,
+        card.x + pad,
+        card.y + 88.0 * dp,
+        card.w - pad * 2.0,
+        FontFace::PlexSansRegular,
+        (13.5 * dp).round(),
+        alpha_scale(pal.text_secondary, k),
+        Some(4),
+    );
+
+    // Authentic IBM Carbon Modal flush 50/50 footer buttons (identical to CONFIRM EXIT)
+    let btn_h = (52.0 * dp).round();
+    let btn_y = card.y + card.h - btn_h;
+    let half_w = (card.w * 0.5).floor();
+    let cancel_rect = Rect::new(card.x, btn_y, half_w, btn_h);
+    let confirm_rect = Rect::new(card.x + half_w, btn_y, card.w - half_w, btn_h);
+    let modal_clip = (0.0, h);
+
+    if interactive {
+        draw_carbon_button(
+            dl,
+            app,
+            cancel_rect,
+            s.cancel,
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.button_secondary, k),
+            alpha_scale(pal.layer_hover, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::CancelSuManagerTakeover,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            confirm_rect,
+            s.su_manager_confirm,
+            CarbonIcon::Shield,
+            alpha_scale(pal.interactive, k),
+            alpha_scale(pal.interactive_hover, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::ConfirmSuManagerTakeover,
+        );
+    }
+}
+
 fn render_root_confirm_modal(
     dl: &mut DisplayList,
     app: &AuraApp,
     pal: Palette,
     hits: &mut Vec<(Rect, UiAction)>,
 ) {
-    let k = app.root_confirm_anim.value().clamp(0.0, 1.0);
+    let ss = app.screensaver_choreo.value().clamp(0.0, 1.0);
+    let (_, ss_alpha) = part_curve(ss, 0);
+    let k = app.root_confirm_anim.value().clamp(0.0, 1.0) * ss_alpha;
     if k <= 0.01 {
         return;
     }
     let Some((_, title, prompt)) = &app.pending_confirm_action else {
         return;
     };
-    hits.clear();
+    let interactive = !app.screensaver_active && ss < 0.25;
+    if interactive {
+        hits.clear();
+    }
 
     let m = app.metrics;
     let dp = m.dp;
@@ -1621,7 +1776,7 @@ fn render_root_confirm_modal(
     let modal_w = (w - 36.0 * dp).min(420.0 * dp);
     let modal_h = (224.0 * dp).round();
     let mx = ((w - modal_w) * 0.5).round();
-    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp);
+    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp) + ss * (32.0 * dp);
     let card = Rect::new(mx, my, modal_w, modal_h);
 
     let bg = if app.theme.is_dark() {
@@ -1692,34 +1847,36 @@ fn render_root_confirm_modal(
     let confirm_rect = Rect::new(card.x + half_w, btn_y, card.w - half_w, btn_h);
     let modal_clip = (0.0, h);
 
-    draw_carbon_button(
-        dl,
-        app,
-        cancel_rect,
-        s.cancel,
-        CarbonIcon::ArrowRight,
-        alpha_scale(pal.button_secondary, k),
-        alpha_scale(pal.layer_hover, k),
-        alpha_scale(pal.text_on_color, k),
-        dp,
-        modal_clip,
-        hits,
-        UiAction::CancelConfirmSettingAction,
-    );
-    draw_carbon_button(
-        dl,
-        app,
-        confirm_rect,
-        s.confirm_action_btn,
-        CarbonIcon::Checkmark,
-        alpha_scale(pal.interactive, k),
-        alpha_scale(pal.interactive_hover, k),
-        alpha_scale(pal.text_on_color, k),
-        dp,
-        modal_clip,
-        hits,
-        UiAction::ConfirmSettingAction,
-    );
+    if interactive {
+        draw_carbon_button(
+            dl,
+            app,
+            cancel_rect,
+            s.cancel,
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.button_secondary, k),
+            alpha_scale(pal.layer_hover, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::CancelConfirmSettingAction,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            confirm_rect,
+            s.confirm_action_btn,
+            CarbonIcon::Checkmark,
+            alpha_scale(pal.interactive, k),
+            alpha_scale(pal.interactive_hover, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::ConfirmSettingAction,
+        );
+    }
 }
 
 fn render_root(
@@ -1759,6 +1916,68 @@ fn render_root(
         dp,
         hdr_k * ss_alpha,
     );
+
+    // Custom Recovery: SU / Root management requires booted Android — show clean empty notice.
+    if schema.context == ExecutionContext::CustomRecovery {
+        let nk = stagger_progress(vt, 1, 0.04, 0.50, IbmCurve::ExpressiveEntrance) * ss_alpha;
+        let card_h = (156.0 * dp).round();
+        let r = Rect::new(x0 + part_l, y, cw, card_h);
+        if nk > 0.01 && is_visible(r, clip) {
+            dl.fill_rect(r, alpha_scale(card_bg, nk));
+            dl.stroke_rect(r, (1.0 * dp).max(1.0), alpha_scale(pal.border_subtle, nk));
+            dl.fill_rect(
+                Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                alpha_scale(pal.support_warning, nk),
+            );
+            let isz = (18.0 * dp).round();
+            draw_icon(
+                dl,
+                CarbonIcon::Shield,
+                r.x + 18.0 * dp,
+                r.y + 18.0 * dp,
+                isz,
+                alpha_scale(pal.support_warning, nk),
+            );
+            dl.draw_text(
+                s.root_recovery_eyebrow,
+                r.x + 18.0 * dp + isz + 10.0 * dp,
+                r.y + 20.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.support_warning, nk),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    s.root_recovery_title,
+                    FontFace::PlexSansLight,
+                    (19.0 * dp).round(),
+                    r.w - 36.0 * dp,
+                ),
+                r.x + 18.0 * dp,
+                r.y + 48.0 * dp,
+                FontFace::PlexSansLight,
+                (19.0 * dp).round(),
+                alpha_scale(pal.text_primary, nk),
+            );
+            draw_text_wrapped_dl(
+                dl,
+                s.root_recovery_body,
+                r.x + 18.0 * dp,
+                r.y + 82.0 * dp,
+                r.w - 36.0 * dp,
+                FontFace::PlexSansRegular,
+                (13.0 * dp).round(),
+                alpha_scale(pal.text_secondary, nk),
+                Some(3),
+            );
+        }
+        return (y + card_h + pad) - (vp.y - scroll_y);
+    }
+
+    // Companion mode under another Android root manager: keep Root tab empty until user confirms takeover.
+    if app.root_requires_manager_takeover() {
+        return (y + pad) - (vp.y - scroll_y);
+    }
 
     // 1. Capability summary strip (Backend/Version, Context, KMI/GKI 2.0)
     let sum_cols = if m.grid_cols >= 3 { 3 } else { 2 };

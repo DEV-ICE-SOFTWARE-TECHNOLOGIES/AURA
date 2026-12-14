@@ -72,6 +72,29 @@ pub struct RootCapabilities {
     pub is_gki2: bool,
 }
 
+impl RootCapabilities {
+    /// Human-readable name of the active root method (e.g. `"KernelSU-Next"`, `"Magisk"`).
+    pub fn display_root_method(&self) -> &'static str {
+        match self.variant {
+            Some(RootVariant::KernelSuNext) => "KernelSU-Next",
+            Some(RootVariant::SukiSuUltra) => "SukiSU Ultra",
+            Some(RootVariant::KernelSuOfficial) => "KernelSU",
+            Some(RootVariant::KitsuneMask) => "Kitsune Mask",
+            Some(RootVariant::MagiskCanary) => "Magisk Canary",
+            Some(RootVariant::MagiskAlpha) => "Magisk Alpha",
+            Some(RootVariant::MagiskOfficial) => "Magisk",
+            Some(RootVariant::APatch) => "APatch",
+            Some(RootVariant::RecoveryOffline) => "Recovery",
+            Some(RootVariant::Unrooted) | None => match self.family {
+                Some(RootFamily::KernelSu) => "KernelSU",
+                Some(RootFamily::Magisk) => "Magisk",
+                Some(RootFamily::APatch) => "APatch",
+                Some(RootFamily::None) | None => "Root",
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingAvailability {
@@ -262,6 +285,9 @@ pub struct RuntimeControlState {
     pub webui_enabled: bool,
     pub webui_port: u16,
     pub webui_token_preview: String,
+    /// True once AURA is the active sole SU manager (legacy root manager apps replaced).
+    #[serde(default)]
+    pub aura_su_manager_active: bool,
 }
 
 impl Default for RuntimeControlState {
@@ -279,6 +305,7 @@ impl Default for RuntimeControlState {
             webui_enabled: false,
             webui_port: 8484,
             webui_token_preview: "Not generated (0600 FBE)".into(),
+            aura_su_manager_active: false,
         }
     }
 }
@@ -299,6 +326,7 @@ impl RuntimeControlState {
             webui_enabled: false,
             webui_port: 8484,
             webui_token_preview: "A9****F2 (0600 FBE)".into(),
+            aura_su_manager_active: true,
         }
     }
 }

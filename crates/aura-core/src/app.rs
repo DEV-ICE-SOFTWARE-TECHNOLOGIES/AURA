@@ -102,6 +102,8 @@ pub enum UiAction {
     RequestExit,
     CancelExit,
     ConfirmExit,
+    CancelSuManagerTakeover,
+    ConfirmSuManagerTakeover,
 }
 
 /// Side-effect emitted to the platform runtime loop after handling input or a frame tick.
@@ -180,6 +182,9 @@ pub struct AuraApp {
     /// IBM Carbon Exit Confirmation Modal ("Sicher ist Sicher").
     pub exit_confirm_open: bool,
     pub exit_confirm_anim: Tween,
+    /// IBM Carbon "USE AURA SU MANAGER?" modal when opening Root tab under another root app.
+    pub su_manager_modal_open: bool,
+    pub su_manager_modal_anim: Tween,
     /// Active multi-step AURA Universal Installer session (ROMs, Mods, Systemless Modules).
     pub installer: Option<InstallerSession>,
     /// AURA Online Hub ecosystem projects (auto-synced from `registry/registry.tsv`).
@@ -264,6 +269,8 @@ impl AuraApp {
             pending_haptics: Vec::new(),
             exit_confirm_open: false,
             exit_confirm_anim: Tween::settled(0.0),
+            su_manager_modal_open: false,
+            su_manager_modal_anim: Tween::settled(0.0),
             installer: None,
             hub_projects: default_hub_projects(),
             hub_synced_online: false,
@@ -315,6 +322,12 @@ impl AuraApp {
         }
         if !res.message.is_empty() {
             self.status_banner = Some(res.message);
+        }
+        if res.applied && res.key == "aura.takeover.replace_managers" {
+            self.runtime_state.aura_su_manager_active = true;
+            if self.active_tab != NavTab::Root {
+                self.switch_tab(NavTab::Root);
+            }
         }
         self.emit_sound(if res.applied {
             SoundCue::ActionConfirm
@@ -458,6 +471,7 @@ impl AuraApp {
             || self.screensaver_active
             || self.screensaver_choreo.is_active()
             || self.exit_confirm_anim.is_active()
+            || self.su_manager_modal_anim.is_active()
             || self.root_confirm_anim.is_active()
             || self
                 .installer
@@ -530,6 +544,42 @@ impl AuraApp {
         }
     }
 
+    /// True when AURA is running in Android under another root manager app
+    /// (KernelSU-Next, Magisk, APatch, etc.) and has not yet taken control as sole SU manager.
+    pub fn root_requires_manager_takeover(&self) -> bool {
+        matches!(
+            self.root_schema.context,
+            ExecutionContext::BootedAndroid | ExecutionContext::LocalhostWebUi
+        ) && !self.runtime_state.aura_su_manager_active
+            && self
+                .root_schema
+                .capabilities
+                .family
+                .is_some_and(|f| f != crate::RootFamily::None)
+    }
+
+    /// Open the "USE AURA SU MANAGER?" confirmation modal before revealing Root tab controls.
+    pub fn request_su_manager_modal(&mut self) {
+        if !self.su_manager_modal_open {
+            self.su_manager_modal_open = true;
+            self.pressed_action = None;
+            self.su_manager_modal_anim
+                .start(1.0, 0.20, IbmCurve::ExpressiveEntrance);
+            self.emit_sound(SoundCue::TouchPluck);
+        }
+    }
+
+    /// Dismiss the "USE AURA SU MANAGER?" modal smoothly.
+    pub fn cancel_su_manager_modal(&mut self) {
+        if self.su_manager_modal_open {
+            self.su_manager_modal_open = false;
+            self.pressed_action = None;
+            self.su_manager_modal_anim
+                .start(0.0, 0.16, IbmCurve::ProductiveStandard);
+            self.emit_sound(SoundCue::NavBack);
+        }
+    }
+
     /// Request the IBM Carbon Confirmation Modal for a critical root/rollback action.
     pub fn request_root_confirm_modal(&mut self, key: String, title: String, prompt: String) {
         self.pending_confirm_action = Some((key, title, prompt));
@@ -556,7 +606,7 @@ impl AuraApp {
         let mut changed = false;
 
         // Track idle time for automatic playful IBM Kinetic Screensaver
-        // (Paused while an installation is actively executing or Exit Modal is open)
+        // (Allowed over modal dialogs; only paused while splash, showcase, or an installer executes)
         let install_busy = self
             .installer
             .as_ref()
@@ -565,8 +615,6 @@ impl AuraApp {
             && !self.splash.active
             && !self.screensaver_active
             && !self.kinetic.showcase_fullscreen
-            && !self.exit_confirm_open
-            && self.pending_confirm_action.is_none()
             && !install_busy
         {
             self.idle_seconds += dt;
@@ -578,6 +626,7 @@ impl AuraApp {
 
         changed |= self.screensaver_choreo.advance(dt);
         changed |= self.exit_confirm_anim.advance(dt);
+        changed |= self.su_manager_modal_anim.advance(dt);
         changed |= self.root_confirm_anim.advance(dt);
         changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
 
@@ -702,14 +751,6 @@ impl AuraApp {
                         .start(0.0, 0.58, IbmCurve::ExpressiveStandard);
                     self.emit_sound(SoundCue::ScreensaverWake);
                 } else {
-                    if self.exit_confirm_open {
-                        self.exit_confirm_open = false;
-                        self.exit_confirm_anim = Tween::settled(0.0);
-                    }
-                    if self.pending_confirm_action.is_some() {
-                        self.pending_confirm_action = None;
-                        self.root_confirm_anim = Tween::settled(0.0);
-                    }
                     self.enter_screensaver();
                 }
                 return FrameOutcome::Redraw;
@@ -796,7 +837,10 @@ impl AuraApp {
                     self.pressed_action = None;
                 }
                 self.touch_last_pos = Some((x, y));
-                if self.exit_confirm_open || self.pending_confirm_action.is_some() {
+                if self.exit_confirm_open
+                    || self.su_manager_modal_open
+                    || self.pending_confirm_action.is_some()
+                {
                     return FrameOutcome::Idle;
                 }
                 if self.touch_dragging
@@ -833,6 +877,9 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::Back) => {
                 if self.exit_confirm_open {
                     self.cancel_exit_modal();
+                    FrameOutcome::Redraw
+                } else if self.su_manager_modal_open {
+                    self.cancel_su_manager_modal();
                     FrameOutcome::Redraw
                 } else if self.pending_confirm_action.is_some() {
                     self.cancel_root_confirm_modal();
@@ -887,7 +934,9 @@ impl AuraApp {
 
         match action {
             UiAction::SelectTab(tab) => {
-                if self.active_tab == tab {
+                if tab == NavTab::Root && self.root_requires_manager_takeover() {
+                    self.request_su_manager_modal();
+                } else if self.active_tab == tab {
                     self.emit_sound(SoundCue::TouchPluck);
                 } else {
                     self.switch_tab(tab);
@@ -1357,6 +1406,23 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::ConfirmExit => FrameOutcome::Exit,
+            UiAction::CancelSuManagerTakeover => {
+                self.cancel_su_manager_modal();
+                FrameOutcome::Redraw
+            }
+            UiAction::ConfirmSuManagerTakeover => {
+                self.su_manager_modal_open = false;
+                self.pressed_action = None;
+                self.su_manager_modal_anim
+                    .start(0.0, 0.16, IbmCurve::ProductiveStandard);
+                self.emit_sound(SoundCue::ActionConfirm);
+                let method = self.root_schema.capabilities.display_root_method();
+                self.status_banner = Some(format!("Taking control over {method}..."));
+                FrameOutcome::ApplyRootSetting {
+                    key: "aura.takeover.replace_managers".into(),
+                    value: SettingValue::Trigger,
+                }
+            }
         }
     }
 
@@ -1590,6 +1656,139 @@ mod tests {
         let inst = app.installer.as_ref().unwrap();
         assert_eq!(inst.step, InstallerStep::Completed);
         assert!(inst.succeeded);
+        assert!(app.render_into_cached().is_some());
+    }
+
+    #[test]
+    fn root_tab_prompts_su_manager_modal_under_other_root_app_and_unlocks_on_confirm() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.root_schema.context = ExecutionContext::BootedAndroid;
+        app.root_schema.capabilities.family = Some(crate::RootFamily::KernelSu);
+        app.root_schema.capabilities.variant = Some(crate::RootVariant::KernelSuNext);
+        app.runtime_state.aura_su_manager_active = false;
+        assert!(app.root_requires_manager_takeover());
+        assert_eq!(
+            app.root_schema.capabilities.display_root_method(),
+            "KernelSU-Next"
+        );
+
+        // Render initial overview so nav hit regions exist
+        let _ = app.render_display_list();
+        let root_nav = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::SelectTab(NavTab::Root))
+            .expect("Root tab hit region")
+            .0;
+
+        // Tapping Root tab opens USE AURA SU MANAGER? modal without switching to Root tab
+        app.handle_event(InputEvent::TouchUp {
+            x: (root_nav.x + root_nav.w * 0.5) as i32,
+            y: (root_nav.y + root_nav.h * 0.5) as i32,
+        });
+        assert!(app.su_manager_modal_open);
+        assert_eq!(app.active_tab, NavTab::Overview);
+
+        for _ in 0..8 {
+            app.tick(0.04);
+        }
+        let _ = app.render_display_list();
+        let cancel_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::CancelSuManagerTakeover)
+            .expect("cancel hit region")
+            .0;
+        let confirm_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ConfirmSuManagerTakeover)
+            .expect("confirm hit region")
+            .0;
+
+        // Cancel dismisses modal cleanly and stays on Overview
+        app.handle_event(InputEvent::TouchUp {
+            x: (cancel_rect.x + cancel_rect.w * 0.5) as i32,
+            y: (cancel_rect.y + cancel_rect.h * 0.5) as i32,
+        });
+        assert!(!app.su_manager_modal_open);
+        assert_eq!(app.active_tab, NavTab::Overview);
+
+        // Re-open and confirm -> triggers aura.takeover.replace_managers
+        app.request_su_manager_modal();
+        for _ in 0..8 {
+            app.tick(0.04);
+        }
+        let _ = app.render_display_list();
+        let outcome = app.handle_event(InputEvent::TouchUp {
+            x: (confirm_rect.x + confirm_rect.w * 0.5) as i32,
+            y: (confirm_rect.y + confirm_rect.h * 0.5) as i32,
+        });
+        assert_eq!(
+            outcome,
+            FrameOutcome::ApplyRootSetting {
+                key: "aura.takeover.replace_managers".into(),
+                value: SettingValue::Trigger,
+            }
+        );
+        assert!(!app.su_manager_modal_open);
+
+        // Applying successful takeover unlocks Root tab and switches to it
+        app.apply_setting_result(SettingApplyResult {
+            key: "aura.takeover.replace_managers".into(),
+            applied: true,
+            requires_reboot: false,
+            message: "AURA is now sole root manager".into(),
+            updated_schema: None,
+        });
+        assert!(app.runtime_state.aura_su_manager_active);
+        assert!(!app.root_requires_manager_takeover());
+        assert_eq!(app.active_tab, NavTab::Root);
+    }
+
+    #[test]
+    fn root_tab_in_recovery_renders_boot_into_android_notice() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.root_schema.context = ExecutionContext::CustomRecovery;
+        app.runtime_state.aura_su_manager_active = false;
+        assert!(!app.root_requires_manager_takeover());
+
+        app.switch_tab(NavTab::Root);
+        assert_eq!(app.active_tab, NavTab::Root);
+        assert!(!app.su_manager_modal_open);
+        assert!(app.render_into_cached().is_some());
+    }
+
+    #[test]
+    fn screensaver_activates_while_exit_or_su_manager_modal_is_open() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.screensaver_enabled = true;
+        app.screensaver_timeout_sec = 5.0;
+
+        // Open CONFIRM EXIT modal and let idle timer elapse -> screensaver activates!
+        app.request_exit_modal();
+        assert!(app.exit_confirm_open);
+        for _ in 0..80 {
+            app.tick(0.08);
+        }
+        assert!(app.screensaver_active);
+        assert!(app.exit_confirm_open);
+        assert!(app.render_into_cached().is_some());
+
+        // Waking restores UI with modal still intact
+        app.handle_event(InputEvent::TouchDown { x: 400, y: 800 });
+        assert!(!app.screensaver_active);
+        assert!(app.exit_confirm_open);
+
+        // Same for USE AURA SU MANAGER? modal
+        app.cancel_exit_modal();
+        app.request_su_manager_modal();
+        assert!(app.su_manager_modal_open);
+        for _ in 0..80 {
+            app.tick(0.08);
+        }
+        assert!(app.screensaver_active);
+        assert!(app.su_manager_modal_open);
         assert!(app.render_into_cached().is_some());
     }
 }
