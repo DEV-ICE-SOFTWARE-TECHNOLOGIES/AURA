@@ -24,6 +24,7 @@
     - **APatch (`KernelPatch`):** hard assertion `boot` ONLY (never `init_boot`), `ZeroizingSecret` SuperKey validation, `CONFIG_KALLSYMS` check, and direct `kptools` exit-code + size validation before repack/flash.
   - Full **A/B inactive OTA slot** targeting (`_a` ↔ `_b`), automatic `/data/adb/modules/aura/` bootstrap embedding, and deterministic `openrecoveryscript` handover when direct live writes are blocked.
 - **Zero-Fork Upstream Manifest (`registry/sources.json`):** Declarative 7-method upstream manifest with SHA-256, APK structure, and `EM_AARCH64` ELF checks — zero third-party APKs or `.ko` binaries checked into this repository.
+- **Official Pure-AURA Universal Root AIO (`AURA-SU`):** [DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU) packages `aura-arm64` + verified upstream root payloads under **MIT OR Apache-2.0** (zero AnyKernel3, zero GPLv3, automated upstream releases) and integrates directly with the AURA Online Hub & `aura-root::boot_patch`.
 
 ---
 
@@ -41,7 +42,7 @@
 | `android-trigger/` | Zero-UI launcher stub (`Theme.NoDisplay`, `dev.ice.aura.trigger`) sending only `OpenGui` over `/data/adb/aura/aurad.sock` |
 | `packaging/flashable-zip/` | Canonical `id=aura` dual-mode flashable ZIP (`update-binary`, `customize.sh`, `service.sh`, `post-fs-data.sh`, `action.sh`, `module.prop`) |
 | `registry/` | AURA Online Hub (`registry.json` / `registry.tsv`) + Zero-Fork upstream root manifest (`sources.json`) |
-| `docs/` | [Developer & Architecture Wiki](docs/WIKI.md) and [External GPLv3 AIO Packaging Spec](docs/AURA-ROOT-AIO-PACKAGING.md) |
+| `docs/` | [Developer & Architecture Wiki](docs/WIKI.md) and [`AURA-SU` & Packaging Spec](docs/AURA-ROOT-AIO-PACKAGING.md) |
 | `site/` | GitHub Pages portal (`index.html`, `hub.html`, `webflash.html`, `simulator.html`, `studio.html`, `wiki.html`) |
 
 ---
@@ -74,8 +75,9 @@ aura root boot-patch --method magisk --slot inactive --ors-handover
 ## Documentation & Portal
 
 - **GitHub Pages Portal & Live WASM Simulator:** https://dev-ice-software-technologies.github.io/AURA/
+- **Official Pure-AURA Universal Root AIO (`AURA-SU`):** https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU
 - **Developer & Architecture Wiki:** [docs/WIKI.md](docs/WIKI.md)
-- **External `AURA-Root-AIO` (GPLv3) Packaging & License Boundary:** [docs/AURA-ROOT-AIO-PACKAGING.md](docs/AURA-ROOT-AIO-PACKAGING.md)
+- **`AURA-SU` & Packaging Boundary Spec:** [docs/AURA-ROOT-AIO-PACKAGING.md](docs/AURA-ROOT-AIO-PACKAGING.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -87,4 +89,4 @@ Dual-licensed under either of:
 - **MIT License** ([LICENSE-MIT](LICENSE-MIT))
 - **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
 
-at your option. All code in this repository is 100 % clean-room; any external AnyKernel3 (GPLv3) recovery AIO packaging is strictly separated per [docs/AURA-ROOT-AIO-PACKAGING.md](docs/AURA-ROOT-AIO-PACKAGING.md).
+at your option. All code in this repository and [`AURA-SU`](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU) is 100 % clean-room; see [docs/AURA-ROOT-AIO-PACKAGING.md](docs/AURA-ROOT-AIO-PACKAGING.md) for packaging details and optional external GPLv3 wrapper boundaries.

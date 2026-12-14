@@ -203,7 +203,7 @@ pub fn extract_kmi_from_lkm_filename(filename: &str) -> Option<String> {
         .map(|info| info.kmi)
 }
 
-/// Authoritative KMI detection chain (ANI-Root-AIO / PLAN §6.2):
+/// Authoritative KMI detection chain (`AURA-SU` / PLAN §6.2):
 /// 1. Boot kernel binary (`Linux version X.Y.Z...androidNN`)
 /// 2. `ksud boot-info current-kmi`
 /// 3. `uname -r`

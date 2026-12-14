@@ -19,7 +19,7 @@ AURA splits cleanly into six modular Rust crates plus minimal zero-bloat Android
 | `android-bridge/` | Minimal `AuraBridge.dex` executing DisplayLists on Android HWUI Skia/Vulkan @ 120 Hz + 8-voice `USAGE_MEDIA` AudioTrack mixer |
 | `android-trigger/` | Zero-UI launcher stub (`Theme.NoDisplay`, `dev.ice.aura.trigger`) sending strictly `OpenGui` to `/data/adb/aura/aurad.sock` |
 | `registry/sources.json` | Zero-Fork declarative upstream root manifest (7 methods, SHA-256 / `EM_AARCH64` / APK verification rules) |
-| `docs/AURA-ROOT-AIO-PACKAGING.md` | Strict MIT/Apache-2.0 ↔ GPLv3 license boundary & integration contract for external AnyKernel3 AIO packaging |
+| `docs/AURA-ROOT-AIO-PACKAGING.md` | [`AURA-SU`](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU) Pure-AURA Universal Root AIO integration & optional external GPLv3 wrapper boundary |
 
 ---
 
@@ -69,7 +69,7 @@ AURA renders a capability-driven `Root` tab between `Overview` and `Modules` (`O
 - **KernelSU & Forks (LKM):** Enforces `aarch64`, extracts authoritative KMI (`androidNN-X.Y`) from `boot<slot>` kernel binary (`Linux version ...`, fallback `ksud boot-info current-kmi` → `uname -r` → `/vendor/lib/modules/*.ko` `vermagic=`), requires GKI 2.0 + verified `EM_AARCH64` `<kmi>_kernelsu.ko` before any write.
 - **APatch (`KernelPatch`):** **Hard assertion `boot` ONLY** (`ApatchBootOnlyViolation` on any `*init_boot*` target or input), validates SuperKey (`8..=63` ASCII alnum, letter + digit, no placeholders) in `ZeroizingSecret`, probes `CONFIG_KALLSYMS` (`kptools -f`), checks `kptools -p` exit status AND non-zero output size directly before repack/flash, and wipes temporary keys.
 - **A/B Inactive Slot & `openrecoveryscript` Handover:** `--slot inactive` targets the opposite OTA slot (`_a` ↔ `_b`) safely; `--ors-handover` writes `/cache/recovery/openrecoveryscript` when live block writes are denied.
-- **External GPLv3 AIO Packaging:** See [docs/AURA-ROOT-AIO-PACKAGING.md](AURA-ROOT-AIO-PACKAGING.md).
+- **Official Pure-AURA Universal Root AIO (`AURA-SU`):** https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU (MIT OR Apache-2.0, zero AnyKernel3, stages verified payloads under `/data/adb/aura/su/payloads/`). See [docs/AURA-ROOT-AIO-PACKAGING.md](AURA-ROOT-AIO-PACKAGING.md).
 
 ---
 

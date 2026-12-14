@@ -20,8 +20,10 @@ import urllib.request
 from pathlib import Path
 
 AURA_OWNER_REPO = "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA"
+AURA_SU_REPO = "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU"
 SEED_REPOS = [
     AURA_OWNER_REPO,
+    AURA_SU_REPO,
 ]
 DISCOVERY_TOPICS = [
     "aura-installer",
@@ -97,12 +99,15 @@ def infer_template(repo_meta: dict, zip_name: str) -> str:
     topics = {t.lower() for t in (repo_meta.get("topics") or [])}
     desc = (repo_meta.get("description") or "").lower()
     zn = zip_name.lower()
+    full_name = repo_meta.get("full_name")
+    if full_name == AURA_OWNER_REPO:
+        return "runtime"
+    if full_name == AURA_SU_REPO or "aura-su" in topics or "root" in topics:
+        return "system-tool"
     if "custom-rom" in topics or "rom" in topics or "custom rom" in desc:
         return "rom"
     if "system-tool" in topics or "recovery-tool" in topics or "tool" in zn:
         return "system-tool"
-    if repo_meta.get("full_name") == AURA_OWNER_REPO:
-        return "runtime"
     return "module"
 
 

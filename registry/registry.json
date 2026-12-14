@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-14T18:56:10Z",
-  "count": 1,
+  "generated_at": "2026-12-14T22:50:00Z",
+  "count": 2,
   "projects": [
     {
       "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA",
@@ -20,6 +20,28 @@
       "topics": [],
       "updated_at": "2026-12-07T23:32:31Z",
       "homepage": "https://dev-ice-software-technologies.github.io/AURA/"
+    },
+    {
+      "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU",
+      "name": "AURA-SU",
+      "owner": "DEV-ICE-SOFTWARE-TECHNOLOGIES",
+      "description": "AURA-SU \u2014 Pure-AURA Zero-Bloat Universal Root AIO (Magisk, KernelSU LKM, APatch \u00b7 MIT OR Apache-2.0)",
+      "template": "system-tool",
+      "tag": "latest",
+      "release_name": "AURA-SU (Latest)",
+      "zip_name": "AURA-SU.zip",
+      "download_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU/releases/latest/download/AURA-SU.zip",
+      "sha256_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU/releases/latest/download/SHA256SUMS.txt",
+      "size_bytes": 0,
+      "size_mb": "0.0",
+      "stars": 0,
+      "topics": [
+        "aura-installer",
+        "aura-su",
+        "root"
+      ],
+      "updated_at": "2026-12-14T22:50:00Z",
+      "homepage": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-SU"
     }
   ]
 }

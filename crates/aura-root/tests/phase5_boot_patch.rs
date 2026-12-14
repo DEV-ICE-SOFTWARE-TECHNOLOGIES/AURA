@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 
 use aura_core::{ExecutionContext, RootFamily, RootVariant};
 use aura_root::{
-    APATCH_SUPERKEY_PATH, AURA_MODULE_DIR, BootPatchRequest, CommandOutput, DEFAULT_ORS_PATH,
-    FlashDisposition, FsOps, LEGACY_AURA_MODULE_DIR, MockSys, PartitionKind, RootError,
-    assert_apatch_boot_only, assert_staging_not_dev_tmp, inspect_boot_target, patch_boot_image,
-    resolve_partition_block,
+    APATCH_SUPERKEY_PATH, AURA_MODULE_DIR, AURA_SU_PAYLOAD_DIR, BootPatchArtifacts,
+    BootPatchRequest, CommandOutput, DEFAULT_ORS_PATH, FlashDisposition, FsOps,
+    LEGACY_AURA_MODULE_DIR, MockSys, PartitionKind, RECOVERY_AURA_SU_PAYLOAD_DIR, RootError,
+    assert_apatch_boot_only, assert_staging_not_dev_tmp, discover_aura_su_artifacts,
+    inspect_boot_target, patch_boot_image, resolve_partition_block,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -716,4 +717,104 @@ fn staging_dir_guard_rejects_dev_tmp_and_recovery_parity_matches_android() {
         report.disposition,
         FlashDisposition::DirectBlockWrite { .. }
     ));
+}
+
+#[test]
+fn aura_su_payload_auto_discovery_and_explicit_override_precedence() {
+    let sys = MockSys::new()
+        .with_file(
+            format!("{AURA_SU_PAYLOAD_DIR}/magisk/Magisk-v28.1.apk"),
+            build_test_magisk_apk(),
+        )
+        .with_file(
+            format!("{AURA_SU_PAYLOAD_DIR}/sukisu/ksud-aarch64-linux-android"),
+            build_aarch64_elf(8192),
+        )
+        .with_file(
+            format!("{AURA_SU_PAYLOAD_DIR}/sukisu/aarch64-android14-6.1_kernelsu.ko"),
+            build_aarch64_elf(8192),
+        )
+        .with_file(
+            format!("{AURA_SU_PAYLOAD_DIR}/apatch/kptools-android"),
+            build_aarch64_elf(8192),
+        )
+        .with_file(
+            format!("{AURA_SU_PAYLOAD_DIR}/apatch/kpimg-android"),
+            b"KPIMG",
+        )
+        .with_file(
+            "/data/adb/aura/su/tools/magiskboot",
+            build_aarch64_elf(8192),
+        )
+        .with_file(
+            format!("{RECOVERY_AURA_SU_PAYLOAD_DIR}/apatch/kptools-android"),
+            build_aarch64_elf(8192),
+        )
+        .with_file("/tmp/aura-su/tools/magiskboot", build_aarch64_elf(8192));
+
+    // 1. Magisk auto-discovery in BootedAndroid
+    let magisk = discover_aura_su_artifacts(
+        &sys,
+        RootFamily::Magisk,
+        RootVariant::MagiskOfficial,
+        ExecutionContext::BootedAndroid,
+        &BootPatchArtifacts::default(),
+    );
+    assert_eq!(
+        magisk.magisk_apk,
+        Some(PathBuf::from(format!(
+            "{AURA_SU_PAYLOAD_DIR}/magisk/Magisk-v28.1.apk"
+        )))
+    );
+    assert_eq!(
+        magisk.magiskboot_bin,
+        Some(PathBuf::from("/data/adb/aura/su/tools/magiskboot"))
+    );
+
+    // 2. SukiSU-Ultra LKM auto-discovery
+    let sukisu = discover_aura_su_artifacts(
+        &sys,
+        RootFamily::KernelSu,
+        RootVariant::SukiSuUltra,
+        ExecutionContext::BootedAndroid,
+        &BootPatchArtifacts::default(),
+    );
+    assert_eq!(
+        sukisu.ksud_bin,
+        Some(PathBuf::from(format!(
+            "{AURA_SU_PAYLOAD_DIR}/sukisu/ksud-aarch64-linux-android"
+        )))
+    );
+    assert_eq!(
+        sukisu.lkm_dir,
+        Some(PathBuf::from(format!("{AURA_SU_PAYLOAD_DIR}/sukisu")))
+    );
+
+    // 3. CustomRecovery prefers RECOVERY_AURA_SU_PAYLOAD_DIR + sibling /tmp/aura-su/tools/magiskboot
+    // while explicit caller fields take strict precedence.
+    let explicit = BootPatchArtifacts {
+        kpimg_path: Some(PathBuf::from("/custom/my-kpimg")),
+        ..BootPatchArtifacts::default()
+    };
+    let apatch_rec = discover_aura_su_artifacts(
+        &sys,
+        RootFamily::APatch,
+        RootVariant::APatch,
+        ExecutionContext::CustomRecovery,
+        &explicit,
+    );
+    assert_eq!(
+        apatch_rec.kptools_bin,
+        Some(PathBuf::from(format!(
+            "{RECOVERY_AURA_SU_PAYLOAD_DIR}/apatch/kptools-android"
+        )))
+    );
+    assert_eq!(
+        apatch_rec.kpimg_path,
+        Some(PathBuf::from("/custom/my-kpimg"))
+    );
+    assert_eq!(
+        apatch_rec.magiskboot_bin,
+        Some(PathBuf::from("/tmp/aura-su/tools/magiskboot"))
+    );
 }

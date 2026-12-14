@@ -21,7 +21,7 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
   - Implemented strict per-method partition dispatch (no global `BLOCK=auto`): Magisk staging outside `/dev/tmp`, KernelSU LKM authoritative KMI resolution from `boot<slot>` + GKI 2.0 pre-flight, and APatch `boot`-ONLY hard assertion (`ApatchBootOnlyViolation`) with direct `kptools` exit-code & size verification.
   - Added A/B inactive OTA slot targeting (`_a` ↔ `_b`), automatic `/data/adb/modules/aura/` bootstrap embedding, deterministic `openrecoveryscript` handover when live writes are denied, and 100 % Recovery ↔ Android parity.
 - **Documentation & Portal (`docs/AURA-ROOT-AIO-PACKAGING.md`, `docs/WIKI.md`, `README.md`, `site/`):**
-  - Documented the MIT/Apache-2.0 ↔ GPLv3 license boundary for external `AURA-Root-AIO` AnyKernel3 packaging and updated README, Developer Wiki, GitHub Pages, and CI/Release/Pages workflows.
+  - Updated packaging documentation for Pure-AURA **`AURA-SU`** (MIT OR Apache-2.0, zero AnyKernel3) alongside the optional external GPLv3 wrapper boundary, added `AURA-SU` to the Online Hub registry (`registry/registry.*`, `scripts/sync_registry.py`), and added `AURA-SU` payload auto-discovery in `aura-root::boot_patch`.
 
 ---
 

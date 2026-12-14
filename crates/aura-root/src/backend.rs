@@ -244,7 +244,7 @@ fn parse_digits_u64(s: &str) -> u64 {
 }
 
 /// Resolves the active Android slot suffix (`_a`, `_b`, or `""` for A-only) using
-/// the deterministic `ANI-Root-AIO` probe precedence.
+/// the deterministic `AURA-SU` probe precedence.
 pub fn detect_active_slot(sys: &dyn SysEnv) -> String {
     if let Ok(out) = sys.run("getprop", &["ro.boot.slot_suffix"])
         && out.success()

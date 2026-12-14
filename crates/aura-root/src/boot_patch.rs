@@ -33,6 +33,8 @@ pub const BOOTED_WORK_BASE: &str = "/data/adb/aura/work";
 pub const RECOVERY_WORK_BASE: &str = "/tmp/aura-work";
 pub const BOOTED_PATCHED_DIR: &str = "/data/adb/aura/patched";
 pub const RECOVERY_PATCHED_DIR: &str = "/tmp/aura-patched";
+pub const AURA_SU_PAYLOAD_DIR: &str = "/data/adb/aura/su/payloads";
+pub const RECOVERY_AURA_SU_PAYLOAD_DIR: &str = "/tmp/aura-su/payloads";
 pub const DEFAULT_ORS_PATH: &str = "/cache/recovery/openrecoveryscript";
 pub const FALLBACK_ORS_PATH: &str = "/data/cache/recovery/openrecoveryscript";
 
@@ -446,6 +448,150 @@ pub fn generate_openrecoveryscript(
     )
 }
 
+fn aura_su_method_subdir(method: RootFamily, variant: RootVariant) -> Option<&'static str> {
+    match (method, variant) {
+        (RootFamily::Magisk, RootVariant::KitsuneMask) => Some("kitsune"),
+        (RootFamily::Magisk, RootVariant::MagiskAlpha | RootVariant::MagiskCanary) => {
+            Some("magisk_alpha")
+        }
+        (RootFamily::Magisk, _) => Some("magisk"),
+        (RootFamily::KernelSu, RootVariant::KernelSuNext) => Some("ksu_next"),
+        (RootFamily::KernelSu, RootVariant::SukiSuUltra) => Some("sukisu"),
+        (RootFamily::KernelSu, _) => Some("ksu"),
+        (RootFamily::APatch, _) => Some("apatch"),
+        (RootFamily::None, _) => None,
+    }
+}
+
+/// Auto-discovers staged `AURA-SU` payloads (`/data/adb/aura/su/payloads`,
+/// `/tmp/aura-su/payloads`, or `$AURA_SU_PAYLOAD_DIR`) and companion `tools/magiskboot`,
+/// preserving any explicit CLI/caller artifact paths in `existing`.
+pub fn discover_aura_su_artifacts(
+    sys: &dyn SysEnv,
+    method: RootFamily,
+    variant: RootVariant,
+    context: ExecutionContext,
+    existing: &BootPatchArtifacts,
+) -> BootPatchArtifacts {
+    let mut out = existing.clone();
+
+    let mut payload_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("AURA_SU_PAYLOAD_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            payload_roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if context == ExecutionContext::CustomRecovery {
+        payload_roots.push(PathBuf::from(RECOVERY_AURA_SU_PAYLOAD_DIR));
+    }
+    payload_roots.push(PathBuf::from(AURA_SU_PAYLOAD_DIR));
+
+    if out.magiskboot_bin.is_none() {
+        if let Ok(env_mb) = std::env::var("AURA_SU_MAGISKBOOT") {
+            let p = PathBuf::from(env_mb.trim());
+            if !p.as_os_str().is_empty() && sys.is_file(&p) {
+                out.magiskboot_bin = Some(p);
+            }
+        }
+        if out.magiskboot_bin.is_none() {
+            for root in &payload_roots {
+                if let Some(parent) = root.parent() {
+                    let cand = parent.join("tools").join("magiskboot");
+                    if sys.is_file(&cand) {
+                        out.magiskboot_bin = Some(cand);
+                        break;
+                    }
+                }
+            }
+        }
+        if out.magiskboot_bin.is_none() {
+            let fallback_mb = Path::new("/data/adb/aura/su/tools/magiskboot");
+            if sys.is_file(fallback_mb) {
+                out.magiskboot_bin = Some(fallback_mb.to_path_buf());
+            }
+        }
+    }
+
+    if out.aura_module_source.is_none() {
+        if let Ok(env_src) = std::env::var("AURA_SU_AURA_SOURCE") {
+            let p = PathBuf::from(env_src.trim());
+            if !p.as_os_str().is_empty() && sys.is_dir(&p) {
+                out.aura_module_source = Some(p);
+            }
+        }
+        if out.aura_module_source.is_none() {
+            for root in &payload_roots {
+                if let Some(parent) = root.parent() {
+                    let cand = parent.join("aura-module");
+                    if sys.is_dir(&cand) {
+                        out.aura_module_source = Some(cand);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(subdir) = aura_su_method_subdir(method, variant) else {
+        return out;
+    };
+
+    for root in payload_roots {
+        let method_dir = root.join(subdir);
+        if !sys.is_dir(&method_dir) {
+            continue;
+        }
+        let mut entries = sys.read_dir_names(&method_dir).unwrap_or_default();
+        entries.sort();
+
+        match method {
+            RootFamily::Magisk => {
+                if out.magisk_apk.is_none()
+                    && let Some(apk) = entries
+                        .iter()
+                        .find(|n| n.to_ascii_lowercase().ends_with(".apk"))
+                {
+                    out.magisk_apk = Some(method_dir.join(apk));
+                }
+            }
+            RootFamily::KernelSu => {
+                if out.ksud_bin.is_none()
+                    && let Some(ksud) = entries.iter().find(|n| n.starts_with("ksud"))
+                {
+                    out.ksud_bin = Some(method_dir.join(ksud));
+                }
+                if out.lkm_dir.is_none() && entries.iter().any(|n| n.ends_with("_kernelsu.ko")) {
+                    out.lkm_dir = Some(method_dir.clone());
+                }
+            }
+            RootFamily::APatch => {
+                if out.kptools_bin.is_none() {
+                    for name in ["kptools-android", "kptools"] {
+                        let cand = method_dir.join(name);
+                        if sys.is_file(&cand) {
+                            out.kptools_bin = Some(cand);
+                            break;
+                        }
+                    }
+                }
+                if out.kpimg_path.is_none() {
+                    for name in ["kpimg-android", "kpimg"] {
+                        let cand = method_dir.join(name);
+                        if sys.is_file(&cand) {
+                            out.kpimg_path = Some(cand);
+                            break;
+                        }
+                    }
+                }
+            }
+            RootFamily::None => {}
+        }
+    }
+
+    out
+}
+
 /// Executes the full native Boot-Image Patcher Pipeline with strict per-method safety guards,
 /// identical across `BootedAndroid` and `CustomRecovery`.
 pub fn patch_boot_image(sys: &dyn SysEnv, req: &BootPatchRequest) -> RootResult<BootPatchReport> {
@@ -454,6 +600,11 @@ pub fn patch_boot_image(sys: &dyn SysEnv, req: &BootPatchRequest) -> RootResult<
             "cannot patch boot image for RootFamily::None".into(),
         ));
     }
+
+    let mut effective_req = req.clone();
+    effective_req.artifacts =
+        discover_aura_su_artifacts(sys, req.method, req.variant, req.context, &req.artifacts);
+    let req = &effective_req;
 
     if req.method == RootFamily::APatch
         && let Some(inp) = &req.input_image

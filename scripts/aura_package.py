@@ -105,10 +105,10 @@ def validate_manifest_file(path: Path) -> dict:
     schema = doc.get("schema_version")
     if schema != 2:
         raise ValueError(f"{path}: expected schema_version = 2, got {schema!r}")
-    pkg = doc.get("package") or {}
+    pkg = doc.get("package") or doc
     for field in ("id", "name", "version"):
         if not str(pkg.get(field, "")).strip():
-            raise ValueError(f"{path}: missing required [package].{field}")
+            raise ValueError(f"{path}: missing required .{field}")
     print(
         f"[aura-pack] Manifest OK: {pkg['name']} ({pkg['id']}) v{pkg['version']} [schema v2]"
     )
