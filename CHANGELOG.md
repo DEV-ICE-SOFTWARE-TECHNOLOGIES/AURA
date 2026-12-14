@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261207] — 2026-12-14
+
+### Changes
+- feat(aura-su): integrate Pure-AURA AURA-SU payload discovery, Online Hub entry & docs (`3beebe2`)
+
+---
+
 ## [V261206] — 2026-12-14
 
 ### Unified Root Engine, `aurad` Zero-Trust IPC, `Root` Tab & Native Boot-Patcher Pipeline
