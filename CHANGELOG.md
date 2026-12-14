@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261212] — 2026-12-14
+
+### Changes
+- feat(ui): add IBM Carbon collapsible Installer accordions, move Templates to bottom, and add AURA-SU Recovery guidance (`05d5d86`)
+
+---
+
 ## [V261211] — 2026-12-14
 
 ### Changes
