@@ -1,33 +1,24 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T21:55:00Z",
+  "generated_at": "2026-12-14T18:56:10Z",
   "count": 1,
   "projects": [
     {
       "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA",
-      "name": "AURA Universal Runtime",
+      "name": "AURA",
       "owner": "DEV-ICE-SOFTWARE-TECHNOLOGIES",
-      "description": "All-in-One Universal Runtime for Android (IBM Design Language / Carbon v11) — Dual-Mode Recovery DRM/KMS & Magisk/KSU/APatch Installer.",
+      "description": "AURA \u2014 All-in-One Universal Runtime for Android (Pure Rust, inspired by amarullz's AROMA Installer)",
       "template": "runtime",
-      "tag": "V261201",
-      "release_name": "AURA V261201",
+      "tag": "V261205",
+      "release_name": "AURA V261205",
       "zip_name": "AURA-Universal-Installer-arm64.zip",
-      "download_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/AURA-Universal-Installer-arm64.zip",
-      "sha256_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/SHA256SUMS.txt",
-      "size_bytes": 1222832,
+      "download_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261205/AURA-Universal-Installer-arm64.zip",
+      "sha256_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261205/SHA256SUMS.txt",
+      "size_bytes": 1213310,
       "size_mb": "1.2",
-      "stars": 1,
-      "topics": [
-        "android",
-        "aura-installer",
-        "aura-runtime",
-        "ibm-carbon",
-        "kernelsu",
-        "magisk",
-        "recovery",
-        "rust"
-      ],
-      "updated_at": "2026-12-07T21:55:00Z",
+      "stars": 0,
+      "topics": [],
+      "updated_at": "2026-12-07T23:32:31Z",
       "homepage": "https://dev-ice-software-technologies.github.io/AURA/"
     }
   ]
