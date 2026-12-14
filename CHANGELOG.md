@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261208] — 2026-12-14
+
+### Changes
+- fix(takeover): make legacy root manager removal opt-in and install AuraTrigger APK for launcher visibility (`812dadb`)
+
+---
+
 ## [V261207] — 2026-12-14
 
 ### Changes
