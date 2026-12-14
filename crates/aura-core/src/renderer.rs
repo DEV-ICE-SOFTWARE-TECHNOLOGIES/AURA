@@ -1630,7 +1630,7 @@ fn render_su_manager_modal(
     );
 
     let modal_w = (w - 36.0 * dp).min(420.0 * dp);
-    let modal_h = (232.0 * dp).round();
+    let modal_h = (248.0 * dp).round();
     let mx = ((w - modal_w) * 0.5).round();
     let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp) + ss * (32.0 * dp);
     let card = Rect::new(mx, my, modal_w, modal_h);
@@ -1646,10 +1646,10 @@ fn render_su_manager_modal(
         (1.0 * dp).max(1.0),
         alpha_scale(pal.border_strong, k * 0.9),
     );
-    // Crisp 3dp IBM Blue 60 accent rail along top edge
+    // Crisp 3dp IBM Red 60 rail along top edge (matching CONFIRM EXIT)
     dl.fill_rect(
         Rect::new(card.x, card.y, card.w, (3.0 * dp).round()),
-        alpha_scale(pal.interactive, k),
+        alpha_scale(ibm::RED_60, k),
     );
 
     let pad = 20.0 * dp;
@@ -1660,7 +1660,7 @@ fn render_su_manager_modal(
         card.x + pad,
         card.y + 20.0 * dp,
         isz,
-        alpha_scale(pal.interactive, k),
+        alpha_scale(ibm::RED_50, k),
     );
     dl.draw_text(
         s.su_manager_modal_eyebrow,
@@ -1668,7 +1668,7 @@ fn render_su_manager_modal(
         card.y + 22.0 * dp,
         FontFace::PlexMonoRegular,
         (11.5 * dp).round(),
-        alpha_scale(pal.interactive, k),
+        alpha_scale(ibm::RED_50, k),
     );
 
     dl.draw_text(
@@ -1730,9 +1730,9 @@ fn render_su_manager_modal(
             app,
             confirm_rect,
             s.su_manager_confirm,
-            CarbonIcon::Shield,
-            alpha_scale(pal.interactive, k),
-            alpha_scale(pal.interactive_hover, k),
+            CarbonIcon::Exit,
+            alpha_scale(pal.button_danger, k),
+            alpha_scale(ibm::RED_50, k),
             alpha_scale(pal.text_on_color, k),
             dp,
             modal_clip,

@@ -500,10 +500,19 @@ mod live_linux {
                         );
                         match apply_live_root_setting(exec_ctx, &key, value) {
                             Ok(res) => {
+                                let takeover_exit =
+                                    res.applied && key == "aura.takeover.replace_managers";
                                 app.apply_setting_result(res);
                                 if refresh_runtime {
                                     let (_schema, runtime_state) = load_live_root_state(exec_ctx);
                                     app.set_runtime_state(runtime_state);
+                                }
+                                if takeover_exit {
+                                    println!(
+                                        "AURA SU Manager takeover complete — exiting cleanly so AURA can be reopened from the launcher."
+                                    );
+                                    EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                                    break;
                                 }
                             }
                             Err(err) => {
