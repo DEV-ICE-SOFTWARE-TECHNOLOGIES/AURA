@@ -6,6 +6,7 @@ on:
     paths:
       - 'crates/**'
       - 'android-bridge/**'
+      - 'android-trigger/**'
       - 'packaging/**'
       - 'templates/**'
       - 'action.yml'
@@ -71,8 +72,10 @@ jobs:
       - name: Run workspace tests (release gate)
         run: cargo test --workspace
 
-      - name: Compile AuraBridge.dex (Android 10-17 SurfaceControl)
-        run: bash android-bridge/build_dex.sh
+      - name: Compile AuraBridge.dex & AuraTrigger.apk
+        run: |
+          bash android-bridge/build_dex.sh
+          bash android-trigger/build_trigger_apk.sh
 
       - name: Install aarch64 musl cross linker
         run: |

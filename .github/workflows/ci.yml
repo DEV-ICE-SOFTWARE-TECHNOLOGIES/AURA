@@ -28,6 +28,7 @@ jobs:
           mkdir -p previews
           cargo run --release -p aura-cli -- render --out previews/splash-ibm-g100.png --width 1440 --height 3120 --theme g100 --splash 0.85
           cargo run --release -p aura-cli -- render --out previews/phone-portrait-g100.png --width 1440 --height 3120 --theme g100 --tab overview
+          cargo run --release -p aura-cli -- render --out previews/phone-portrait-root-g100.png --width 1440 --height 3120 --theme g100 --tab root
           cargo run --release -p aura-cli -- render --out previews/phone-landscape-g100.png --width 3120 --height 1440 --theme g100 --tab modules
           cargo run --release -p aura-cli -- render --out previews/foldable-g10.png --width 2208 --height 1840 --theme g10 --tab modules
           cargo run --release -p aura-cli -- render --out previews/tablet-white.png --width 2560 --height 1600 --theme white --tab system
@@ -46,8 +47,10 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - name: Compile AuraBridge.dex (Android 10-17 SurfaceControl)
-        run: bash android-bridge/build_dex.sh
+      - name: Compile AuraBridge.dex & AuraTrigger.apk
+        run: |
+          bash android-bridge/build_dex.sh
+          bash android-trigger/build_trigger_apk.sh
       - name: Install aarch64 musl cross linker
         run: |
           sudo apt-get update

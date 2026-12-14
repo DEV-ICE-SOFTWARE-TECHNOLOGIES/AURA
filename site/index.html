@@ -71,10 +71,10 @@
             All-in-One Universal Runtime<br />for modern Android.
           </h1>
           <p class="hero__lead">
-            A 100% clean-room <strong>Pure-Rust</strong> graphics &amp; installer runtime delivering
-            <strong>120 Hz GPU DisplayList</strong> Touch GUI on Android 10–17 (Magisk, KernelSU, APatch) and
+            A 100% clean-room <strong>Pure-Rust</strong> unified root manager, graphics runtime &amp; installer delivering
+            <strong>120 Hz GPU DisplayList</strong> Touch GUI on Android 10–17 (<strong>Magisk / Kitsune / KernelSU / SukiSU+SUSFS / APatch</strong>) and
             <strong>~70 FPS atomic DRM/KMS</strong> in Custom Recovery — strictly crafted to the
-            <strong>IBM Design Language (Carbon v11)</strong> with procedural kinetic canvases and IBM Sonic Brand audio.
+            <strong>IBM Design Language (Carbon v11)</strong> with <code>aurad</code> Zero-Trust IPC and a native per-method Boot-Patcher pipeline.
           </p>
           <div class="hero__cta">
             <a class="cds-btn cds-btn--primary" href="webflash.html">
@@ -109,14 +109,14 @@
             <span class="spec-cell__s">2.19 MB static musl ARM64 (zero C legacy)</span>
           </div>
           <div class="spec-cell">
-            <span class="spec-cell__k mono">TARGETS &amp; SIM</span>
-            <span class="spec-cell__v">arm64 · x86_64 · wasm32</span>
-            <span class="spec-cell__s">Android 10–17, OrangeFox/TWRP &amp; Browser</span>
+            <span class="spec-cell__k mono">ROOT &amp; IPC</span>
+            <span class="spec-cell__v">aurad + Boot-Patcher</span>
+            <span class="spec-cell__s">SO_PEERCRED, Zero-UI AuraTrigger &amp; 6-Phase Takeover</span>
           </div>
           <div class="spec-cell">
             <span class="spec-cell__k mono">SAFETY &amp; CRYPTO</span>
             <span class="spec-cell__v">SHA-256 + Ed25519</span>
-            <span class="spec-cell__s">Zip-Slip Guard, A/B Slot Guard &amp; Exit Modal</span>
+            <span class="spec-cell__s">Bootloop-Guard, A/B Inactive Slot &amp; ORS Handover</span>
           </div>
           <div class="spec-cell spec-cell--wide">
             <span class="spec-cell__k mono">OFFICIAL IBM CARBON V11 THEMES (CLICK TO SWITCH)</span>
@@ -198,13 +198,14 @@
 
           <article class="feature-tile">
             <span class="feature-tile__idx mono">06</span>
-            <h3>Magisk Action Hub &amp; Safety Modals</h3>
+            <h3>Unified Root Tab, <code>aurad</code> &amp; Boot-Patcher</h3>
             <p>
-              Includes live <code>/data/adb/modules</code> inspection, one-tap Magisk/KSU/APatch
-              <code>action.sh</code> launcher, active A/B inactive-slot targeting, and an architectural
-              <strong>IBM Carbon Exit Confirmation Modal</strong> so accidental taps never abort a session.
+              Capability-driven <strong>Root</strong> tab (<code>Magisk</code> / <code>Kitsune SuList</code> /
+              <code>KernelSU + SUSFS</code> / <code>APatch</code>), <code>SO_PEERCRED</code>-pinned <code>aurad</code> daemon,
+              6-phase atomic <code>aura takeover</code> with 3-fail Bootloop-Guard, and strict per-method
+              <strong>Boot-Patcher</strong> (A/B inactive OTA slot &amp; <code>openrecoveryscript</code> handover).
             </p>
-            <span class="feature-tile__meta mono">MAGISK 31+ ACTION · EXIT MODAL · A/B GUARD</span>
+            <span class="feature-tile__meta mono">AURAD · BOOT-PATCHER · RECOVERY PARITY</span>
           </article>
         </div>
       </div>
@@ -232,7 +233,7 @@
               <tr>
                 <td class="mono bold">AURA-Universal-Installer-arm64.zip</td>
                 <td>Users &amp; Magisk / KSU / APatch</td>
-                <td>Dual-mode flashable ZIP (1.1 MB): launches 120 Hz Touch GUI in <code>customize.sh</code>, installs <code>/system/bin/aura</code> &amp; Magisk <code>action.sh</code> launcher, plus Recovery <code>update-binary</code>.</td>
+                <td>Dual-mode flashable ZIP: launches 120 Hz Touch GUI in <code>customize.sh</code>, runs atomic 6-phase <code>aura takeover</code> (<code>id=aura</code> + <code>AuraTrigger.apk</code> + Bootloop-Guard), plus Recovery <code>update-binary</code>.</td>
                 <td class="right"><a class="table-link mono" href="releases/AURA-Universal-Installer-arm64.zip">Download &darr;</a></td>
               </tr>
               <tr>
@@ -337,8 +338,12 @@ aura inspect aura-audio-tuning.zip
 # 3. Verify SHA-256 &amp; Ed25519 cryptographic signatures
 aura verify aura-audio-tuning.zip --sha256 &lt;64-hex&gt; --pubkey &lt;hex&gt; --sig &lt;hex&gt;
 
-# 4. Render crisp IBM Carbon smoke previews on desktop CI
-aura render --out preview.png --width 1440 --height 3120 --theme g100 --tab installer</code></pre>
+# 4. Inspect &amp; patch active or inactive OTA slot cleanly (per-method partition dispatch)
+aura root boot-inspect --method ksu --slot inactive
+aura root boot-patch --method magisk --slot inactive --ors-handover
+
+# 5. Render crisp IBM Carbon smoke previews across all 5 tabs on desktop CI
+aura render --out preview-root.png --width 1440 --height 3120 --theme g100 --tab root</code></pre>
         </div>
       </div>
     </section>
@@ -392,15 +397,18 @@ aura render --out preview.png --width 1440 --height 3120 --theme g100 --tab inst
           <div class="arch-tree">
             <pre class="mono">AURA/
 ├── crates/
-│   ├── aura-core/        # IBM Carbon v11 UI, DisplayList, 9-Chapter Kinetic Canvas, Sonic Audio, Installer
+│   ├── aura-core/        # IBM Carbon v11 UI (5 Tabs incl. Root), SettingSchema, DisplayList, Kinetic Canvas
+│   ├── aura-root/        # Root Engine, Adapters, aurad IPC, 6-Phase Takeover, Boot-Guard &amp; Boot-Patcher
 │   ├── aura-pkg/         # Pure-Rust ZIP engine, Zip-Slip Guard, SHA-256, Ed25519, Systemless Stager
 │   ├── aura-platform/    # Android 10–17 GPU Bridge, Linux DRM/KMS Atomic + fbdev, evdev + EVIOCGRAB
-│   ├── aura-cli/         # Unified binary (`aura run|render|pack|inspect|verify`)
+│   ├── aura-cli/         # Unified binary (`aura run|render|pack|inspect|verify|daemon|takeover|root`)
 │   └── aura-wasm/        # Pure-Rust wasm32 live browser simulator (zero Emscripten)
 ├── android-bridge/       # Zero-APK Skia/Vulkan HWUI SurfaceControl + 8-Voice AudioTrack Mixer
-├── packaging/            # Dual-mode Magisk / KSU / APatch (`customize.sh`, `action.sh`) &amp; Recovery ZIP
+├── android-trigger/      # Zero-UI Launcher Stub (`Theme.NoDisplay`, OpenGui-only over SO_PEERCRED)
+├── packaging/            # Dual-mode `id=aura` flashable ZIP (`service.sh`, `post-fs-data.sh`, `action.sh`)
+├── registry/             # Online Hub (`registry.json`) &amp; Zero-Fork Root Manifest (`sources.json`)
 ├── templates/            # Declarative starters (`systemless-module`, `mod-package`, `custom-rom`)
-├── docs/                 # Complete Developer Wiki (`WIKI.md`)
+├── docs/                 # Developer Wiki (`WIKI.md`) &amp; AIO Boundary (`AURA-ROOT-AIO-PACKAGING.md`)
 ├── site/                 # This IBM Design Language + 9-Chapter Kinetic Canvas GitHub Pages site
 └── .github/workflows/    # Automated ARM64 musl CI, flashable ZIP builder, WASM &amp; Pages deploy</pre>
           </div>
@@ -408,7 +416,12 @@ aura render --out preview.png --width 1440 --height 3120 --theme g100 --tab inst
             <a class="link-tile" href="wiki.html">
               <span class="mono">DOCS</span>
               <strong>Complete Developer Wiki</strong>
-              <span>Manifest schema, DRM/KMS, 120 Hz GPU DisplayList &amp; Magisk integration &rarr;</span>
+              <span>Root Engine, aurad IPC, Boot-Patcher, DRM/KMS &amp; Manifest schema &rarr;</span>
+            </a>
+            <a class="link-tile" href="wiki.html?doc=packaging">
+              <span class="mono">PACKAGING SPEC</span>
+              <strong>AURA-Root-AIO Boundary</strong>
+              <span>MIT/Apache-2.0 &harr; GPLv3 separation, sources.json &amp; anykernel.sh contract &rarr;</span>
             </a>
             <a class="link-tile" href="studio.html">
               <span class="mono">AUTHORING</span>

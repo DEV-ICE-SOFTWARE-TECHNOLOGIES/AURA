@@ -5,10 +5,12 @@ on:
     branches: [ main ]
     paths:
       - 'site/**'
-      - 'docs/WIKI.md'
+      - 'docs/**'
       - 'registry/**'
       - 'crates/aura-core/**'
+      - 'crates/aura-root/**'
       - 'crates/aura-wasm/**'
+      - 'android-trigger/**'
       - 'packaging/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -50,6 +52,7 @@ jobs:
         run: |
           mkdir -p _site/releases
           bash android-bridge/build_dex.sh
+          bash android-trigger/build_trigger_apk.sh
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
@@ -60,8 +63,8 @@ jobs:
           from pathlib import Path
           stage = Path("packaging/flashable-zip")
           out_zip = Path("_site/releases/AURA-Universal-Installer-arm64.zip")
-          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "module.prop"}
-          exec_names = {"update-binary", "customize.sh", "action.sh", "aura"}
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "aura"}
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for p in sorted(stage.rglob("*")):
                   if not p.is_file():
@@ -84,8 +87,8 @@ jobs:
         run: |
           mkdir -p _site/docs _site/registry
           cp -r site/* _site/
-          cp docs/WIKI.md _site/docs/WIKI.md
-          cp registry/registry.json registry/registry.tsv registry/REGISTRY.md _site/registry/
+          cp docs/WIKI.md docs/AURA-ROOT-AIO-PACKAGING.md _site/docs/
+          cp registry/registry.json registry/registry.tsv registry/REGISTRY.md registry/sources.json _site/registry/
           touch _site/.nojekyll
 
       - name: Setup Pages

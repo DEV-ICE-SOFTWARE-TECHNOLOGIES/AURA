@@ -120,6 +120,7 @@
     <nav class="cds-header__nav" aria-label="Primary">
       <a href="index.html#capabilities">Capabilities</a>
       <a href="index.html#downloads">Downloads</a>
+      <a href="hub.html">Online Hub</a>
       <a href="webflash.html">Web Installer</a>
       <a href="simulator.html">Live Simulator</a>
       <a href="studio.html">Wizard Studio</a>
@@ -137,7 +138,7 @@
     <aside class="wiki-sidebar" aria-label="Documentation Navigation">
       <div class="wiki-search-box">
         <label for="wikiSearch">Filter Sections</label>
-        <input id="wikiSearch" class="wiki-search" type="search" placeholder="Search DRM, DisplayList, TOML..." />
+        <input id="wikiSearch" class="wiki-search" type="search" placeholder="Search aurad, SUSFS, Boot-Patcher, KMI, DRM..." />
       </div>
       <ul class="wiki-toc" id="wikiToc">
         <li><a href="#top">Loading documentation...</a></li>
@@ -147,12 +148,13 @@
     <main class="wiki-main" id="top">
       <div class="wiki-hero">
         <div>
-          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">IBM CARBON DOCUMENTATION PORTAL · SYNCED WITH DOCS/WIKI.MD</span>
-          <h1>AURA Developer Wiki</h1>
+          <span class="mono" id="wikiEyebrow" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">IBM CARBON DOCUMENTATION PORTAL · SYNCED WITH DOCS/WIKI.MD</span>
+          <h1 id="wikiTitle">AURA Developer Wiki</h1>
         </div>
         <div class="wiki-meta-row">
-          <a class="cds-btn cds-btn--secondary" href="simulator.html">Try Live Simulator &rarr;</a>
-          <a class="cds-btn cds-btn--ghost" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/WIKI.md" target="_blank" rel="noopener">Edit on GitHub &#8599;</a>
+          <a class="cds-btn cds-btn--secondary" href="wiki.html">Developer Wiki</a>
+          <a class="cds-btn cds-btn--secondary" href="wiki.html?doc=packaging">AIO Packaging Spec</a>
+          <a class="cds-btn cds-btn--ghost" id="wikiEditLink" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/WIKI.md" target="_blank" rel="noopener">Edit on GitHub &#8599;</a>
         </div>
       </div>
 
@@ -234,13 +236,21 @@
     }
 
     async function loadWiki() {
-      const urls = ["docs/WIKI.md", "../docs/WIKI.md", "https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/docs/WIKI.md"];
+      const params = new URLSearchParams(window.location.search);
+      const isPackaging = params.get("doc") === "packaging";
+      const fileName = isPackaging ? "AURA-ROOT-AIO-PACKAGING.md" : "WIKI.md";
+      if (isPackaging) {
+        $("wikiEyebrow").textContent = "IBM CARBON DOCUMENTATION PORTAL · SYNCED WITH DOCS/AURA-ROOT-AIO-PACKAGING.MD";
+        $("wikiTitle").textContent = "AURA-Root-AIO Packaging & License Boundary";
+        $("wikiEditLink").href = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/AURA-ROOT-AIO-PACKAGING.md";
+      }
+      const urls = [`docs/${fileName}`, `../docs/${fileName}`, `https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/docs/${fileName}`];
       let md = null;
       for (const u of urls) {
         try { const r = await fetch(u); if (r.ok) { md = await r.text(); break; } } catch (_) {}
       }
       if (!md) {
-        $("wikiContent").innerHTML = '<p>Could not fetch WIKI.md locally. View on <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/WIKI.md">GitHub</a>.</p>';
+        $("wikiContent").innerHTML = `<p>Could not fetch ${fileName} locally. View on <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/docs/${fileName}">GitHub</a>.</p>`;
         return;
       }
       const { html, toc } = renderMarkdown(md);

@@ -4,6 +4,27 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261206] — 2026-12-14
+
+### Unified Root Engine, `aurad` Zero-Trust IPC, `Root` Tab & Native Boot-Patcher Pipeline
+- **Pure-Rust Unified Root Engine (`crates/aura-root`, `crates/aura-core/src/settings.rs`):**
+  - Added capability-driven `SettingSchema` (`ExecutionContext`, `RootFamily`, `RootVariant`, `RootCapabilities`, `SettingControl`, `SettingValue`) and backend adapters for **Magisk / Kitsune Mask / Alpha**, **KernelSU / KSU-Next / SukiSU-Ultra (+ SUSFS probing)**, **APatch (SuperKey / KPM / Exclude)**, and **Recovery Offline (`BOOTMODE ONLY` gating)**.
+  - Added Zero-Fork upstream manifest (`registry/sources.json`) with SHA-256, bundle fingerprint, Magisk APK ZIP validation, and `EM_AARCH64` ELF verification (`sources.rs`), authoritative `boot<slot>` KMI parser (`kmi.rs`), `ZeroizingSecret` CSPRNG APatch SuperKey manager (`superkey.rs`), legacy manager detector (`legacy.rs`), and Bootloop-Guard + snapshot rollback (`boot_guard.rs`).
+- **`aurad` Zero-Trust Daemon, Atomic 6-Phase Full-Takeover & Zero-UI `AuraTrigger` (`crates/aura-cli/src/daemon.rs`, `crates/aura-root/src/ipc.rs`, `takeover.rs`, `android-trigger/`):**
+  - Implemented `aura daemon` (`aurad`) on `/data/adb/aura/aurad.sock` with Linux kernel `SO_PEERCRED` verification and APK V2 certificate SHA-256 pinning restricting `dev.ice.aura.trigger` (`Theme.NoDisplay` stub) strictly to `OpenGui`.
+  - Implemented atomic 6-phase `aura takeover` migrating `dev.ice.aura` → `/data/adb/modules/aura/` (`id=aura`), verifying the mandatory **4-gate self-test** with automatic snapshot rollback on any gate failure, suppressing Magisk `stub.apk`, and cleaning up legacy manager APKs.
+  - Updated `packaging/flashable-zip/` (`module.prop`, `customize.sh`, `service.sh`, `post-fs-data.sh`, `action.sh`, `update-binary`).
+- **5-Tab IBM Carbon UI (`Overview | Root | Modules | Installer | System`):**
+  - Added the new `Root` tab (`NavTab::Root`) and data-driven dynamic `SettingSchema` renderer in `crates/aura-core/src/renderer.rs`, plus `aurad` status and Bootloop-Guard / Snapshot Rollback controls in the `System` tab.
+  - Deferred Phase 4 (`aura-webui`) and hid unused WebUI toggles from the `System` tab.
+- **Native Boot-Patcher Pipeline & Recovery Parity (`crates/aura-root/src/boot_patch.rs`, `aura root boot-inspect|boot-patch`):**
+  - Implemented strict per-method partition dispatch (no global `BLOCK=auto`): Magisk staging outside `/dev/tmp`, KernelSU LKM authoritative KMI resolution from `boot<slot>` + GKI 2.0 pre-flight, and APatch `boot`-ONLY hard assertion (`ApatchBootOnlyViolation`) with direct `kptools` exit-code & size verification.
+  - Added A/B inactive OTA slot targeting (`_a` ↔ `_b`), automatic `/data/adb/modules/aura/` bootstrap embedding, deterministic `openrecoveryscript` handover when live writes are denied, and 100 % Recovery ↔ Android parity.
+- **Documentation & Portal (`docs/AURA-ROOT-AIO-PACKAGING.md`, `docs/WIKI.md`, `README.md`, `site/`):**
+  - Documented the MIT/Apache-2.0 ↔ GPLv3 license boundary for external `AURA-Root-AIO` AnyKernel3 packaging and updated README, Developer Wiki, GitHub Pages, and CI/Release/Pages workflows.
+
+---
+
 ## [V261205] — 2026-12-07
 
 ### Changes
