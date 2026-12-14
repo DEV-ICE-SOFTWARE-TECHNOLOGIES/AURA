@@ -15,6 +15,8 @@ pub enum CarbonIcon {
     Power,
     ArrowRight,
     ChevronRight,
+    ChevronDown,
+    ChevronUp,
     Checkmark,
     Warning,
     Chip,
@@ -145,6 +147,12 @@ pub fn draw_icon(dl: &mut DisplayList, icon: CarbonIcon, x: f32, y: f32, size: f
         }
         CarbonIcon::ChevronRight => {
             poly(dl, &[(12.0, 8.0), (20.0, 16.0), (12.0, 24.0)], false);
+        }
+        CarbonIcon::ChevronDown => {
+            poly(dl, &[(8.0, 12.0), (16.0, 20.0), (24.0, 12.0)], false);
+        }
+        CarbonIcon::ChevronUp => {
+            poly(dl, &[(8.0, 20.0), (16.0, 12.0), (24.0, 20.0)], false);
         }
         CarbonIcon::Checkmark => {
             poly(dl, &[(6.0, 16.5), (13.0, 23.5), (26.0, 9.5)], false);

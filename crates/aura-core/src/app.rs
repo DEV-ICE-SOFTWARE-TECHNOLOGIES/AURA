@@ -54,6 +54,13 @@ impl NavTab {
 }
 
 /// Interactive action bound to a rendered IBM Carbon hit region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerSection {
+    LocalPackages,
+    OnlineHub,
+    Templates,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiAction {
     SelectTab(NavTab),
@@ -76,6 +83,7 @@ pub enum UiAction {
     ToggleModule(usize),
     OpenTemplate(PackageKind),
     OpenZipPackage(usize),
+    ToggleInstallerSection(InstallerSection),
     RefreshOnlineHub,
     InstallHubProject(usize),
     InstallerClose,
@@ -191,6 +199,10 @@ pub struct AuraApp {
     pub hub_projects: Vec<HubProject>,
     /// True once the Online Hub has been refreshed live over the network in this session.
     pub hub_synced_online: bool,
+    /// IBM Carbon Accordion expand/collapse state for Installer tab sections.
+    pub installer_local_expanded: bool,
+    pub installer_hub_expanded: bool,
+    pub installer_templates_expanded: bool,
     /// Dynamic capability-driven schema rendered in the `Root` tab.
     pub root_schema: SettingSchema,
     /// Universal AURA daemon, bootguard, and localhost WebUI state in the `System` tab.
@@ -274,6 +286,9 @@ impl AuraApp {
             installer: None,
             hub_projects: default_hub_projects(),
             hub_synced_online: false,
+            installer_local_expanded: true,
+            installer_hub_expanded: true,
+            installer_templates_expanded: false,
             root_schema: SettingSchema::simulated_demo(),
             runtime_state: RuntimeControlState::simulated(),
             expanded_app_list: None,
@@ -1117,6 +1132,21 @@ impl AuraApp {
                 }
                 FrameOutcome::Idle
             }
+            UiAction::ToggleInstallerSection(section) => {
+                match section {
+                    InstallerSection::LocalPackages => {
+                        self.installer_local_expanded = !self.installer_local_expanded;
+                    }
+                    InstallerSection::OnlineHub => {
+                        self.installer_hub_expanded = !self.installer_hub_expanded;
+                    }
+                    InstallerSection::Templates => {
+                        self.installer_templates_expanded = !self.installer_templates_expanded;
+                    }
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
             UiAction::RefreshOnlineHub => {
                 self.emit_sound(SoundCue::TouchPluck);
                 self.status_banner = Some("Syncing AURA Online Hub registry...".into());
@@ -1747,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn root_tab_in_recovery_renders_boot_into_android_notice() {
+    fn root_tab_in_recovery_renders_boot_into_android_and_aurasu_notice() {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
         app.root_schema.context = ExecutionContext::CustomRecovery;
         app.runtime_state.aura_su_manager_active = false;
@@ -1756,7 +1786,84 @@ mod tests {
         app.switch_tab(NavTab::Root);
         assert_eq!(app.active_tab, NavTab::Root);
         assert!(!app.su_manager_modal_open);
+        for _ in 0..12 {
+            app.tick(0.04);
+        }
+        let _ = app.render_display_list();
+        // Should have an Installer CTA button inside the content viewport
+        let open_installer = app
+            .hit_regions
+            .iter()
+            .find(|(rect, a)| {
+                *a == UiAction::SelectTab(NavTab::Rescue)
+                    && app
+                        .metrics
+                        .content_viewport
+                        .contains(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+            })
+            .expect("Open Installer CTA in Recovery Root tab")
+            .0;
+        app.handle_event(InputEvent::TouchUp {
+            x: (open_installer.x + open_installer.w * 0.5) as i32,
+            y: (open_installer.y + open_installer.h * 0.5) as i32,
+        });
+        assert_eq!(app.active_tab, NavTab::Rescue);
         assert!(app.render_into_cached().is_some());
+    }
+
+    #[test]
+    fn installer_sections_expand_collapse_with_templates_at_bottom() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.switch_tab(NavTab::Rescue);
+        assert!(app.installer_local_expanded);
+        assert!(app.installer_hub_expanded);
+        assert!(!app.installer_templates_expanded);
+
+        let _ = app.render_display_list();
+        let local_y = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::LocalPackages))
+            .expect("Local Packages accordion header")
+            .0
+            .y;
+        let hub_y = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::OnlineHub))
+            .expect("Online Hub accordion header")
+            .0
+            .y;
+        let tpl_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::Templates))
+            .expect("Templates accordion header")
+            .0;
+        assert!(local_y < hub_y);
+        assert!(hub_y < tpl_rect.y);
+
+        // Expand Templates section via tap
+        app.handle_event(InputEvent::TouchUp {
+            x: (tpl_rect.x + tpl_rect.w * 0.5) as i32,
+            y: (tpl_rect.y + tpl_rect.h * 0.5) as i32,
+        });
+        assert!(app.installer_templates_expanded);
+        assert!(app.render_into_cached().is_some());
+
+        // Collapse Local Packages & Online Hub via tap
+        let _ = app.render_display_list();
+        let local_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::LocalPackages))
+            .unwrap()
+            .0;
+        app.handle_event(InputEvent::TouchUp {
+            x: (local_rect.x + local_rect.w * 0.5) as i32,
+            y: (local_rect.y + local_rect.h * 0.5) as i32,
+        });
+        assert!(!app.installer_local_expanded);
     }
 
     #[test]

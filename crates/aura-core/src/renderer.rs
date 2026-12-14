@@ -10,7 +10,7 @@
 
 use tiny_skia::Pixmap;
 
-use crate::app::{AuraApp, NavTab, UiAction};
+use crate::app::{AuraApp, InstallerSection, NavTab, UiAction};
 use crate::audio::SoundCategory;
 use crate::display_list::DisplayList;
 use crate::haptics::{HapticCategory, HapticStrength};
@@ -1971,7 +1971,83 @@ fn render_root(
                 Some(3),
             );
         }
-        return (y + card_h + pad) - (vp.y - scroll_y);
+        y += card_h + (12.0 * dp).round();
+
+        // Companion IBM Carbon info card: AURA-SU universal root patching & switching (local or Online Hub)
+        let ak = stagger_progress(vt, 2, 0.06, 0.52, IbmCurve::ExpressiveEntrance) * ss_alpha;
+        let aurasu_h = (216.0 * dp).round();
+        let r2 = Rect::new(x0 + part_r, y, cw, aurasu_h);
+        if ak > 0.01 && is_visible(r2, clip) {
+            dl.fill_rect(r2, alpha_scale(card_bg, ak));
+            dl.stroke_rect(r2, (1.0 * dp).max(1.0), alpha_scale(pal.border_subtle, ak));
+            dl.fill_rect(
+                Rect::new(r2.x, r2.y, (3.0 * dp).round(), r2.h),
+                alpha_scale(pal.interactive, ak),
+            );
+            let isz = (18.0 * dp).round();
+            draw_icon(
+                dl,
+                CarbonIcon::Install,
+                r2.x + 18.0 * dp,
+                r2.y + 18.0 * dp,
+                isz,
+                alpha_scale(pal.interactive, ak),
+            );
+            dl.draw_text(
+                s.root_recovery_aurasu_eyebrow,
+                r2.x + 18.0 * dp + isz + 10.0 * dp,
+                r2.y + 20.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.interactive, ak),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    s.root_recovery_aurasu_title,
+                    FontFace::PlexSansLight,
+                    (19.0 * dp).round(),
+                    r2.w - 36.0 * dp,
+                ),
+                r2.x + 18.0 * dp,
+                r2.y + 48.0 * dp,
+                FontFace::PlexSansLight,
+                (19.0 * dp).round(),
+                alpha_scale(pal.text_primary, ak),
+            );
+            draw_text_wrapped_dl(
+                dl,
+                s.root_recovery_aurasu_body,
+                r2.x + 18.0 * dp,
+                r2.y + 82.0 * dp,
+                r2.w - 36.0 * dp,
+                FontFace::PlexSansRegular,
+                (13.0 * dp).round(),
+                alpha_scale(pal.text_secondary, ak),
+                Some(3),
+            );
+            let btn_h = (44.0 * dp).round();
+            let btn_rect = Rect::new(
+                r2.x + 18.0 * dp,
+                r2.y + r2.h - btn_h - 16.0 * dp,
+                (r2.w - 36.0 * dp).min(300.0 * dp),
+                btn_h,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                btn_rect,
+                s.root_recovery_open_installer,
+                CarbonIcon::ArrowRight,
+                alpha_scale(pal.interactive, ak),
+                alpha_scale(pal.interactive_hover, ak),
+                alpha_scale(pal.text_on_color, ak),
+                dp,
+                clip,
+                hits,
+                UiAction::SelectTab(NavTab::Rescue),
+            );
+        }
+        return (y + aurasu_h + pad) - (vp.y - scroll_y);
     }
 
     // Companion mode under another Android root manager: keep Root tab empty until user confirms takeover.
@@ -3127,274 +3203,171 @@ fn render_rescue(
     }
     y += 18.0 * dp;
 
-    // 1. Built-in Interactive Package Templates (Systemless Module, System Mod Pack, Custom ROM)
-    if g_fade > 0.01 {
-        dl.draw_text(
-            s.installer_templates_section,
-            x0 + g_slide * (vp.w * 0.65),
-            y,
-            FontFace::PlexMonoRegular,
-            (11.5 * dp).round(),
-            alpha_scale(pal.text_helper, g_fade),
-        );
-    }
-    y += 22.0 * dp;
+    // ── Section 1: Local Flashable ZIP Packages (`/sdcard/Download`) ──────────
+    let acc_h = (48.0 * dp).round();
+    y = draw_installer_accordion_header(
+        dl,
+        app,
+        Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h),
+        s.installer_local_section,
+        app.telemetry.downloads.len(),
+        app.installer_local_expanded,
+        InstallerSection::LocalPackages,
+        pal,
+        card_bg,
+        g_fade,
+        dp,
+        clip,
+        hits,
+    );
 
-    let templates: [(PackageKind, &str, &str, Rgba); 3] = [
-        (
-            PackageKind::SystemlessModule,
-            "Systemless Module Template",
-            "Magisk / KernelSU / APatch · system.prop & interactive wizard",
-            pal.interactive,
-        ),
-        (
-            PackageKind::SystemMod,
-            "System Mod Pack Template",
-            "Selective audio/UI tweaks with checkboxes & radio profiles",
-            ibm::CYAN_40,
-        ),
-        (
-            PackageKind::CustomRom,
-            "Custom ROM / OTA Template",
-            "A/B inactive slot guard, GApps tier & clean-flash options",
-            ibm::TEAL_40,
-        ),
-    ];
-
-    let gap = (4.0 * dp).round();
-    let tpl_cols = if cw >= 620.0 * dp { 3 } else { 1 };
-    let tpl_w = (cw - gap * (tpl_cols as f32 - 1.0)) / tpl_cols as f32;
-    let tpl_h = (82.0 * dp).round();
-    for (idx, (kind, title, desc, accent)) in templates.iter().enumerate() {
-        let rk_in = stagger_progress(vt, idx + 1, 0.04, 0.50, IbmCurve::ExpressiveEntrance);
-        let (part_slide, part_fade) = part_curve(ss, idx + 1);
-        let rk = rk_in * part_fade;
-        let col = idx % tpl_cols;
-        let row_i = idx / tpl_cols;
-        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
-        let rect = Rect::new(
-            x0 + col as f32 * (tpl_w + gap) + part_dx,
-            y + row_i as f32 * (tpl_h + gap) + (1.0 - rk_in) * (12.0 * dp),
-            tpl_w,
-            tpl_h,
-        );
-        let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenTemplate(*kind));
-        if rk > 0.01 && is_visible(rect, clip) {
-            dl.fill_rect(
-                rect,
-                alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
-            );
-            dl.fill_rect(
-                Rect::new(rect.x, rect.y, (3.0 * dp).round(), rect.h),
-                alpha_scale(*accent, rk),
-            );
-            dl.fill_rect(
-                Rect::new(
-                    rect.x,
-                    rect.y + rect.h - (1.0 * dp).max(1.0),
-                    rect.w,
-                    (1.0 * dp).max(1.0),
-                ),
-                alpha_scale(pal.border_subtle, rk),
-            );
-
-            let badge_w = (76.0 * dp).round();
-            let badge_h = (22.0 * dp).round();
-            draw_carbon_tag(
-                dl,
-                Rect::new(
-                    rect.x + rect.w - badge_w - 14.0 * dp,
-                    rect.y + 14.0 * dp,
-                    badge_w,
-                    badge_h,
-                ),
-                kind.badge(),
-                alpha_scale(pal.tag_blue_bg, rk),
-                alpha_scale(pal.tag_blue_fg, rk),
-                dp,
-            );
-
-            let text_w = (rect.w - badge_w - 40.0 * dp).max(80.0);
-            dl.draw_text(
-                &truncate_to_width(title, FontFace::PlexSansMedium, (14.5 * dp).round(), text_w),
-                rect.x + 16.0 * dp,
-                rect.y + 14.0 * dp,
-                FontFace::PlexSansMedium,
-                (14.5 * dp).round(),
-                alpha_scale(pal.text_primary, rk),
-            );
-            dl.draw_text(
-                &truncate_to_width(
-                    desc,
-                    FontFace::PlexSansRegular,
-                    (12.0 * dp).round(),
-                    rect.w - 48.0 * dp,
-                ),
-                rect.x + 16.0 * dp,
-                rect.y + 42.0 * dp,
-                FontFace::PlexSansRegular,
-                (12.0 * dp).round(),
-                alpha_scale(pal.text_secondary, rk),
-            );
-            let isz = (16.0 * dp).round();
-            draw_icon(
-                dl,
-                CarbonIcon::ArrowRight,
-                rect.x + rect.w - isz - 14.0 * dp,
-                rect.y + rect.h - isz - 12.0 * dp,
-                isz,
-                alpha_scale(pal.link_primary, rk),
-            );
-            hits.push((clip_rect(rect, clip), UiAction::OpenTemplate(*kind)));
-        }
-    }
-    y += templates.len().div_ceil(tpl_cols) as f32 * (tpl_h + gap) + 18.0 * dp;
-
-    // 2. Local Flashable ZIP Packages in `/sdcard/Download`
-    if g_fade > 0.01 {
-        dl.draw_text(
-            "PACKAGES IN /SDCARD/DOWNLOAD (TAP TO INSTALL)",
-            x0 + g_slide * (vp.w * 0.65),
-            y,
-            FontFace::PlexMonoRegular,
-            (11.5 * dp).round(),
-            alpha_scale(pal.text_helper, g_fade),
-        );
-    }
-    y += 22.0 * dp;
-
-    if app.telemetry.downloads.is_empty() {
-        if g_fade > 0.01 {
-            y = draw_inline_notice(
-                dl,
-                x0 + g_slide * (vp.w * 0.75 + 48.0 * dp),
-                y,
-                cw,
-                s.no_downloads,
-                alpha_scale(pal.support_warning, g_fade),
-                pal,
-                alpha_scale(card_bg, g_fade),
-                dp,
-                clip,
-            );
-        }
-    } else {
-        let row_h = (68.0 * dp).round();
-        for (idx, item) in app.telemetry.downloads.iter().enumerate() {
-            let rk_in =
-                stagger_progress(vt, idx.min(8) + 4, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-            let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 2);
-            let rk = rk_in * part_fade;
-            let part_dx =
-                if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
-            let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
-            let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenZipPackage(idx));
-            if rk > 0.01 && is_visible(row, clip) {
-                dl.fill_rect(
-                    row,
-                    alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
-                );
-                dl.fill_rect(
-                    Rect::new(
-                        row.x,
-                        row.y + row.h - (1.0 * dp).max(1.0),
-                        row.w,
-                        (1.0 * dp).max(1.0),
-                    ),
-                    alpha_scale(pal.border_subtle, rk),
-                );
-                let isz = (18.0 * dp).round();
-                draw_icon(
+    if app.installer_local_expanded {
+        if app.telemetry.downloads.is_empty() {
+            if g_fade > 0.01 {
+                y = draw_inline_notice(
                     dl,
-                    CarbonIcon::Install,
-                    row.x + 14.0 * dp,
-                    row.y + ((row.h - isz) * 0.5).round(),
-                    isz,
-                    alpha_scale(pal.link_primary, rk),
-                );
-
-                let tag_w = (68.0 * dp).round();
-                let tag_h = (22.0 * dp).round();
-                draw_carbon_tag(
-                    dl,
-                    Rect::new(
-                        row.x + row.w - tag_w - 14.0 * dp,
-                        row.y + 12.0 * dp,
-                        tag_w,
-                        tag_h,
-                    ),
-                    "INSTALL",
-                    alpha_scale(pal.interactive, rk),
-                    alpha_scale(pal.text_on_color, rk),
+                    x0 + g_slide * (vp.w * 0.75 + 48.0 * dp),
+                    y,
+                    cw,
+                    s.no_downloads,
+                    alpha_scale(pal.support_warning, g_fade),
+                    pal,
+                    alpha_scale(card_bg, g_fade),
                     dp,
+                    clip,
                 );
+            }
+        } else {
+            let row_h = (68.0 * dp).round();
+            for (idx, item) in app.telemetry.downloads.iter().enumerate() {
+                let rk_in =
+                    stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+                let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 1);
+                let rk = rk_in * part_fade;
+                let part_dx =
+                    if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
+                let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
+                let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenZipPackage(idx));
+                if rk > 0.01 && is_visible(row, clip) {
+                    dl.fill_rect(
+                        row,
+                        alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
+                    );
+                    dl.fill_rect(
+                        Rect::new(
+                            row.x,
+                            row.y + row.h - (1.0 * dp).max(1.0),
+                            row.w,
+                            (1.0 * dp).max(1.0),
+                        ),
+                        alpha_scale(pal.border_subtle, rk),
+                    );
+                    let isz = (18.0 * dp).round();
+                    draw_icon(
+                        dl,
+                        CarbonIcon::Install,
+                        row.x + 14.0 * dp,
+                        row.y + ((row.h - isz) * 0.5).round(),
+                        isz,
+                        alpha_scale(pal.link_primary, rk),
+                    );
 
-                let mb = item.size_bytes as f64 / 1_048_576.0;
-                let size_str = if mb >= 0.1 {
-                    format!("{mb:.2} MB")
-                } else {
-                    format!("{} KB", (item.size_bytes / 1024).max(1))
-                };
-                let sz_w = measure_text(&size_str, FontFace::PlexMonoRegular, (11.0 * dp).round());
-                dl.draw_text(
-                    &size_str,
-                    row.x + row.w - sz_w - 14.0 * dp,
-                    row.y + 42.0 * dp,
-                    FontFace::PlexMonoRegular,
-                    (11.0 * dp).round(),
-                    alpha_scale(pal.text_secondary, rk),
-                );
+                    let tag_w = (68.0 * dp).round();
+                    let tag_h = (22.0 * dp).round();
+                    draw_carbon_tag(
+                        dl,
+                        Rect::new(
+                            row.x + row.w - tag_w - 14.0 * dp,
+                            row.y + 12.0 * dp,
+                            tag_w,
+                            tag_h,
+                        ),
+                        "INSTALL",
+                        alpha_scale(pal.interactive, rk),
+                        alpha_scale(pal.text_on_color, rk),
+                        dp,
+                    );
 
-                let name_w = (row.w - tag_w - 72.0 * dp).max(80.0);
-                dl.draw_text(
-                    &truncate_to_width(
-                        &item.name,
-                        FontFace::PlexSansMedium,
-                        (14.0 * dp).round(),
-                        name_w,
-                    ),
-                    row.x + 44.0 * dp,
-                    row.y + 13.0 * dp,
-                    FontFace::PlexSansMedium,
-                    (14.0 * dp).round(),
-                    alpha_scale(pal.text_primary, rk),
-                );
-                dl.draw_text(
-                    &truncate_to_width(
-                        &item.path,
+                    let mb = item.size_bytes as f64 / 1_048_576.0;
+                    let size_str = if mb >= 0.1 {
+                        format!("{mb:.2} MB")
+                    } else {
+                        format!("{} KB", (item.size_bytes / 1024).max(1))
+                    };
+                    let sz_w =
+                        measure_text(&size_str, FontFace::PlexMonoRegular, (11.0 * dp).round());
+                    dl.draw_text(
+                        &size_str,
+                        row.x + row.w - sz_w - 14.0 * dp,
+                        row.y + 42.0 * dp,
                         FontFace::PlexMonoRegular,
                         (11.0 * dp).round(),
-                        name_w,
-                    ),
-                    row.x + 44.0 * dp,
-                    row.y + 39.0 * dp,
-                    FontFace::PlexMonoRegular,
-                    (11.0 * dp).round(),
-                    alpha_scale(pal.text_helper, rk),
-                );
-                hits.push((clip_rect(row, clip), UiAction::OpenZipPackage(idx)));
+                        alpha_scale(pal.text_secondary, rk),
+                    );
+
+                    let name_w = (row.w - tag_w - 72.0 * dp).max(80.0);
+                    dl.draw_text(
+                        &truncate_to_width(
+                            &item.name,
+                            FontFace::PlexSansMedium,
+                            (14.0 * dp).round(),
+                            name_w,
+                        ),
+                        row.x + 44.0 * dp,
+                        row.y + 13.0 * dp,
+                        FontFace::PlexSansMedium,
+                        (14.0 * dp).round(),
+                        alpha_scale(pal.text_primary, rk),
+                    );
+                    dl.draw_text(
+                        &truncate_to_width(
+                            &item.path,
+                            FontFace::PlexMonoRegular,
+                            (11.0 * dp).round(),
+                            name_w,
+                        ),
+                        row.x + 44.0 * dp,
+                        row.y + 39.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        alpha_scale(pal.text_helper, rk),
+                    );
+                    hits.push((clip_rect(row, clip), UiAction::OpenZipPackage(idx)));
+                }
+                y += row_h;
             }
-            y += row_h;
         }
     }
 
-    // ── Section 3: AURA Online Hub (Ecosystem Registry) ────────────────────────
-    y += (20.0 * dp).round();
-    let hub_hdr_h = (36.0 * dp).round();
-    let hub_hdr = Rect::new(x0, y, cw, hub_hdr_h);
+    // ── Section 2: AURA Online Hub (Ecosystem Registry) ───────────────────────
+    y += (14.0 * dp).round();
+    let hub_hdr = Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h);
+    y = draw_installer_accordion_header(
+        dl,
+        app,
+        hub_hdr,
+        s.installer_hub_section,
+        app.hub_projects.len(),
+        app.installer_hub_expanded,
+        InstallerSection::OnlineHub,
+        pal,
+        card_bg,
+        g_fade,
+        dp,
+        clip,
+        hits,
+    );
+    // Overlay SYNC HUB button & ONLINE/CACHED tag cleanly to the left of the accordion chevron
     if g_fade > 0.01 && is_visible(hub_hdr, clip) {
-        dl.draw_text(
-            "ONLINE HUB · AURA ECOSYSTEM",
-            x0,
-            y + (9.0 * dp).round(),
-            FontFace::PlexMonoRegular,
-            (11.0 * dp).round(),
-            alpha_scale(pal.text_secondary, g_fade),
-        );
-
-        let sync_w = (88.0 * dp).round();
+        let chev_reserve = (40.0 * dp).round();
+        let sync_w = (82.0 * dp).round();
         let sync_h = (26.0 * dp).round();
-        let sync_btn = Rect::new(x0 + cw - sync_w, y + (3.0 * dp).round(), sync_w, sync_h);
+        let sync_btn = Rect::new(
+            hub_hdr.x + hub_hdr.w - chev_reserve - sync_w,
+            hub_hdr.y + ((hub_hdr.h - sync_h) * 0.5).round(),
+            sync_w,
+            sync_h,
+        );
         let sync_pressed = app.pressed_action.as_ref() == Some(&UiAction::RefreshOnlineHub);
         dl.fill_rect(
             sync_btn,
@@ -3419,143 +3392,408 @@ fn render_rescue(
         );
         hits.push((clip_rect(sync_btn, clip), UiAction::RefreshOnlineHub));
 
-        let badge_w = (64.0 * dp).round();
+        let badge_w = (60.0 * dp).round();
         let badge_h = (22.0 * dp).round();
-        draw_carbon_tag(
-            dl,
-            Rect::new(
-                sync_btn.x - badge_w - (8.0 * dp).round(),
-                y + (5.0 * dp).round(),
-                badge_w,
-                badge_h,
-            ),
-            if app.hub_synced_online {
-                "ONLINE"
-            } else {
-                "CACHED"
-            },
-            alpha_scale(
-                if app.hub_synced_online {
-                    pal.support_success
-                } else {
-                    pal.layer_02
-                },
-                g_fade,
-            ),
-            alpha_scale(
-                if app.hub_synced_online {
-                    pal.text_on_color
-                } else {
-                    pal.text_secondary
-                },
-                g_fade,
-            ),
-            dp,
-        );
-    }
-    y += hub_hdr_h;
-
-    let hub_row_h = (82.0 * dp).round();
-    for (idx, proj) in app.hub_projects.iter().enumerate() {
-        let rk_in = stagger_progress(vt, idx.min(8) + 6, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-        let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 3);
-        let rk = rk_in * part_fade;
-        let part_dx = if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
-        let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, hub_row_h);
-        let pressed = app.pressed_action.as_ref() == Some(&UiAction::InstallHubProject(idx));
-        if rk > 0.01 && is_visible(row, clip) {
-            dl.fill_rect(
-                row,
-                alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
-            );
-            dl.fill_rect(
-                Rect::new(row.x, row.y, (3.0 * dp).max(2.0), row.h),
-                alpha_scale(pal.interactive, rk),
-            );
-            dl.fill_rect(
-                Rect::new(
-                    row.x,
-                    row.y + row.h - (1.0 * dp).max(1.0),
-                    row.w,
-                    (1.0 * dp).max(1.0),
-                ),
-                alpha_scale(pal.border_subtle, rk),
-            );
-
-            let tag_w = (72.0 * dp).round();
-            let tag_h = (22.0 * dp).round();
+        if cw >= 380.0 * dp {
             draw_carbon_tag(
                 dl,
                 Rect::new(
-                    row.x + row.w - tag_w - 14.0 * dp,
-                    row.y + 12.0 * dp,
-                    tag_w,
-                    tag_h,
+                    sync_btn.x - badge_w - (8.0 * dp).round(),
+                    hub_hdr.y + ((hub_hdr.h - badge_h) * 0.5).round(),
+                    badge_w,
+                    badge_h,
                 ),
-                "GET ZIP",
-                alpha_scale(pal.interactive, rk),
-                alpha_scale(pal.text_on_color, rk),
+                if app.hub_synced_online {
+                    "ONLINE"
+                } else {
+                    "CACHED"
+                },
+                alpha_scale(
+                    if app.hub_synced_online {
+                        pal.support_success
+                    } else {
+                        pal.layer_02
+                    },
+                    g_fade,
+                ),
+                alpha_scale(
+                    if app.hub_synced_online {
+                        pal.text_on_color
+                    } else {
+                        pal.text_secondary
+                    },
+                    g_fade,
+                ),
                 dp,
             );
+        }
+    }
 
-            let meta_right = format!("{} · {} MB", proj.tag, proj.size_mb);
-            let mr_w = measure_text(&meta_right, FontFace::PlexMonoRegular, (10.5 * dp).round());
-            dl.draw_text(
-                &meta_right,
-                row.x + row.w - mr_w - 14.0 * dp,
-                row.y + 42.0 * dp,
-                FontFace::PlexMonoRegular,
-                (10.5 * dp).round(),
-                alpha_scale(pal.text_secondary, rk),
-            );
+    if app.installer_hub_expanded {
+        let hub_row_h = (82.0 * dp).round();
+        for (idx, proj) in app.hub_projects.iter().enumerate() {
+            let rk_in =
+                stagger_progress(vt, idx.min(8) + 3, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+            let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 2);
+            let rk = rk_in * part_fade;
+            let part_dx =
+                if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
+            let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, hub_row_h);
+            let pressed = app.pressed_action.as_ref() == Some(&UiAction::InstallHubProject(idx));
+            if rk > 0.01 && is_visible(row, clip) {
+                dl.fill_rect(
+                    row,
+                    alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
+                );
+                dl.fill_rect(
+                    Rect::new(row.x, row.y, (3.0 * dp).max(2.0), row.h),
+                    alpha_scale(pal.interactive, rk),
+                );
+                dl.fill_rect(
+                    Rect::new(
+                        row.x,
+                        row.y + row.h - (1.0 * dp).max(1.0),
+                        row.w,
+                        (1.0 * dp).max(1.0),
+                    ),
+                    alpha_scale(pal.border_subtle, rk),
+                );
 
-            let title_w = (row.w - tag_w - 42.0 * dp).max(80.0);
-            let title_line = format!("{}  [{}]", proj.name, proj.template.to_uppercase());
-            dl.draw_text(
-                &truncate_to_width(
-                    &title_line,
+                let tag_w = (72.0 * dp).round();
+                let tag_h = (22.0 * dp).round();
+                draw_carbon_tag(
+                    dl,
+                    Rect::new(
+                        row.x + row.w - tag_w - 14.0 * dp,
+                        row.y + 12.0 * dp,
+                        tag_w,
+                        tag_h,
+                    ),
+                    "GET ZIP",
+                    alpha_scale(pal.interactive, rk),
+                    alpha_scale(pal.text_on_color, rk),
+                    dp,
+                );
+
+                let meta_right = format!("{} · {} MB", proj.tag, proj.size_mb);
+                let mr_w =
+                    measure_text(&meta_right, FontFace::PlexMonoRegular, (10.5 * dp).round());
+                dl.draw_text(
+                    &meta_right,
+                    row.x + row.w - mr_w - 14.0 * dp,
+                    row.y + 42.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (10.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, rk),
+                );
+
+                let title_w = (row.w - tag_w - 42.0 * dp).max(80.0);
+                let title_line = format!("{}  [{}]", proj.name, proj.template.to_uppercase());
+                dl.draw_text(
+                    &truncate_to_width(
+                        &title_line,
+                        FontFace::PlexSansMedium,
+                        (14.0 * dp).round(),
+                        title_w,
+                    ),
+                    row.x + 16.0 * dp,
+                    row.y + 11.0 * dp,
                     FontFace::PlexSansMedium,
                     (14.0 * dp).round(),
-                    title_w,
-                ),
-                row.x + 16.0 * dp,
-                row.y + 11.0 * dp,
-                FontFace::PlexSansMedium,
-                (14.0 * dp).round(),
-                alpha_scale(pal.text_primary, rk),
-            );
-            dl.draw_text(
-                &truncate_to_width(
-                    &proj.repo,
+                    alpha_scale(pal.text_primary, rk),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &proj.repo,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        title_w,
+                    ),
+                    row.x + 16.0 * dp,
+                    row.y + 34.0 * dp,
                     FontFace::PlexMonoRegular,
                     (11.0 * dp).round(),
-                    title_w,
-                ),
-                row.x + 16.0 * dp,
-                row.y + 34.0 * dp,
-                FontFace::PlexMonoRegular,
-                (11.0 * dp).round(),
-                alpha_scale(pal.link_primary, rk),
-            );
-            dl.draw_text(
-                &truncate_to_width(
-                    &proj.description,
+                    alpha_scale(pal.link_primary, rk),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &proj.description,
+                        FontFace::PlexSansRegular,
+                        (11.5 * dp).round(),
+                        (row.w - 32.0 * dp).max(80.0),
+                    ),
+                    row.x + 16.0 * dp,
+                    row.y + 56.0 * dp,
                     FontFace::PlexSansRegular,
                     (11.5 * dp).round(),
-                    (row.w - 32.0 * dp).max(80.0),
-                ),
-                row.x + 16.0 * dp,
-                row.y + 56.0 * dp,
-                FontFace::PlexSansRegular,
-                (11.5 * dp).round(),
-                alpha_scale(pal.text_helper, rk),
-            );
-            hits.push((clip_rect(row, clip), UiAction::InstallHubProject(idx)));
+                    alpha_scale(pal.text_helper, rk),
+                );
+                hits.push((clip_rect(row, clip), UiAction::InstallHubProject(idx)));
+            }
+            y += hub_row_h;
         }
-        y += hub_row_h;
+    }
+
+    // ── Section 3: Built-in Interactive Package Templates (bottom, collapsible) ─
+    let templates: [(PackageKind, &str, &str, Rgba); 3] = [
+        (
+            PackageKind::SystemlessModule,
+            "Systemless Module Template",
+            "Magisk / KernelSU / APatch · system.prop & interactive wizard",
+            pal.interactive,
+        ),
+        (
+            PackageKind::SystemMod,
+            "System Mod Pack Template",
+            "Selective audio/UI tweaks with checkboxes & radio profiles",
+            ibm::CYAN_40,
+        ),
+        (
+            PackageKind::CustomRom,
+            "Custom ROM / OTA Template",
+            "A/B inactive slot guard, GApps tier & clean-flash options",
+            ibm::TEAL_40,
+        ),
+    ];
+
+    y += (14.0 * dp).round();
+    y = draw_installer_accordion_header(
+        dl,
+        app,
+        Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h),
+        s.installer_templates_section,
+        templates.len(),
+        app.installer_templates_expanded,
+        InstallerSection::Templates,
+        pal,
+        card_bg,
+        g_fade,
+        dp,
+        clip,
+        hits,
+    );
+
+    if app.installer_templates_expanded {
+        let gap = (4.0 * dp).round();
+        let tpl_cols = if cw >= 620.0 * dp { 3 } else { 1 };
+        let tpl_w = (cw - gap * (tpl_cols as f32 - 1.0)) / tpl_cols as f32;
+        let tpl_h = (82.0 * dp).round();
+        for (idx, (kind, title, desc, accent)) in templates.iter().enumerate() {
+            let rk_in = stagger_progress(vt, idx + 5, 0.04, 0.50, IbmCurve::ExpressiveEntrance);
+            let (part_slide, part_fade) = part_curve(ss, idx + 3);
+            let rk = rk_in * part_fade;
+            let col = idx % tpl_cols;
+            let row_i = idx / tpl_cols;
+            let part_dx =
+                if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
+            let rect = Rect::new(
+                x0 + col as f32 * (tpl_w + gap) + part_dx,
+                y + row_i as f32 * (tpl_h + gap) + (1.0 - rk_in) * (12.0 * dp),
+                tpl_w,
+                tpl_h,
+            );
+            let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenTemplate(*kind));
+            if rk > 0.01 && is_visible(rect, clip) {
+                dl.fill_rect(
+                    rect,
+                    alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
+                );
+                dl.fill_rect(
+                    Rect::new(rect.x, rect.y, (3.0 * dp).round(), rect.h),
+                    alpha_scale(*accent, rk),
+                );
+                dl.fill_rect(
+                    Rect::new(
+                        rect.x,
+                        rect.y + rect.h - (1.0 * dp).max(1.0),
+                        rect.w,
+                        (1.0 * dp).max(1.0),
+                    ),
+                    alpha_scale(pal.border_subtle, rk),
+                );
+
+                let badge_w = (76.0 * dp).round();
+                let badge_h = (22.0 * dp).round();
+                draw_carbon_tag(
+                    dl,
+                    Rect::new(
+                        rect.x + rect.w - badge_w - 14.0 * dp,
+                        rect.y + 14.0 * dp,
+                        badge_w,
+                        badge_h,
+                    ),
+                    kind.badge(),
+                    alpha_scale(pal.tag_blue_bg, rk),
+                    alpha_scale(pal.tag_blue_fg, rk),
+                    dp,
+                );
+
+                let text_w = (rect.w - badge_w - 40.0 * dp).max(80.0);
+                dl.draw_text(
+                    &truncate_to_width(
+                        title,
+                        FontFace::PlexSansMedium,
+                        (14.5 * dp).round(),
+                        text_w,
+                    ),
+                    rect.x + 16.0 * dp,
+                    rect.y + 14.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (14.5 * dp).round(),
+                    alpha_scale(pal.text_primary, rk),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        desc,
+                        FontFace::PlexSansRegular,
+                        (12.0 * dp).round(),
+                        rect.w - 48.0 * dp,
+                    ),
+                    rect.x + 16.0 * dp,
+                    rect.y + 42.0 * dp,
+                    FontFace::PlexSansRegular,
+                    (12.0 * dp).round(),
+                    alpha_scale(pal.text_secondary, rk),
+                );
+                let isz = (16.0 * dp).round();
+                draw_icon(
+                    dl,
+                    CarbonIcon::ArrowRight,
+                    rect.x + rect.w - isz - 14.0 * dp,
+                    rect.y + rect.h - isz - 12.0 * dp,
+                    isz,
+                    alpha_scale(pal.link_primary, rk),
+                );
+                hits.push((clip_rect(rect, clip), UiAction::OpenTemplate(*kind)));
+            }
+        }
+        y += templates.len().div_ceil(tpl_cols) as f32 * (tpl_h + gap);
     }
 
     (y + 24.0 * dp + scroll_y) - vp.y
+}
+
+/// IBM Carbon Accordion section header bar (expand/collapse with subtle active bar, count pill, and chevron).
+#[allow(clippy::too_many_arguments)]
+fn draw_installer_accordion_header(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    rect: Rect,
+    title: &str,
+    count: usize,
+    expanded: bool,
+    section: InstallerSection,
+    pal: Palette,
+    card_bg: Rgba,
+    alpha: f32,
+    dp: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    if alpha > 0.01 && is_visible(rect, clip) {
+        let action = UiAction::ToggleInstallerSection(section);
+        let pressed = app.pressed_action.as_ref() == Some(&action);
+        let bg = if pressed {
+            pal.layer_hover
+        } else if expanded {
+            pal.layer_02.with_alpha(card_bg.a)
+        } else {
+            card_bg
+        };
+        dl.fill_rect(rect, alpha_scale(bg, alpha));
+        let rule = (1.0 * dp).max(1.0);
+        dl.fill_rect(
+            Rect::new(rect.x, rect.y, rect.w, rule),
+            alpha_scale(pal.border_subtle, alpha),
+        );
+        dl.fill_rect(
+            Rect::new(rect.x, rect.y + rect.h - rule, rect.w, rule),
+            alpha_scale(pal.border_subtle, alpha),
+        );
+        if expanded {
+            dl.fill_rect(
+                Rect::new(rect.x, rect.y, (3.0 * dp).round(), rect.h),
+                alpha_scale(pal.interactive, alpha),
+            );
+        }
+
+        let isz = (16.0 * dp).round();
+        let chev_x = rect.x + rect.w - isz - (14.0 * dp).round();
+        let chev_y = rect.y + ((rect.h - isz) * 0.5).round();
+        draw_icon(
+            dl,
+            if expanded {
+                CarbonIcon::ChevronUp
+            } else {
+                CarbonIcon::ChevronDown
+            },
+            chev_x,
+            chev_y,
+            isz,
+            alpha_scale(
+                if expanded {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                },
+                alpha,
+            ),
+        );
+
+        let count_str = count.to_string();
+        let count_w = (measure_text(&count_str, FontFace::PlexMonoRegular, (10.5 * dp).round())
+            + 12.0 * dp)
+            .max(24.0 * dp)
+            .round();
+        let count_h = (20.0 * dp).round();
+
+        let reserve_right = if section == InstallerSection::OnlineHub {
+            (204.0 * dp).round()
+        } else {
+            (46.0 * dp).round()
+        };
+        let title_max_w = (rect.w - reserve_right - count_w - 28.0 * dp).max(80.0);
+        let title_trunc = truncate_to_width(
+            title,
+            FontFace::PlexMonoRegular,
+            (11.5 * dp).round(),
+            title_max_w,
+        );
+        let title_w = measure_text(&title_trunc, FontFace::PlexMonoRegular, (11.5 * dp).round());
+        let title_x = rect.x + (14.0 * dp).round();
+        dl.draw_text(
+            &title_trunc,
+            title_x,
+            rect.y + ((rect.h - 13.0 * dp) * 0.5).round(),
+            FontFace::PlexMonoRegular,
+            (11.5 * dp).round(),
+            alpha_scale(
+                if expanded {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                },
+                alpha,
+            ),
+        );
+
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                title_x + title_w + (8.0 * dp).round(),
+                rect.y + ((rect.h - count_h) * 0.5).round(),
+                count_w,
+                count_h,
+            ),
+            &count_str,
+            alpha_scale(pal.layer_01, alpha),
+            alpha_scale(pal.text_secondary, alpha),
+            dp,
+        );
+
+        hits.push((clip_rect(rect, clip), action));
+    }
+    rect.y + rect.h
 }
 
 /// 4-Step IBM Carbon Multi-Step Installer Wizard (Pre-Flight -> Options -> Review -> Install).
