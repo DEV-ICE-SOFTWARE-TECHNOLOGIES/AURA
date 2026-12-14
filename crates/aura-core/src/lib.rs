@@ -41,9 +41,9 @@ pub use schema::{
 };
 pub use settings::{
     AppEntry, AppListMode, BadgeTone, ExecutionContext, KpmModuleInfo, RebootRequirement,
-    RootCapabilities, RootFamily, RootVariant, SETTINGS_SCHEMA_VERSION, SelectOption,
-    SettingApplyResult, SettingAvailability, SettingControl, SettingGroup, SettingItem,
-    SettingSchema, SettingValue,
+    RootCapabilities, RootFamily, RootVariant, RuntimeControlState, SETTINGS_SCHEMA_VERSION,
+    SelectOption, SettingApplyResult, SettingAvailability, SettingControl, SettingGroup,
+    SettingItem, SettingSchema, SettingValue,
 };
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use theme::{Palette, Rgba, ThemeId, ibm};

@@ -20,6 +20,10 @@ use crate::installer::{CheckStatus, InstallerSession, InstallerStep};
 use crate::layout::{NavPlacement, Rect, Rotation};
 use crate::motion::{IbmCurve, stagger_progress};
 use crate::schema::PackageKind;
+use crate::settings::{
+    AppListMode, BadgeTone, ExecutionContext, RebootRequirement, RootFamily, RootVariant,
+    SettingAvailability, SettingControl, SettingItem, SettingValue,
+};
 use crate::theme::{Palette, Rgba, ThemeId, ibm};
 use crate::typography::{FontFace, line_height, measure_text, truncate_to_width, wrap_lines};
 
@@ -79,6 +83,7 @@ pub fn render_shell_to_display_list(
                 NavTab::Overview => {
                     render_overview(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
                 }
+                NavTab::Root => render_root(dl, app, pal, scroll_y, clip_content, ss, &mut hits),
                 NavTab::Modules => {
                     render_modules(dl, app, pal, scroll_y, clip_content, ss, &mut hits)
                 }
@@ -140,6 +145,11 @@ pub fn render_shell_to_display_list(
     // 7. IBM Carbon Exit Confirmation Modal ("Sicher ist Sicher")
     if app.exit_confirm_anim.value() > 0.01 {
         render_exit_confirm_modal(dl, app, pal, &mut hits);
+    }
+
+    // 7b. IBM Carbon Root / Rollback Confirmation Modal
+    if app.root_confirm_anim.value() > 0.01 {
+        render_root_confirm_modal(dl, app, pal, &mut hits);
     }
 
     // 8. IBM Carbon Live Volume HUD overlay (appears smoothly on Volume Up/Down in Android & Recovery)
@@ -1062,6 +1072,7 @@ fn render_navigation(
 
     let tabs = [
         (NavTab::Overview, s.nav_overview, CarbonIcon::Dashboard),
+        (NavTab::Root, s.nav_root, CarbonIcon::Shield),
         (NavTab::Modules, s.nav_modules, CarbonIcon::Modules),
         (NavTab::Rescue, s.nav_rescue, CarbonIcon::Install),
         (NavTab::System, s.nav_system, CarbonIcon::Settings),
@@ -1119,10 +1130,16 @@ fn render_navigation(
                     isz,
                     icon_color,
                 );
-                let lsz = (11.5 * dp).round();
-                let lw = measure_text(label, FontFace::PlexSansMedium, lsz);
-                dl.draw_text(
+                let lsz = (11.0 * dp).round();
+                let fit_lbl = truncate_to_width(
                     label,
+                    FontFace::PlexSansMedium,
+                    lsz,
+                    (rect.w - 8.0 * dp).max(20.0),
+                );
+                let lw = measure_text(&fit_lbl, FontFace::PlexSansMedium, lsz);
+                dl.draw_text(
+                    &fit_lbl,
                     rect.x + ((rect.w - lw) * 0.5).round(),
                     rect.y + 35.0 * dp,
                     if active {
@@ -1521,6 +1538,1040 @@ fn render_overview(
     y += btn_h + 24.0 * dp;
 
     (y + scroll_y) - vp.y
+}
+
+fn root_eyebrow_label(app: &AuraApp) -> &'static str {
+    let caps = &app.root_schema.capabilities;
+    match caps.variant {
+        Some(RootVariant::KitsuneMask) => "MAGISK · KITSUNE MASK",
+        Some(RootVariant::MagiskAlpha) => "MAGISK · ALPHA",
+        Some(RootVariant::MagiskCanary) => "MAGISK · CANARY",
+        Some(RootVariant::MagiskOfficial) => "MAGISK · OFFICIAL",
+        Some(RootVariant::SukiSuUltra) if caps.susfs_detected => "SUKISU ULTRA · SUSFS",
+        Some(RootVariant::SukiSuUltra) => "SUKISU ULTRA",
+        Some(RootVariant::KernelSuNext) if caps.susfs_detected => "KERNELSU NEXT · SUSFS",
+        Some(RootVariant::KernelSuNext) => "KERNELSU NEXT",
+        Some(RootVariant::KernelSuOfficial) if caps.susfs_detected => "KERNELSU · SUSFS",
+        Some(RootVariant::KernelSuOfficial) => "KERNELSU",
+        Some(RootVariant::APatch) => "APATCH · KERNELPATCH",
+        Some(RootVariant::RecoveryOffline) => "RECOVERY OFFLINE",
+        Some(RootVariant::Unrooted) | None => match caps.family {
+            Some(RootFamily::Magisk) => "MAGISK",
+            Some(RootFamily::KernelSu) => "KERNELSU",
+            Some(RootFamily::APatch) => "APATCH",
+            _ => app.strings().root_eyebrow,
+        },
+    }
+}
+
+fn context_badge_label(ctx: ExecutionContext) -> &'static str {
+    match ctx {
+        ExecutionContext::BootedAndroid => "BOOTED ANDROID",
+        ExecutionContext::CustomRecovery => "CUSTOM RECOVERY",
+        ExecutionContext::LocalhostWebUi => "LOCALHOST WEBUI",
+        ExecutionContext::DesktopSimulator => "SIMULATOR",
+    }
+}
+
+fn app_list_mode_label(mode: AppListMode) -> &'static str {
+    match mode {
+        AppListMode::MagiskDenyList => "DENYLIST",
+        AppListMode::MagiskSuList => "SULIST",
+        AppListMode::KernelSuAppProfiles => "APP PROFILES",
+        AppListMode::APatchExcludeList => "EXCLUDE LIST",
+    }
+}
+
+fn badge_colors(tone: BadgeTone, pal: Palette) -> (Rgba, Rgba) {
+    match tone {
+        BadgeTone::Neutral => (pal.layer_02, pal.text_secondary),
+        BadgeTone::Info => (pal.interactive.with_alpha(44), pal.link_primary),
+        BadgeTone::Success => (pal.support_success.with_alpha(46), pal.support_success),
+        BadgeTone::Warning => (pal.support_warning.with_alpha(48), pal.support_warning),
+        BadgeTone::Danger => (pal.support_error.with_alpha(48), pal.support_error),
+    }
+}
+
+fn render_root_confirm_modal(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let k = app.root_confirm_anim.value().clamp(0.0, 1.0);
+    if k <= 0.01 {
+        return;
+    }
+    let Some((_, title, prompt)) = &app.pending_confirm_action else {
+        return;
+    };
+    hits.clear();
+
+    let m = app.metrics;
+    let dp = m.dp;
+    let w = m.width as f32;
+    let h = m.height as f32;
+    let s = app.strings();
+
+    dl.fill_rect(
+        Rect::new(0.0, 0.0, w, h),
+        alpha_scale(ibm::GRAY_100.with_alpha(198), k),
+    );
+
+    let modal_w = (w - 36.0 * dp).min(420.0 * dp);
+    let modal_h = (224.0 * dp).round();
+    let mx = ((w - modal_w) * 0.5).round();
+    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp);
+    let card = Rect::new(mx, my, modal_w, modal_h);
+
+    let bg = if app.theme.is_dark() {
+        ibm::GRAY_90
+    } else {
+        ibm::WHITE
+    };
+    dl.fill_rect(card, alpha_scale(bg, k));
+    dl.stroke_rect(
+        card,
+        (1.0 * dp).max(1.0),
+        alpha_scale(pal.border_strong, k * 0.9),
+    );
+    dl.fill_rect(
+        Rect::new(card.x, card.y, card.w, (3.0 * dp).round()),
+        alpha_scale(pal.support_warning, k),
+    );
+
+    let pad = 20.0 * dp;
+    let isz = (18.0 * dp).round();
+    draw_icon(
+        dl,
+        CarbonIcon::Shield,
+        card.x + pad,
+        card.y + 20.0 * dp,
+        isz,
+        alpha_scale(pal.support_warning, k),
+    );
+    dl.draw_text(
+        &s.confirm_action_title.to_uppercase(),
+        card.x + pad + isz + 10.0 * dp,
+        card.y + 22.0 * dp,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.support_warning, k),
+    );
+
+    dl.draw_text(
+        &truncate_to_width(
+            title,
+            FontFace::PlexSansLight,
+            (20.0 * dp).round(),
+            card.w - pad * 2.0,
+        ),
+        card.x + pad,
+        card.y + 52.0 * dp,
+        FontFace::PlexSansLight,
+        (20.0 * dp).round(),
+        alpha_scale(pal.text_primary, k),
+    );
+
+    draw_text_wrapped_dl(
+        dl,
+        prompt,
+        card.x + pad,
+        card.y + 86.0 * dp,
+        card.w - pad * 2.0,
+        FontFace::PlexSansRegular,
+        (13.5 * dp).round(),
+        alpha_scale(pal.text_secondary, k),
+        Some(3),
+    );
+
+    let btn_h = (52.0 * dp).round();
+    let btn_y = card.y + card.h - btn_h;
+    let half_w = (card.w * 0.5).floor();
+    let cancel_rect = Rect::new(card.x, btn_y, half_w, btn_h);
+    let confirm_rect = Rect::new(card.x + half_w, btn_y, card.w - half_w, btn_h);
+    let modal_clip = (0.0, h);
+
+    draw_carbon_button(
+        dl,
+        app,
+        cancel_rect,
+        s.cancel,
+        CarbonIcon::ArrowRight,
+        alpha_scale(pal.button_secondary, k),
+        alpha_scale(pal.layer_hover, k),
+        alpha_scale(pal.text_on_color, k),
+        dp,
+        modal_clip,
+        hits,
+        UiAction::CancelConfirmSettingAction,
+    );
+    draw_carbon_button(
+        dl,
+        app,
+        confirm_rect,
+        s.confirm_action_btn,
+        CarbonIcon::Checkmark,
+        alpha_scale(pal.interactive, k),
+        alpha_scale(pal.interactive_hover, k),
+        alpha_scale(pal.text_on_color, k),
+        dp,
+        modal_clip,
+        hits,
+        UiAction::ConfirmSettingAction,
+    );
+}
+
+fn render_root(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    ss: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let vt = app.view_transition.raw_progress();
+    let hdr_k = stagger_progress(vt, 0, 0.0, 0.55, IbmCurve::ExpressiveEntrance);
+    let (s_slide, ss_alpha) = part_curve(ss, 1);
+    let part_l = -s_slide * (vp.w * 0.78 + 48.0 * dp);
+    let part_r = s_slide * (vp.w * 0.78 + 48.0 * dp);
+    let mut y = vp.y + pad - scroll_y;
+    let s = app.strings();
+    let card_bg = card_surface(pal, app);
+    let schema = &app.root_schema;
+
+    y = draw_page_header(
+        dl,
+        x0 + (1.0 - hdr_k) * app.tab_direction * (14.0 * dp),
+        y - ss * (110.0 * dp),
+        cw,
+        root_eyebrow_label(app),
+        s.root_title,
+        s.root_sub,
+        pal,
+        dp,
+        hdr_k * ss_alpha,
+    );
+
+    // 1. Capability summary strip (Backend/Version, Context, KMI/GKI 2.0)
+    let sum_cols = if m.grid_cols >= 3 { 3 } else { 2 };
+    let gap = (4.0 * dp).round();
+    let tile_w = (cw - gap * (sum_cols as f32 - 1.0)) / sum_cols as f32;
+    let tile_h = (66.0 * dp).round();
+    let backend_ver = if schema.capabilities.version_name.is_empty() {
+        "UNROOTED".to_string()
+    } else {
+        schema.capabilities.version_name.clone()
+    };
+    let kmi_val =
+        schema
+            .capabilities
+            .kmi_string
+            .as_deref()
+            .unwrap_or(if schema.capabilities.is_gki2 {
+                "GKI 2.0"
+            } else {
+                "Legacy / N/A"
+            });
+    let summary_tiles = [
+        ("ROOT BACKEND", backend_ver, pal.interactive),
+        (
+            "CONTEXT",
+            context_badge_label(schema.context).to_string(),
+            if schema.context == ExecutionContext::CustomRecovery {
+                pal.support_warning
+            } else {
+                pal.support_success
+            },
+        ),
+        (
+            "KMI / KERNEL",
+            kmi_val.to_string(),
+            if schema.capabilities.is_gki2 {
+                pal.link_primary
+            } else {
+                pal.text_helper
+            },
+        ),
+    ];
+    for (idx, (lbl, val, accent)) in summary_tiles.iter().enumerate() {
+        let tk = stagger_progress(vt, idx + 1, 0.04, 0.50, IbmCurve::ExpressiveEntrance) * ss_alpha;
+        let col = idx % sum_cols;
+        let row = idx / sum_cols;
+        let side_dx = if col == 0 { part_l } else { part_r };
+        let r = Rect::new(
+            x0 + col as f32 * (tile_w + gap) + side_dx,
+            y + row as f32 * (tile_h + gap),
+            tile_w,
+            tile_h,
+        );
+        if tk > 0.01 && is_visible(r, clip) {
+            dl.fill_rect(r, alpha_scale(card_bg, tk));
+            dl.fill_rect(
+                Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                alpha_scale(*accent, tk),
+            );
+            dl.draw_text(
+                lbl,
+                r.x + 12.0 * dp,
+                r.y + 12.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                alpha_scale(pal.text_helper, tk),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    val,
+                    FontFace::PlexSansMedium,
+                    (14.5 * dp).round(),
+                    r.w - 22.0 * dp,
+                ),
+                r.x + 12.0 * dp,
+                r.y + 34.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.5 * dp).round(),
+                alpha_scale(pal.text_primary, tk),
+            );
+        }
+    }
+    let sum_rows = summary_tiles.len().div_ceil(sum_cols);
+    y += sum_rows as f32 * tile_h + (sum_rows.saturating_sub(1)) as f32 * gap + 12.0 * dp;
+
+    // 2. Reboot-required banner if any change requires device restart
+    if schema.pending_reboot && ss_alpha > 0.01 {
+        y = draw_inline_notice(
+            dl,
+            x0 + part_l,
+            y,
+            cw,
+            s.reboot_required_banner,
+            pal.support_warning,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 10.0 * dp;
+    }
+
+    // 3. Status feedback banner
+    if let Some(msg) = &app.status_banner
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0 + part_r,
+            y,
+            cw,
+            msg,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 12.0 * dp;
+    }
+
+    if schema.groups.is_empty() && ss_alpha > 0.01 {
+        y = draw_inline_notice(
+            dl,
+            x0 + part_l,
+            y,
+            cw,
+            s.no_root_schema,
+            pal.support_info,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 16.0 * dp;
+        return (y + scroll_y) - vp.y;
+    }
+
+    // 4. Dynamic capability-driven SettingGroups
+    let mut anim_step = 4usize;
+    for group in &schema.groups {
+        let gk = stagger_progress(
+            vt,
+            anim_step.min(8),
+            0.035,
+            0.50,
+            IbmCurve::ExpressiveEntrance,
+        ) * ss_alpha;
+        anim_step += 1;
+
+        let hdr_rect = Rect::new(x0 + part_l, y, cw, (38.0 * dp).round());
+        if gk > 0.01 && is_visible(hdr_rect, clip) {
+            dl.draw_text(
+                &truncate_to_width(
+                    &group.eyebrow.to_uppercase(),
+                    FontFace::PlexMonoRegular,
+                    (10.5 * dp).round(),
+                    cw,
+                ),
+                hdr_rect.x,
+                y,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                alpha_scale(pal.link_primary, gk),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &group.title,
+                    FontFace::PlexSansMedium,
+                    (16.0 * dp).round(),
+                    cw,
+                ),
+                hdr_rect.x,
+                y + 15.0 * dp,
+                FontFace::PlexSansMedium,
+                (16.0 * dp).round(),
+                alpha_scale(pal.text_primary, gk),
+            );
+            dl.fill_rect(
+                Rect::new(hdr_rect.x, y + 36.0 * dp, cw * gk, (1.0 * dp).max(1.0)),
+                alpha_scale(pal.border_subtle, gk),
+            );
+        }
+        y += 44.0 * dp;
+
+        for (item_idx, item) in group.items.iter().enumerate() {
+            let ik = stagger_progress(
+                vt,
+                anim_step.min(8),
+                0.03,
+                0.48,
+                IbmCurve::ExpressiveEntrance,
+            ) * ss_alpha;
+            anim_step += 1;
+            let side_dx = if item_idx % 2 == 0 { part_l } else { part_r };
+            y = render_setting_item_card(
+                dl,
+                app,
+                item,
+                schema.context,
+                x0 + side_dx,
+                y,
+                cw,
+                pal,
+                card_bg,
+                dp,
+                ik,
+                clip,
+                hits,
+            );
+            y += 6.0 * dp;
+        }
+        y += 14.0 * dp;
+    }
+
+    y += 12.0 * dp;
+    (y + scroll_y) - vp.y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_setting_item_card(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    item: &SettingItem,
+    ctx: ExecutionContext,
+    x: f32,
+    y: f32,
+    w: f32,
+    pal: Palette,
+    card_bg: Rgba,
+    dp: f32,
+    alpha: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let s = app.strings();
+    let interactive = item.availability.is_interactive_in(ctx);
+    let pad_x = 14.0 * dp;
+    let desc_lines = wrap_lines(
+        &item.description,
+        w - pad_x * 2.0,
+        FontFace::PlexSansRegular,
+        (12.0 * dp).round(),
+        Some(2),
+    );
+    let desc_h = (desc_lines.len().max(1) as f32) * line_height((12.0 * dp).round());
+
+    let expanded = app.expanded_app_list.as_deref() == Some(item.key.as_str());
+    let control_h = match &item.control {
+        SettingControl::Toggle { .. } => (36.0 * dp).round(),
+        SettingControl::Select { options, .. } => {
+            let cols = options.len().clamp(1, 3);
+            let rows = options.len().div_ceil(cols);
+            (rows as f32) * (38.0 * dp).round()
+                + (rows.saturating_sub(1) as f32) * (4.0 * dp).round()
+        }
+        SettingControl::Action { .. } => (44.0 * dp).round(),
+        SettingControl::Secret { allow_generate, .. } => {
+            if *allow_generate && interactive {
+                (76.0 * dp).round()
+            } else {
+                (34.0 * dp).round()
+            }
+        }
+        SettingControl::AppList { entries, .. } => {
+            let base = (44.0 * dp).round();
+            if expanded {
+                let row_h = (52.0 * dp).round();
+                let list_rows = entries.len().min(8);
+                base + 8.0 * dp + (list_rows as f32) * (row_h + 2.0 * dp)
+            } else {
+                base
+            }
+        }
+        SettingControl::ReadOnlyBadge { .. } => (30.0 * dp).round(),
+    };
+
+    let card_h = (42.0 * dp + desc_h + 10.0 * dp + control_h + 14.0 * dp).round();
+    let card = Rect::new(x, y, w, card_h);
+    if alpha <= 0.01 || !is_visible(card, clip) {
+        return y + card_h;
+    }
+
+    let bg = if interactive {
+        card_bg
+    } else {
+        pal.layer_01.with_alpha(170)
+    };
+    dl.fill_rect(card, alpha_scale(bg, alpha));
+
+    let rail_color = if !interactive {
+        pal.text_helper
+    } else {
+        match &item.control {
+            SettingControl::Toggle { value: true } => pal.support_success,
+            SettingControl::Action {
+                destructive: true, ..
+            } => pal.support_error,
+            SettingControl::ReadOnlyBadge { tone, .. } => badge_colors(*tone, pal).1,
+            _ => pal.interactive,
+        }
+    };
+    dl.fill_rect(
+        Rect::new(card.x, card.y, (3.0 * dp).round(), card.h),
+        alpha_scale(rail_color, alpha),
+    );
+
+    // Status tags (top-right): availability + reboot requirement
+    let mut tag_right = card.x + card.w - pad_x;
+    if item.reboot != RebootRequirement::None {
+        let lbl = match item.reboot {
+            RebootRequirement::Required => "REBOOT",
+            RebootRequirement::Recommended => "REBOOT REC",
+            RebootRequirement::None => "",
+        };
+        let tw = (measure_text(lbl, FontFace::PlexMonoRegular, (10.5 * dp).round()) + 14.0 * dp)
+            .max(66.0 * dp);
+        let tr = Rect::new(tag_right - tw, card.y + 10.0 * dp, tw, (20.0 * dp).round());
+        draw_carbon_tag(
+            dl,
+            tr,
+            lbl,
+            alpha_scale(pal.support_warning.with_alpha(44), alpha),
+            alpha_scale(pal.support_warning, alpha),
+            dp,
+        );
+        tag_right -= tw + 6.0 * dp;
+    }
+    if !interactive {
+        let lbl = match item.availability {
+            SettingAvailability::BootmodeOnly => s.bootmode_only_badge,
+            SettingAvailability::RecoveryOnly => s.recovery_only_badge,
+            SettingAvailability::Available => "",
+        };
+        if !lbl.is_empty() {
+            let tw = (measure_text(lbl, FontFace::PlexMonoRegular, (10.5 * dp).round())
+                + 14.0 * dp)
+                .max(96.0 * dp);
+            let tr = Rect::new(tag_right - tw, card.y + 10.0 * dp, tw, (20.0 * dp).round());
+            draw_carbon_tag(
+                dl,
+                tr,
+                lbl,
+                alpha_scale(pal.layer_02, alpha),
+                alpha_scale(pal.text_helper, alpha),
+                dp,
+            );
+            tag_right -= tw + 6.0 * dp;
+        }
+    }
+
+    let title_max_w = (tag_right - (card.x + pad_x) - 8.0 * dp).max(80.0 * dp);
+    let title_sz = (14.5 * dp).round();
+    dl.draw_text(
+        &truncate_to_width(&item.title, FontFace::PlexSansMedium, title_sz, title_max_w),
+        card.x + pad_x,
+        card.y + 12.0 * dp,
+        FontFace::PlexSansMedium,
+        title_sz,
+        alpha_scale(
+            if interactive {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+            alpha,
+        ),
+    );
+
+    let mut cy = card.y + 38.0 * dp;
+    for line in desc_lines {
+        dl.draw_text(
+            &line,
+            card.x + pad_x,
+            cy,
+            FontFace::PlexSansRegular,
+            (12.0 * dp).round(),
+            alpha_scale(pal.text_secondary, alpha),
+        );
+        cy += line_height((12.0 * dp).round());
+    }
+    cy += 10.0 * dp;
+
+    let ctrl_w = w - pad_x * 2.0;
+    match &item.control {
+        SettingControl::Toggle { value } => {
+            let row = Rect::new(card.x + pad_x, cy, ctrl_w, (36.0 * dp).round());
+            let action = UiAction::ApplySetting {
+                key: item.key.clone(),
+                value: SettingValue::Bool(!*value),
+            };
+            let pressed = interactive && app.pressed_action.as_ref() == Some(&action);
+            dl.fill_rect(
+                row,
+                alpha_scale(
+                    if pressed {
+                        pal.layer_hover
+                    } else {
+                        pal.layer_02
+                    },
+                    alpha,
+                ),
+            );
+
+            let state_lbl = if *value { "ENABLED" } else { "DISABLED" };
+            dl.draw_text(
+                state_lbl,
+                row.x + 12.0 * dp,
+                row.y + 11.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.5 * dp).round(),
+                alpha_scale(
+                    if *value && interactive {
+                        pal.support_success
+                    } else {
+                        pal.text_secondary
+                    },
+                    alpha,
+                ),
+            );
+
+            let sw_w = (48.0 * dp).round();
+            let sw_h = (22.0 * dp).round();
+            let sw_x = row.x + row.w - sw_w - 10.0 * dp;
+            let sw_y = row.y + ((row.h - sw_h) * 0.5).round();
+            let track_col = if !interactive {
+                pal.border_subtle
+            } else if *value {
+                pal.support_success
+            } else {
+                pal.border_strong
+            };
+            dl.fill_rect(
+                Rect::new(sw_x, sw_y, sw_w, sw_h),
+                alpha_scale(track_col, alpha),
+            );
+            let knob_sz = (16.0 * dp).round();
+            let knob_x = if *value {
+                sw_x + sw_w - knob_sz - 3.0 * dp
+            } else {
+                sw_x + 3.0 * dp
+            };
+            dl.fill_rect(
+                Rect::new(knob_x, sw_y + 3.0 * dp, knob_sz, knob_sz),
+                alpha_scale(pal.text_on_color, alpha),
+            );
+
+            if interactive {
+                hits.push((clip_rect(row, clip), action));
+            }
+        }
+        SettingControl::Select { value, options } => {
+            let cols = options.len().clamp(1, 3);
+            let gap = (4.0 * dp).round();
+            let ow = (ctrl_w - gap * (cols as f32 - 1.0)) / cols as f32;
+            let oh = (38.0 * dp).round();
+            for (idx, opt) in options.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let r = Rect::new(
+                    card.x + pad_x + col as f32 * (ow + gap),
+                    cy + row as f32 * (oh + gap),
+                    ow,
+                    oh,
+                );
+                let active = *value == opt.id;
+                let action = UiAction::ApplySetting {
+                    key: item.key.clone(),
+                    value: SettingValue::String(opt.id.clone()),
+                };
+                let pressed = interactive && app.pressed_action.as_ref() == Some(&action);
+                let bg = if !interactive {
+                    pal.layer_02
+                } else if pressed {
+                    pal.layer_hover
+                } else if active {
+                    pal.interactive
+                } else {
+                    pal.layer_02
+                };
+                dl.fill_rect(r, alpha_scale(bg, alpha));
+                let lsz = (12.0 * dp).round();
+                let lbl =
+                    truncate_to_width(&opt.label, FontFace::PlexSansMedium, lsz, r.w - 14.0 * dp);
+                let tw = measure_text(&lbl, FontFace::PlexSansMedium, lsz);
+                dl.draw_text(
+                    &lbl,
+                    r.x + ((r.w - tw) * 0.5).max(6.0 * dp),
+                    r.y + ((r.h - lsz * 1.2) * 0.5).round(),
+                    FontFace::PlexSansMedium,
+                    lsz,
+                    alpha_scale(
+                        if active && interactive {
+                            pal.text_on_color
+                        } else if interactive {
+                            pal.text_primary
+                        } else {
+                            pal.text_helper
+                        },
+                        alpha,
+                    ),
+                );
+                if interactive {
+                    hits.push((clip_rect(r, clip), action));
+                }
+            }
+        }
+        SettingControl::Action {
+            button_label,
+            destructive,
+            confirm_prompt,
+        } => {
+            let btn = Rect::new(
+                card.x + pad_x,
+                cy,
+                ctrl_w.min(300.0 * dp),
+                (44.0 * dp).round(),
+            );
+            if interactive {
+                let action = if let Some(prompt) = confirm_prompt {
+                    UiAction::RequestConfirmSettingAction {
+                        key: item.key.clone(),
+                        title: item.title.clone(),
+                        prompt: prompt.clone(),
+                    }
+                } else {
+                    UiAction::ApplySetting {
+                        key: item.key.clone(),
+                        value: SettingValue::Trigger,
+                    }
+                };
+                let (bg, pressed_bg) = if *destructive {
+                    (pal.button_danger, ibm::RED_50)
+                } else {
+                    (pal.interactive, pal.interactive_hover)
+                };
+                draw_carbon_button(
+                    dl,
+                    app,
+                    btn,
+                    button_label,
+                    if *destructive {
+                        CarbonIcon::Warning
+                    } else {
+                        CarbonIcon::ArrowRight
+                    },
+                    alpha_scale(bg, alpha),
+                    alpha_scale(pressed_bg, alpha),
+                    alpha_scale(pal.text_on_color, alpha),
+                    dp,
+                    clip,
+                    hits,
+                    action,
+                );
+            } else {
+                dl.fill_rect(btn, alpha_scale(pal.layer_02, alpha));
+                dl.draw_text(
+                    &truncate_to_width(
+                        button_label,
+                        FontFace::PlexSansRegular,
+                        (13.0 * dp).round(),
+                        btn.w - 24.0 * dp,
+                    ),
+                    btn.x + 14.0 * dp,
+                    btn.y + 13.0 * dp,
+                    FontFace::PlexSansRegular,
+                    (13.0 * dp).round(),
+                    alpha_scale(pal.text_helper, alpha),
+                );
+            }
+        }
+        SettingControl::Secret {
+            configured,
+            masked_preview,
+            allow_generate,
+        } => {
+            let preview_rect = Rect::new(card.x + pad_x, cy, ctrl_w, (34.0 * dp).round());
+            dl.fill_rect(preview_rect, alpha_scale(pal.layer_02, alpha));
+            dl.draw_text(
+                &truncate_to_width(
+                    masked_preview,
+                    FontFace::PlexMonoRegular,
+                    (12.0 * dp).round(),
+                    ctrl_w - 96.0 * dp,
+                ),
+                preview_rect.x + 12.0 * dp,
+                preview_rect.y + 10.0 * dp,
+                FontFace::PlexMonoRegular,
+                (12.0 * dp).round(),
+                alpha_scale(
+                    if *configured {
+                        pal.text_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    alpha,
+                ),
+            );
+            let status_lbl = if *configured { "SET" } else { "UNSET" };
+            let (tbg, tfg) = badge_colors(
+                if *configured {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+                pal,
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    preview_rect.x + preview_rect.w - 64.0 * dp,
+                    preview_rect.y + 7.0 * dp,
+                    56.0 * dp,
+                    (20.0 * dp).round(),
+                ),
+                status_lbl,
+                alpha_scale(tbg, alpha),
+                alpha_scale(tfg, alpha),
+                dp,
+            );
+
+            if *allow_generate && interactive {
+                let btn = Rect::new(
+                    card.x + pad_x,
+                    cy + 38.0 * dp,
+                    ctrl_w.min(260.0 * dp),
+                    (38.0 * dp).round(),
+                );
+                draw_carbon_button(
+                    dl,
+                    app,
+                    btn,
+                    s.secret_rotate_btn,
+                    CarbonIcon::Shield,
+                    alpha_scale(pal.button_secondary, alpha),
+                    alpha_scale(pal.layer_hover, alpha),
+                    alpha_scale(pal.text_on_color, alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::ApplySetting {
+                        key: item.key.clone(),
+                        value: SettingValue::SecretRotate {
+                            new_secret: String::new(),
+                        },
+                    },
+                );
+            }
+        }
+        SettingControl::AppList {
+            mode,
+            selected_count,
+            entries,
+        } => {
+            let hdr = Rect::new(card.x + pad_x, cy, ctrl_w, (44.0 * dp).round());
+            dl.fill_rect(hdr, alpha_scale(pal.layer_02, alpha));
+            let mode_lbl = format!(
+                "{} · {}/{} SELECTED",
+                app_list_mode_label(*mode),
+                selected_count,
+                entries.len()
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &mode_lbl,
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    hdr.w - 150.0 * dp,
+                ),
+                hdr.x + 12.0 * dp,
+                hdr.y + 15.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.text_primary, alpha),
+            );
+
+            let exp_btn = Rect::new(
+                hdr.x + hdr.w - 134.0 * dp,
+                hdr.y + 4.0 * dp,
+                130.0 * dp,
+                (36.0 * dp).round(),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                exp_btn,
+                if expanded {
+                    s.app_list_collapse
+                } else {
+                    s.app_list_manage
+                },
+                CarbonIcon::ChevronRight,
+                alpha_scale(pal.button_secondary, alpha),
+                alpha_scale(pal.layer_hover, alpha),
+                alpha_scale(pal.text_on_color, alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::ToggleAppListExpanded(item.key.clone()),
+            );
+
+            if expanded {
+                let mut ry = cy + hdr.h + 8.0 * dp;
+                let row_h = (52.0 * dp).round();
+                for entry in entries.iter().take(8) {
+                    let row = Rect::new(card.x + pad_x, ry, ctrl_w, row_h);
+                    if is_visible(row, clip) {
+                        let action = UiAction::ApplySetting {
+                            key: item.key.clone(),
+                            value: SettingValue::AppToggle {
+                                package_name: entry.package_name.clone(),
+                                enabled: !entry.selected,
+                            },
+                        };
+                        let pressed = interactive && app.pressed_action.as_ref() == Some(&action);
+                        dl.fill_rect(
+                            row,
+                            alpha_scale(
+                                if pressed {
+                                    pal.layer_hover
+                                } else {
+                                    pal.layer_02
+                                },
+                                alpha,
+                            ),
+                        );
+                        if entry.selected {
+                            dl.fill_rect(
+                                Rect::new(row.x, row.y, (3.0 * dp).round(), row.h),
+                                alpha_scale(pal.support_success, alpha),
+                            );
+                        }
+                        dl.draw_text(
+                            &truncate_to_width(
+                                &entry.label,
+                                FontFace::PlexSansMedium,
+                                (13.0 * dp).round(),
+                                row.w - 100.0 * dp,
+                            ),
+                            row.x + 12.0 * dp,
+                            row.y + 8.0 * dp,
+                            FontFace::PlexSansMedium,
+                            (13.0 * dp).round(),
+                            alpha_scale(pal.text_primary, alpha),
+                        );
+                        let sub = if let Some(prof) = &entry.profile_summary {
+                            format!("{} · {}", entry.package_name, prof)
+                        } else {
+                            format!("{} · uid {}", entry.package_name, entry.uid)
+                        };
+                        dl.draw_text(
+                            &truncate_to_width(
+                                &sub,
+                                FontFace::PlexMonoRegular,
+                                (10.5 * dp).round(),
+                                row.w - 100.0 * dp,
+                            ),
+                            row.x + 12.0 * dp,
+                            row.y + 28.0 * dp,
+                            FontFace::PlexMonoRegular,
+                            (10.5 * dp).round(),
+                            alpha_scale(pal.text_secondary, alpha),
+                        );
+
+                        let tag_lbl = if entry.selected { "ACTIVE" } else { "OFF" };
+                        let (tbg, tfg) = badge_colors(
+                            if entry.selected {
+                                BadgeTone::Success
+                            } else {
+                                BadgeTone::Neutral
+                            },
+                            pal,
+                        );
+                        draw_carbon_tag(
+                            dl,
+                            Rect::new(
+                                row.x + row.w - 72.0 * dp,
+                                row.y + 15.0 * dp,
+                                62.0 * dp,
+                                (22.0 * dp).round(),
+                            ),
+                            tag_lbl,
+                            alpha_scale(tbg, alpha),
+                            alpha_scale(tfg, alpha),
+                            dp,
+                        );
+
+                        if interactive {
+                            hits.push((clip_rect(row, clip), action));
+                        }
+                    }
+                    ry += row_h + 2.0 * dp;
+                }
+            }
+        }
+        SettingControl::ReadOnlyBadge { value, tone } => {
+            let (tbg, tfg) = badge_colors(*tone, pal);
+            let sz = (11.0 * dp).round();
+            let bw = (measure_text(value, FontFace::PlexMonoRegular, sz) + 20.0 * dp)
+                .clamp(84.0 * dp, ctrl_w);
+            let badge_rect = Rect::new(card.x + pad_x, cy, bw, (28.0 * dp).round());
+            draw_carbon_tag(
+                dl,
+                badge_rect,
+                &truncate_to_width(value, FontFace::PlexMonoRegular, sz, bw - 12.0 * dp),
+                alpha_scale(tbg, alpha),
+                alpha_scale(tfg, alpha),
+                dp,
+            );
+        }
+    }
+
+    y + card_h
 }
 
 fn render_modules(
@@ -3900,7 +4951,338 @@ fn render_system(
     }
     y += rh + 24.0 * dp;
 
-    // 6. Bottom Action Row: Replay Playful IBM Splash + IBM Carbon Danger Exit
+    // 6. Universal AURA Runtime Controls (aurad status, Bootloop-Guard/Rollback, Localhost WebUI)
+    dl.draw_text(
+        &s.runtime_section.to_uppercase(),
+        x0 + part_l,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.text_helper, ss_alpha),
+    );
+    y += 22.0 * dp;
+
+    let rt = &app.runtime_state;
+    let rt_pad = 14.0 * dp;
+    let is_recovery = app.root_schema.context == ExecutionContext::CustomRecovery;
+
+    // 6a. aurad Privileged Daemon status card
+    let daemon_h = (74.0 * dp).round();
+    let daemon_rect = Rect::new(x0 + part_l, y, cw, daemon_h);
+    if ss_alpha > 0.01 && is_visible(daemon_rect, clip) {
+        dl.fill_rect(daemon_rect, alpha_scale(card_bg, ss_alpha));
+        dl.fill_rect(
+            Rect::new(
+                daemon_rect.x,
+                daemon_rect.y,
+                (3.0 * dp).round(),
+                daemon_rect.h,
+            ),
+            alpha_scale(
+                if rt.daemon_connected {
+                    pal.support_success
+                } else {
+                    pal.text_helper
+                },
+                ss_alpha,
+            ),
+        );
+        dl.draw_text(
+            s.daemon_label,
+            daemon_rect.x + rt_pad,
+            daemon_rect.y + 12.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let daemon_sub = format!(
+            "{} · {} · {}s",
+            rt.daemon_socket, rt.backend_label, rt.daemon_uptime_secs
+        );
+        dl.draw_text(
+            &truncate_to_width(
+                &daemon_sub,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                daemon_rect.w - 130.0 * dp,
+            ),
+            daemon_rect.x + rt_pad,
+            daemon_rect.y + 38.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+        let status_lbl = if rt.daemon_connected {
+            format!("uid={} ONLINE", rt.daemon_uid.unwrap_or(0))
+        } else {
+            "OFFLINE".into()
+        };
+        let (tbg, tfg) = badge_colors(
+            if rt.daemon_connected {
+                BadgeTone::Success
+            } else {
+                BadgeTone::Neutral
+            },
+            pal,
+        );
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                daemon_rect.x + daemon_rect.w - 108.0 * dp,
+                daemon_rect.y + 12.0 * dp,
+                94.0 * dp,
+                (22.0 * dp).round(),
+            ),
+            &status_lbl,
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+    }
+    y += daemon_h + gap;
+
+    // 6b. Bootloop-Guard & Rollback Snapshots card
+    let bg_has_snap = rt.latest_snapshot_id.is_some();
+    let bg_h = if bg_has_snap {
+        (118.0 * dp).round()
+    } else {
+        (74.0 * dp).round()
+    };
+    let bg_rect = Rect::new(x0 + part_r, y, cw, bg_h);
+    if ss_alpha > 0.01 && is_visible(bg_rect, clip) {
+        dl.fill_rect(bg_rect, alpha_scale(card_bg, ss_alpha));
+        dl.fill_rect(
+            Rect::new(bg_rect.x, bg_rect.y, (3.0 * dp).round(), bg_rect.h),
+            alpha_scale(
+                if rt.bootguard_safe_mode {
+                    pal.support_warning
+                } else {
+                    pal.support_success
+                },
+                ss_alpha,
+            ),
+        );
+        dl.draw_text(
+            s.bootguard_label,
+            bg_rect.x + rt_pad,
+            bg_rect.y + 12.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let snap_txt = match &rt.latest_snapshot_id {
+            Some(id) => format!(
+                "Fails: {}/3 · {} snapshot(s) · Latest: {}",
+                rt.bootguard_fail_count, rt.snapshot_count, id
+            ),
+            None => format!(
+                "Fails: {}/3 · {} snapshot(s)",
+                rt.bootguard_fail_count, rt.snapshot_count
+            ),
+        };
+        dl.draw_text(
+            &truncate_to_width(
+                &snap_txt,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                bg_rect.w - 130.0 * dp,
+            ),
+            bg_rect.x + rt_pad,
+            bg_rect.y + 38.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+        let guard_tag = if rt.bootguard_safe_mode {
+            "SAFE MODE"
+        } else {
+            "GUARD ARMED"
+        };
+        let (tbg, tfg) = badge_colors(
+            if rt.bootguard_safe_mode {
+                BadgeTone::Warning
+            } else {
+                BadgeTone::Success
+            },
+            pal,
+        );
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                bg_rect.x + bg_rect.w - 108.0 * dp,
+                bg_rect.y + 12.0 * dp,
+                94.0 * dp,
+                (22.0 * dp).round(),
+            ),
+            guard_tag,
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+        if let Some(snap_id) = &rt.latest_snapshot_id {
+            let restore_btn = Rect::new(
+                bg_rect.x + rt_pad,
+                bg_rect.y + 66.0 * dp,
+                (cw - rt_pad * 2.0).min(280.0 * dp),
+                (40.0 * dp).round(),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                restore_btn,
+                s.rollback_restore,
+                CarbonIcon::Rotate,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RequestConfirmSettingAction {
+                    key: "aura.rollback.restore".into(),
+                    title: s.bootguard_label.into(),
+                    prompt: format!("Restore snapshot {snap_id} into /data/adb/modules/aura?"),
+                },
+            );
+        }
+    }
+    y += bg_h + gap;
+
+    // 6c. Localhost WebUI card (127.0.0.1 only, default OFF, BOOTMODE ONLY)
+    let webui_h = (118.0 * dp).round();
+    let webui_rect = Rect::new(x0 + part_l, y, cw, webui_h);
+    if ss_alpha > 0.01 && is_visible(webui_rect, clip) {
+        dl.fill_rect(webui_rect, alpha_scale(card_bg, ss_alpha));
+        dl.fill_rect(
+            Rect::new(webui_rect.x, webui_rect.y, (3.0 * dp).round(), webui_rect.h),
+            alpha_scale(
+                if is_recovery {
+                    pal.text_helper
+                } else if rt.webui_enabled {
+                    pal.support_success
+                } else {
+                    pal.interactive
+                },
+                ss_alpha,
+            ),
+        );
+        dl.draw_text(
+            s.webui_label,
+            webui_rect.x + rt_pad,
+            webui_rect.y + 12.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let addr_txt = format!(
+            "127.0.0.1:{} · Token: {}",
+            rt.webui_port, rt.webui_token_preview
+        );
+        dl.draw_text(
+            &truncate_to_width(
+                &addr_txt,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                webui_rect.w - 130.0 * dp,
+            ),
+            webui_rect.x + rt_pad,
+            webui_rect.y + 38.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+        let w_tag = if is_recovery {
+            s.bootmode_only_badge
+        } else if rt.webui_enabled {
+            "ACTIVE"
+        } else {
+            "OFF"
+        };
+        let (tbg, tfg) = badge_colors(
+            if is_recovery {
+                BadgeTone::Neutral
+            } else if rt.webui_enabled {
+                BadgeTone::Success
+            } else {
+                BadgeTone::Info
+            },
+            pal,
+        );
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                webui_rect.x + webui_rect.w - 114.0 * dp,
+                webui_rect.y + 12.0 * dp,
+                100.0 * dp,
+                (22.0 * dp).round(),
+            ),
+            w_tag,
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+
+        let wbtn_w = ((cw - rt_pad * 2.0 - gap) * 0.5).min(210.0 * dp);
+        let toggle_btn = Rect::new(
+            webui_rect.x + rt_pad,
+            webui_rect.y + 66.0 * dp,
+            wbtn_w,
+            (40.0 * dp).round(),
+        );
+        let rot_btn = Rect::new(
+            webui_rect.x + rt_pad + wbtn_w + gap,
+            webui_rect.y + 66.0 * dp,
+            wbtn_w,
+            (40.0 * dp).round(),
+        );
+        if !is_recovery {
+            draw_carbon_button(
+                dl,
+                app,
+                toggle_btn,
+                if rt.webui_enabled {
+                    "Disable WebUI"
+                } else {
+                    "Enable WebUI"
+                },
+                CarbonIcon::Orbit,
+                alpha_scale(
+                    if rt.webui_enabled {
+                        pal.support_success
+                    } else {
+                        pal.interactive
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::ToggleWebUi,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                rot_btn,
+                s.webui_token_rotate,
+                CarbonIcon::Shield,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RotateWebUiToken,
+            );
+        } else {
+            dl.fill_rect(toggle_btn, alpha_scale(pal.layer_02, ss_alpha));
+            dl.fill_rect(rot_btn, alpha_scale(pal.layer_02, ss_alpha));
+        }
+    }
+    y += webui_h + 24.0 * dp;
+
+    // 7. Bottom Action Row: Replay Playful IBM Splash + IBM Carbon Danger Exit
     let act_gap = (8.0 * dp).round();
     let act_w = ((cw - act_gap) * 0.5).min(260.0 * dp);
     let replay_rect = Rect::new(x0 + part_l, y, act_w, (48.0 * dp).round());

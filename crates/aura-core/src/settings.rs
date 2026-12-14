@@ -247,6 +247,255 @@ pub struct SettingApplyResult {
     pub updated_schema: Option<SettingSchema>,
 }
 
+/// Live runtime & daemon control state displayed in the universal `System` tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeControlState {
+    pub daemon_connected: bool,
+    pub daemon_uid: Option<u32>,
+    pub daemon_socket: String,
+    pub daemon_uptime_secs: u64,
+    pub backend_label: String,
+    pub bootguard_fail_count: u32,
+    pub bootguard_safe_mode: bool,
+    pub snapshot_count: usize,
+    pub latest_snapshot_id: Option<String>,
+    pub webui_enabled: bool,
+    pub webui_port: u16,
+    pub webui_token_preview: String,
+}
+
+impl Default for RuntimeControlState {
+    fn default() -> Self {
+        Self {
+            daemon_connected: false,
+            daemon_uid: None,
+            daemon_socket: "/data/adb/aura/aurad.sock".into(),
+            daemon_uptime_secs: 0,
+            backend_label: "Unknown".into(),
+            bootguard_fail_count: 0,
+            bootguard_safe_mode: false,
+            snapshot_count: 0,
+            latest_snapshot_id: None,
+            webui_enabled: false,
+            webui_port: 8484,
+            webui_token_preview: "Not generated (0600 FBE)".into(),
+        }
+    }
+}
+
+impl RuntimeControlState {
+    /// Simulated desktop/WASM runtime state for previews and tests.
+    pub fn simulated() -> Self {
+        Self {
+            daemon_connected: true,
+            daemon_uid: Some(0),
+            daemon_socket: "/data/adb/aura/aurad.sock".into(),
+            daemon_uptime_secs: 1482,
+            backend_label: "SukiSU Ultra · SUSFS 1.5.5".into(),
+            bootguard_fail_count: 0,
+            bootguard_safe_mode: false,
+            snapshot_count: 2,
+            latest_snapshot_id: Some("snap-20261214-01".into()),
+            webui_enabled: false,
+            webui_port: 8484,
+            webui_token_preview: "A9****F2 (0600 FBE)".into(),
+        }
+    }
+}
+
+impl SettingSchema {
+    /// Simulated desktop/WASM schema showcasing dynamic Root controls across all control kinds.
+    pub fn simulated_demo() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            context: ExecutionContext::DesktopSimulator,
+            capabilities: RootCapabilities {
+                family: Some(RootFamily::KernelSu),
+                variant: Some(RootVariant::SukiSuUltra),
+                version_name: "v1.0.5-gki".into(),
+                version_code: 10500,
+                supports_default_unmount: true,
+                supports_app_profiles: true,
+                supports_metamodule_mount_mode: true,
+                susfs_detected: true,
+                susfs_version: Some("1.5.5".into()),
+                supports_superkey: false,
+                supports_kpm: false,
+                supports_apatch_exclude: false,
+                supports_live_boot_patch: true,
+                supports_ab_inactive_slot: true,
+                kmi_string: Some("android14-6.1".into()),
+                is_gki2: true,
+                ..RootCapabilities::default()
+            },
+            pending_reboot: false,
+            groups: vec![
+                SettingGroup {
+                    id: "root.core".into(),
+                    title: "KernelSU & App Profiles".into(),
+                    eyebrow: "SUKISU ULTRA · SUSFS".into(),
+                    items: vec![
+                        SettingItem {
+                            key: "ksu.default_unmount".into(),
+                            title: "Default Module Unmount".into(),
+                            description:
+                                "Automatically unmount systemless overlays for non-root apps."
+                                    .into(),
+                            control: SettingControl::Toggle { value: true },
+                            availability: SettingAvailability::BootmodeOnly,
+                            reboot: RebootRequirement::None,
+                        },
+                        SettingItem {
+                            key: "ksu.mount_mode".into(),
+                            title: "Overlay Mount Mode".into(),
+                            description:
+                                "Choose kernel OverlayFS, MagicMount, or Metamodule strategy."
+                                    .into(),
+                            control: SettingControl::Select {
+                                value: "overlayfs".into(),
+                                options: vec![
+                                    SelectOption {
+                                        id: "overlayfs".into(),
+                                        label: "OverlayFS".into(),
+                                        description: Some("Native kernel overlayfs".into()),
+                                    },
+                                    SelectOption {
+                                        id: "magic_mount".into(),
+                                        label: "MagicMount".into(),
+                                        description: Some("Bind-mount fallback".into()),
+                                    },
+                                    SelectOption {
+                                        id: "metamodule".into(),
+                                        label: "Metamodule".into(),
+                                        description: Some("Delegated mount module".into()),
+                                    },
+                                ],
+                            },
+                            availability: SettingAvailability::BootmodeOnly,
+                            reboot: RebootRequirement::Recommended,
+                        },
+                        SettingItem {
+                            key: "ksu.app_profiles".into(),
+                            title: "Superuser App Profiles".into(),
+                            description:
+                                "Grant root or customize UID/GID/SELinux profiles per app.".into(),
+                            control: SettingControl::AppList {
+                                mode: AppListMode::KernelSuAppProfiles,
+                                selected_count: 1,
+                                entries: vec![
+                                    AppEntry {
+                                        package_name: "com.termux".into(),
+                                        uid: 10241,
+                                        label: "Termux".into(),
+                                        is_system: false,
+                                        selected: true,
+                                        profile_summary: Some("uid=0 gid=0 · u:r:su:s0".into()),
+                                    },
+                                    AppEntry {
+                                        package_name: "org.fdroid.fdroid".into(),
+                                        uid: 10255,
+                                        label: "F-Droid".into(),
+                                        is_system: false,
+                                        selected: false,
+                                        profile_summary: None,
+                                    },
+                                ],
+                            },
+                            availability: SettingAvailability::BootmodeOnly,
+                            reboot: RebootRequirement::None,
+                        },
+                        SettingItem {
+                            key: "apatch.superkey".into(),
+                            title: "FBE Guarded Secret Preview".into(),
+                            description: "Demonstrates 0600 FBE masked secret rotation controls."
+                                .into(),
+                            control: SettingControl::Secret {
+                                configured: true,
+                                masked_preview: "Ab****9K (0600 FBE)".into(),
+                                allow_generate: true,
+                            },
+                            availability: SettingAvailability::Available,
+                            reboot: RebootRequirement::None,
+                        },
+                    ],
+                },
+                SettingGroup {
+                    id: "root.susfs".into(),
+                    title: "SUSFS Kernel Stealth".into(),
+                    eyebrow: "KERNELSU · SUSFS 1.5.5".into(),
+                    items: vec![
+                        SettingItem {
+                            key: "ksu.susfs.version".into(),
+                            title: "SUSFS Kernel Hook".into(),
+                            description: "Detected SUSFS kernel interface version.".into(),
+                            control: SettingControl::ReadOnlyBadge {
+                                value: "1.5.5 ACTIVE".into(),
+                                tone: BadgeTone::Success,
+                            },
+                            availability: SettingAvailability::Available,
+                            reboot: RebootRequirement::None,
+                        },
+                        SettingItem {
+                            key: "ksu.susfs.hide_mounts".into(),
+                            title: "Hide Systemless Mounts".into(),
+                            description:
+                                "Hide mount entries from /proc/mounts and /proc/mountinfo.".into(),
+                            control: SettingControl::Toggle { value: true },
+                            availability: SettingAvailability::BootmodeOnly,
+                            reboot: RebootRequirement::None,
+                        },
+                    ],
+                },
+                SettingGroup {
+                    id: "root.boot_patch".into(),
+                    title: "Boot Image Patcher & Slot".into(),
+                    eyebrow: "PARTITION DISPATCH".into(),
+                    items: vec![
+                        SettingItem {
+                            key: "root.slot.active".into(),
+                            title: "Active A/B Slot".into(),
+                            description: "Current boot slot resolved from kernel cmdline.".into(),
+                            control: SettingControl::ReadOnlyBadge {
+                                value: "_a".into(),
+                                tone: BadgeTone::Info,
+                            },
+                            availability: SettingAvailability::Available,
+                            reboot: RebootRequirement::None,
+                        },
+                        SettingItem {
+                            key: "root.kmi".into(),
+                            title: "Authoritative KMI".into(),
+                            description: "Kernel Module Interface extracted from boot partition."
+                                .into(),
+                            control: SettingControl::ReadOnlyBadge {
+                                value: "android14-6.1 (GKI 2.0)".into(),
+                                tone: BadgeTone::Success,
+                            },
+                            availability: SettingAvailability::Available,
+                            reboot: RebootRequirement::None,
+                        },
+                        SettingItem {
+                            key: "root.boot_patch.launch".into(),
+                            title: "Patch Inactive OTA Slot".into(),
+                            description:
+                                "Stage root & AURA bootstrap on inactive slot before reboot.".into(),
+                            control: SettingControl::Action {
+                                button_label: "Inspect & Patch Slot".into(),
+                                destructive: false,
+                                confirm_prompt: Some(
+                                    "Inspect boot target and prepare inactive slot patch?".into(),
+                                ),
+                            },
+                            availability: SettingAvailability::Available,
+                            reboot: RebootRequirement::Required,
+                        },
+                    ],
+                },
+            ],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

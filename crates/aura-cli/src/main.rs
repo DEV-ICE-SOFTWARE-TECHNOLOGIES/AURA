@@ -28,7 +28,7 @@ fn print_usage() {
          Inspired by amarullz's AROMA Installer\n\n\
          USAGE:\n  \
          aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--backend auto|android|recovery] [--bridge-dex <path>]\n  \
-         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|modules|installer|system] [--scale 1.0]\n  \
+         aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|root|modules|installer|system] [--scale 1.0]\n  \
          aura pack <template_or_module_dir> --out <package.zip>\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
@@ -67,11 +67,12 @@ fn load_manifest_from_path(path: &Path) -> Result<WizardManifest, String> {
 fn parse_tab(s: &str) -> Result<NavTab, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "overview" | "0" => Ok(NavTab::Overview),
-        "modules" | "1" => Ok(NavTab::Modules),
-        "rescue" | "installer" | "2" => Ok(NavTab::Rescue),
-        "system" | "3" => Ok(NavTab::System),
+        "root" | "1" => Ok(NavTab::Root),
+        "modules" | "2" => Ok(NavTab::Modules),
+        "rescue" | "installer" | "3" => Ok(NavTab::Rescue),
+        "system" | "4" => Ok(NavTab::System),
         other => Err(format!(
-            "unknown --tab '{other}' (expected overview|modules|installer|system)"
+            "unknown --tab '{other}' (expected overview|root|modules|installer|system)"
         )),
     }
 }
@@ -82,7 +83,10 @@ mod live_linux {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use aura_core::{AuraApp, FrameOutcome, Rotation, SoundCue, ThemeId, WizardManifest};
+    use aura_core::{
+        AuraApp, ExecutionContext, FrameOutcome, Rotation, RuntimeControlState, SettingApplyResult,
+        SettingSchema, SettingValue, SoundCue, ThemeId, WizardManifest,
+    };
     use aura_pkg::{execute_live_package_install, inspect_zip_package};
     use aura_platform::android_bridge::AndroidBridgeDisplay;
     use aura_platform::headless::save_pixmap_png;
@@ -92,6 +96,12 @@ mod live_linux {
     use aura_platform::linux_recovery::detect_runtime_mode;
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
     use aura_platform::{DisplayBackend, InputBackend, PlatformError, RuntimeMode};
+    use aura_root::{
+        AURAD_SOCKET_PATH, BootGuardStatus, IpcRequest, IpcResponse, RealSys, SnapshotMeta,
+        boot_guard, generate_superkey, probe_backend,
+    };
+
+    use crate::ipc_client::IpcClient;
 
     static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
     static SNAP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -310,9 +320,20 @@ mod live_linux {
         input.set_rotation(rotation);
         let haptics = LinuxHaptics::open();
 
+        let exec_ctx = if matches!(display, LiveDisplay::RecoveryDrm(_))
+            && detect_runtime_mode() == RuntimeMode::AndroidRecovery
+        {
+            ExecutionContext::CustomRecovery
+        } else {
+            ExecutionContext::BootedAndroid
+        };
+
         let telemetry = collect_telemetry(hz);
+        let (root_schema, runtime_state) = load_live_root_state(exec_ctx);
         let mut app =
             AuraApp::new(WizardManifest::builtin_demo(), log_w, log_h).with_telemetry(telemetry);
+        app.set_root_schema(root_schema);
+        app.set_runtime_state(runtime_state);
         app.theme = theme;
         app.theme_from = theme.palette();
         app.rotation = rotation;
@@ -437,6 +458,73 @@ mod live_linux {
                         app.finish_live_install(logs, ok);
                         dirty = true;
                     }
+                    FrameOutcome::ApplyRootSetting { key, mut value } => {
+                        if matches!(
+                            &value,
+                            SettingValue::SecretRotate { new_secret } if new_secret.is_empty()
+                        ) {
+                            match generate_superkey(16) {
+                                Ok(secret) => match secret.as_str() {
+                                    Ok(s) => {
+                                        value = SettingValue::SecretRotate {
+                                            new_secret: s.to_string(),
+                                        };
+                                    }
+                                    Err(err) => {
+                                        app.status_banner =
+                                            Some(format!("SuperKey generation failed: {err}"));
+                                        dirty = true;
+                                        continue;
+                                    }
+                                },
+                                Err(err) => {
+                                    app.status_banner =
+                                        Some(format!("SuperKey generation failed: {err}"));
+                                    dirty = true;
+                                    continue;
+                                }
+                            }
+                        }
+
+                        match apply_live_root_setting(exec_ctx, &key, value) {
+                            Ok(res) => app.apply_setting_result(res),
+                            Err(err) => {
+                                app.status_banner = Some(format!("Setting failed: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RestoreSnapshot { snapshot_id } => {
+                        match restore_live_snapshot(&snapshot_id) {
+                            Ok(msg) => {
+                                app.status_banner = Some(msg);
+                                let (_schema, runtime_state) = load_live_root_state(exec_ctx);
+                                app.set_runtime_state(runtime_state);
+                            }
+                            Err(err) => {
+                                app.status_banner = Some(format!("Rollback failed: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::WebUiControl { action, port } => {
+                        match IpcClient::default().send(IpcRequest::WebUiControl { action, port }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                if let Some(msg) = data.get("message").and_then(|v| v.as_str()) {
+                                    app.status_banner = Some(msg.to_string());
+                                }
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.runtime_state.webui_enabled = false;
+                                app.status_banner = Some(format!("WebUI: {message}"));
+                            }
+                            Err(err) => {
+                                app.runtime_state.webui_enabled = false;
+                                app.status_banner = Some(format!("aurad offline: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
                     FrameOutcome::Exit => {
                         EXIT_REQUESTED.store(true, Ordering::SeqCst);
                         break;
@@ -512,6 +600,102 @@ mod live_linux {
 
         println!("AURA exited cleanly.");
         Ok(())
+    }
+
+    fn load_live_root_state(ctx: ExecutionContext) -> (SettingSchema, RuntimeControlState) {
+        let client = IpcClient::default();
+
+        let schema = match client.send(IpcRequest::GetSettingsSchema { context: ctx }) {
+            Ok(IpcResponse::Ok { data }) => serde_json::from_value::<SettingSchema>(data)
+                .unwrap_or_else(|_| direct_probe_schema(ctx)),
+            _ => direct_probe_schema(ctx),
+        };
+
+        let mut rt = RuntimeControlState {
+            daemon_socket: AURAD_SOCKET_PATH.into(),
+            backend_label: schema
+                .capabilities
+                .variant
+                .map(|v| format!("{v:?}"))
+                .unwrap_or_else(|| "Unrooted".into()),
+            ..RuntimeControlState::default()
+        };
+
+        if let Ok(IpcResponse::Ok { data }) = client.get_status() {
+            rt.daemon_connected = true;
+            rt.daemon_uid = data.get("euid").and_then(|v| v.as_u64()).map(|u| u as u32);
+            rt.daemon_uptime_secs = data.get("uptime_s").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(bg_val) = data.get("boot_guard")
+                && let Ok(bg) = serde_json::from_value::<BootGuardStatus>(bg_val.clone())
+            {
+                rt.bootguard_fail_count = bg.fail_count;
+                rt.bootguard_safe_mode = bg.safe_mode;
+            }
+        } else if let Ok(bg) = boot_guard::read_boot_guard_status(&RealSys) {
+            rt.bootguard_fail_count = bg.fail_count;
+            rt.bootguard_safe_mode = bg.safe_mode;
+        }
+
+        let snaps = match client.send(IpcRequest::ListSnapshots) {
+            Ok(IpcResponse::Ok { data }) => {
+                serde_json::from_value::<Vec<SnapshotMeta>>(data).unwrap_or_default()
+            }
+            _ => boot_guard::list_snapshots(&RealSys).unwrap_or_default(),
+        };
+        rt.snapshot_count = snaps.len();
+        rt.latest_snapshot_id = snaps.last().map(|s| s.id.clone());
+
+        (schema, rt)
+    }
+
+    fn direct_probe_schema(ctx: ExecutionContext) -> SettingSchema {
+        let backend = probe_backend(&RealSys, ctx);
+        backend
+            .settings_schema(&RealSys, ctx)
+            .unwrap_or_else(|_| SettingSchema {
+                schema_version: aura_core::SETTINGS_SCHEMA_VERSION,
+                context: ctx,
+                capabilities: backend.capabilities().clone(),
+                pending_reboot: false,
+                groups: Vec::new(),
+            })
+    }
+
+    fn apply_live_root_setting(
+        ctx: ExecutionContext,
+        key: &str,
+        value: SettingValue,
+    ) -> Result<SettingApplyResult, String> {
+        let client = IpcClient::default();
+        match client.send(IpcRequest::ApplySetting {
+            key: key.to_string(),
+            value: value.clone(),
+        }) {
+            Ok(IpcResponse::Ok { data }) => serde_json::from_value::<SettingApplyResult>(data)
+                .map_err(|e| format!("decode apply result: {e}")),
+            Ok(IpcResponse::Err { message, .. }) => Err(message),
+            Err(_) => {
+                let backend = probe_backend(&RealSys, ctx);
+                backend
+                    .apply_setting(&RealSys, ctx, key, value)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn restore_live_snapshot(snapshot_id: &str) -> Result<String, String> {
+        let client = IpcClient::default();
+        match client.send(IpcRequest::RestoreSnapshot {
+            snapshot_id: snapshot_id.to_string(),
+        }) {
+            Ok(IpcResponse::Ok { .. }) => Ok(format!("Restored snapshot {snapshot_id}")),
+            Ok(IpcResponse::Err { message, .. }) => Err(message),
+            Err(_) => {
+                let meta = boot_guard::restore_snapshot(&RealSys, snapshot_id)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("Restored snapshot {} (direct uid=0)", meta.id))
+            }
+        }
     }
 
     fn fetch_online_hub_registry() -> Result<Vec<aura_core::HubProject>, String> {

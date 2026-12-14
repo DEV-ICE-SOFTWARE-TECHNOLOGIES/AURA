@@ -10,6 +10,10 @@ use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
 use crate::registry::{HubProject, default_hub_projects};
 use crate::renderer::render_shell_to_display_list;
 use crate::schema::{PackageKind, WizardManifest};
+use crate::settings::{
+    ExecutionContext, RebootRequirement, RuntimeControlState, SettingApplyResult, SettingControl,
+    SettingSchema, SettingValue,
+};
 use crate::telemetry::DeviceTelemetry;
 use crate::theme::{Palette, ThemeId, ibm};
 use tiny_skia::Pixmap;
@@ -19,14 +23,16 @@ use tiny_skia::Pixmap;
 pub enum NavTab {
     #[default]
     Overview,
+    Root,
     Modules,
     Rescue,
     System,
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 4] = [
+    pub const ALL: [NavTab; 5] = [
         NavTab::Overview,
+        NavTab::Root,
         NavTab::Modules,
         NavTab::Rescue,
         NavTab::System,
@@ -35,9 +41,10 @@ impl NavTab {
     pub fn index(self) -> usize {
         match self {
             NavTab::Overview => 0,
-            NavTab::Modules => 1,
-            NavTab::Rescue => 2,
-            NavTab::System => 3,
+            NavTab::Root => 1,
+            NavTab::Modules => 2,
+            NavTab::Rescue => 3,
+            NavTab::System => 4,
         }
     }
 
@@ -77,6 +84,20 @@ pub enum UiAction {
     InstallerToggleDryRun,
     InstallerToggleOption(usize),
     InstallerStart,
+    ApplySetting {
+        key: String,
+        value: SettingValue,
+    },
+    ToggleAppListExpanded(String),
+    RequestConfirmSettingAction {
+        key: String,
+        title: String,
+        prompt: String,
+    },
+    CancelConfirmSettingAction,
+    ConfirmSettingAction,
+    ToggleWebUi,
+    RotateWebUiToken,
     ReplaySplash,
     RequestExit,
     CancelExit,
@@ -102,6 +123,17 @@ pub enum FrameOutcome {
         manifest: Box<WizardManifest>,
         props: Vec<String>,
         dirs: Vec<String>,
+    },
+    ApplyRootSetting {
+        key: String,
+        value: SettingValue,
+    },
+    RestoreSnapshot {
+        snapshot_id: String,
+    },
+    WebUiControl {
+        action: String,
+        port: Option<u16>,
     },
     Exit,
 }
@@ -154,7 +186,17 @@ pub struct AuraApp {
     pub hub_projects: Vec<HubProject>,
     /// True once the Online Hub has been refreshed live over the network in this session.
     pub hub_synced_online: bool,
-    /// IBM Productive glide for active nav indicator (`0.0..3.0`).
+    /// Dynamic capability-driven schema rendered in the `Root` tab.
+    pub root_schema: SettingSchema,
+    /// Universal AURA daemon, bootguard, and localhost WebUI state in the `System` tab.
+    pub runtime_state: RuntimeControlState,
+    /// Currently expanded `AppList` setting key in the `Root` tab.
+    pub expanded_app_list: Option<String>,
+    /// Active confirmation modal state `(key, title, prompt)` for destructive/critical root actions.
+    pub pending_confirm_action: Option<(String, String, String)>,
+    /// IBM Carbon confirmation modal animation for root actions.
+    pub root_confirm_anim: Tween,
+    /// IBM Productive glide for active nav indicator (`0.0..4.0`).
     pub nav_indicator: Tween,
     /// IBM Expressive staggered cascade for view transitions (`0.0..1.0`).
     pub view_transition: Tween,
@@ -225,6 +267,11 @@ impl AuraApp {
             installer: None,
             hub_projects: default_hub_projects(),
             hub_synced_online: false,
+            root_schema: SettingSchema::simulated_demo(),
+            runtime_state: RuntimeControlState::simulated(),
+            expanded_app_list: None,
+            pending_confirm_action: None,
+            root_confirm_anim: Tween::settled(0.0),
             nav_indicator: Tween::settled(0.0),
             view_transition: Tween::settled(1.0),
             tab_direction: 1.0,
@@ -249,6 +296,31 @@ impl AuraApp {
     pub fn with_telemetry(mut self, telemetry: DeviceTelemetry) -> Self {
         self.telemetry = telemetry;
         self
+    }
+
+    pub fn set_root_schema(&mut self, schema: SettingSchema) {
+        self.root_schema = schema;
+    }
+
+    pub fn set_runtime_state(&mut self, state: RuntimeControlState) {
+        self.runtime_state = state;
+    }
+
+    pub fn apply_setting_result(&mut self, res: SettingApplyResult) {
+        if let Some(updated) = res.updated_schema {
+            self.root_schema = updated;
+        }
+        if res.requires_reboot {
+            self.root_schema.pending_reboot = true;
+        }
+        if !res.message.is_empty() {
+            self.status_banner = Some(res.message);
+        }
+        self.emit_sound(if res.applied {
+            SoundCue::ActionConfirm
+        } else {
+            SoundCue::NavBack
+        });
     }
 
     /// Configure detected hardware volume range (`max` from Android `IAudioService` or Recovery `ro.config.media_vol_steps`).
@@ -386,6 +458,7 @@ impl AuraApp {
             || self.screensaver_active
             || self.screensaver_choreo.is_active()
             || self.exit_confirm_anim.is_active()
+            || self.root_confirm_anim.is_active()
             || self
                 .installer
                 .as_ref()
@@ -457,6 +530,26 @@ impl AuraApp {
         }
     }
 
+    /// Request the IBM Carbon Confirmation Modal for a critical root/rollback action.
+    pub fn request_root_confirm_modal(&mut self, key: String, title: String, prompt: String) {
+        self.pending_confirm_action = Some((key, title, prompt));
+        self.pressed_action = None;
+        self.root_confirm_anim
+            .start(1.0, 0.20, IbmCurve::ExpressiveEntrance);
+        self.emit_sound(SoundCue::TouchPluck);
+    }
+
+    /// Dismiss the root/rollback confirmation modal smoothly.
+    pub fn cancel_root_confirm_modal(&mut self) {
+        if self.pending_confirm_action.is_some() {
+            self.pending_confirm_action = None;
+            self.pressed_action = None;
+            self.root_confirm_anim
+                .start(0.0, 0.16, IbmCurve::ProductiveStandard);
+            self.emit_sound(SoundCue::NavBack);
+        }
+    }
+
     /// Advance IBM animations, idle screensaver timer, kinetic canvas, splash, pulses, and scroll.
     pub fn tick(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.001, 0.08);
@@ -473,6 +566,7 @@ impl AuraApp {
             && !self.screensaver_active
             && !self.kinetic.showcase_fullscreen
             && !self.exit_confirm_open
+            && self.pending_confirm_action.is_none()
             && !install_busy
         {
             self.idle_seconds += dt;
@@ -484,6 +578,7 @@ impl AuraApp {
 
         changed |= self.screensaver_choreo.advance(dt);
         changed |= self.exit_confirm_anim.advance(dt);
+        changed |= self.root_confirm_anim.advance(dt);
         changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
 
         if let Some(inst) = &mut self.installer {
@@ -611,6 +706,10 @@ impl AuraApp {
                         self.exit_confirm_open = false;
                         self.exit_confirm_anim = Tween::settled(0.0);
                     }
+                    if self.pending_confirm_action.is_some() {
+                        self.pending_confirm_action = None;
+                        self.root_confirm_anim = Tween::settled(0.0);
+                    }
                     self.enter_screensaver();
                 }
                 return FrameOutcome::Redraw;
@@ -697,7 +796,7 @@ impl AuraApp {
                     self.pressed_action = None;
                 }
                 self.touch_last_pos = Some((x, y));
-                if self.exit_confirm_open {
+                if self.exit_confirm_open || self.pending_confirm_action.is_some() {
                     return FrameOutcome::Idle;
                 }
                 if self.touch_dragging
@@ -734,6 +833,9 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::Back) => {
                 if self.exit_confirm_open {
                     self.cancel_exit_modal();
+                    FrameOutcome::Redraw
+                } else if self.pending_confirm_action.is_some() {
+                    self.cancel_root_confirm_modal();
                     FrameOutcome::Redraw
                 } else if self.kinetic.showcase_fullscreen {
                     self.kinetic.showcase_fullscreen = false;
@@ -1080,6 +1182,165 @@ impl AuraApp {
                     self.emit_sound(SoundCue::ActionConfirm);
                 }
                 FrameOutcome::Redraw
+            }
+            UiAction::ApplySetting { key, value } => {
+                let ctx = self.root_schema.context;
+                let mut found_title = None;
+                let mut blocked = false;
+                let mut requires_reboot = false;
+
+                for group in &mut self.root_schema.groups {
+                    if let Some(item) = group.items.iter_mut().find(|i| i.key == key) {
+                        if !item.availability.is_interactive_in(ctx) {
+                            blocked = true;
+                            found_title = Some(item.title.clone());
+                            break;
+                        }
+                        found_title = Some(item.title.clone());
+                        requires_reboot = item.reboot != RebootRequirement::None;
+                        match (&mut item.control, &value) {
+                            (SettingControl::Toggle { value: cur }, SettingValue::Bool(next)) => {
+                                *cur = *next;
+                            }
+                            (
+                                SettingControl::Select { value: cur, .. },
+                                SettingValue::String(next),
+                            ) => {
+                                *cur = next.clone();
+                            }
+                            (
+                                SettingControl::AppList {
+                                    selected_count,
+                                    entries,
+                                    ..
+                                },
+                                SettingValue::AppToggle {
+                                    package_name,
+                                    enabled,
+                                },
+                            ) => {
+                                for entry in entries.iter_mut() {
+                                    if entry.package_name == *package_name {
+                                        entry.selected = *enabled;
+                                    }
+                                }
+                                *selected_count = entries.iter().filter(|e| e.selected).count();
+                            }
+                            (
+                                SettingControl::Secret {
+                                    configured,
+                                    masked_preview,
+                                    ..
+                                },
+                                SettingValue::SecretRotate { new_secret },
+                            ) => {
+                                *configured = true;
+                                *masked_preview = if new_secret.len() >= 4 {
+                                    let head: String = new_secret.chars().take(2).collect();
+                                    let tail: String = new_secret
+                                        .chars()
+                                        .rev()
+                                        .take(2)
+                                        .collect::<String>()
+                                        .chars()
+                                        .rev()
+                                        .collect();
+                                    format!("{head}****{tail} (0600 FBE)")
+                                } else {
+                                    "Rotated (0600 FBE)".into()
+                                };
+                            }
+                            _ => {}
+                        }
+                        break;
+                    }
+                }
+
+                if blocked {
+                    self.emit_sound(SoundCue::NavBack);
+                    let label = found_title.unwrap_or_else(|| key.clone());
+                    self.status_banner = Some(format!("{label}: BOOTMODE ONLY"));
+                    return FrameOutcome::Redraw;
+                }
+
+                if requires_reboot {
+                    self.root_schema.pending_reboot = true;
+                }
+                let label = found_title.unwrap_or_else(|| key.clone());
+                self.status_banner = Some(format!("Root setting queued: {label}"));
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::ApplyRootSetting { key, value }
+            }
+            UiAction::ToggleAppListExpanded(key) => {
+                if self.expanded_app_list.as_deref() == Some(key.as_str()) {
+                    self.expanded_app_list = None;
+                } else {
+                    self.expanded_app_list = Some(key);
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::RequestConfirmSettingAction { key, title, prompt } => {
+                self.request_root_confirm_modal(key, title, prompt);
+                FrameOutcome::Redraw
+            }
+            UiAction::CancelConfirmSettingAction => {
+                self.cancel_root_confirm_modal();
+                FrameOutcome::Redraw
+            }
+            UiAction::ConfirmSettingAction => {
+                let Some((key, title, _prompt)) = self.pending_confirm_action.take() else {
+                    return FrameOutcome::Idle;
+                };
+                self.pressed_action = None;
+                self.root_confirm_anim
+                    .start(0.0, 0.16, IbmCurve::ProductiveStandard);
+                self.emit_sound(SoundCue::ActionConfirm);
+                if key == "aura.rollback.restore" {
+                    if let Some(snapshot_id) = self.runtime_state.latest_snapshot_id.clone() {
+                        self.status_banner = Some(format!("Restoring snapshot {snapshot_id}..."));
+                        return FrameOutcome::RestoreSnapshot { snapshot_id };
+                    }
+                    self.status_banner = Some("No snapshot available to restore.".into());
+                    return FrameOutcome::Redraw;
+                }
+                self.status_banner = Some(format!("Action confirmed: {title}"));
+                FrameOutcome::ApplyRootSetting {
+                    key,
+                    value: SettingValue::Trigger,
+                }
+            }
+            UiAction::ToggleWebUi => {
+                if self.root_schema.context == ExecutionContext::CustomRecovery {
+                    self.emit_sound(SoundCue::NavBack);
+                    self.status_banner = Some("Localhost WebUI: BOOTMODE ONLY".into());
+                    return FrameOutcome::Redraw;
+                }
+                self.runtime_state.webui_enabled = !self.runtime_state.webui_enabled;
+                let enabled = self.runtime_state.webui_enabled;
+                self.emit_sound(SoundCue::ActionConfirm);
+                self.status_banner = Some(format!(
+                    "Localhost WebUI (127.0.0.1:{}): {}",
+                    self.runtime_state.webui_port,
+                    if enabled { "ON" } else { "OFF" }
+                ));
+                FrameOutcome::WebUiControl {
+                    action: if enabled { "start" } else { "stop" }.into(),
+                    port: Some(self.runtime_state.webui_port),
+                }
+            }
+            UiAction::RotateWebUiToken => {
+                if self.root_schema.context == ExecutionContext::CustomRecovery {
+                    self.emit_sound(SoundCue::NavBack);
+                    self.status_banner = Some("Localhost WebUI token: BOOTMODE ONLY".into());
+                    return FrameOutcome::Redraw;
+                }
+                self.emit_sound(SoundCue::ActionConfirm);
+                self.status_banner = Some("Rotating 256-bit WebUI session token...".into());
+                FrameOutcome::WebUiControl {
+                    action: "rotate_token".into(),
+                    port: Some(self.runtime_state.webui_port),
+                }
             }
             UiAction::ReplaySplash => {
                 self.active_tab = NavTab::Overview;
