@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261211] — 2026-12-14
+
+### Changes
+- fix(ui,takeover): use red 'Yes, Exit' button in SU Manager dialog and exit cleanly after takeover (`2f678a5`)
+
+---
+
 ## [V261210] — 2026-12-14
 
 ### Changes
