@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261213] — 2026-12-14
+
+### Changes
+- fix(ui): place Online Hub at top (collapsed), Local Packages expanded, Templates collapsed at bottom (`f426182`)
+
+---
+
 ## [V261212] — 2026-12-14
 
 ### Changes
