@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261209] — 2026-12-14
+
+### Changes
+- fix(installer,takeover): launch GUI normally in root apps and defer launcher icon + manager replacement to Root tab (`5a8f97c`)
+
+---
+
 ## [V261208] — 2026-12-14
 
 ### Changes
