@@ -8,8 +8,8 @@ use aura_core::{
 };
 
 use crate::backend::{
-    RootBackend, apply_boot_patch_trigger, build_boot_patch_group, ensure_context_allows,
-    list_installed_apps, schema_envelope,
+    RootBackend, apply_boot_patch_trigger, build_boot_patch_group, build_takeover_group,
+    ensure_context_allows, list_installed_apps, schema_envelope,
 };
 use crate::error::{RootError, RootResult};
 use crate::sys::SysEnv;
@@ -266,6 +266,7 @@ impl RootBackend for KernelSuBackend {
         }
 
         groups.push(build_boot_patch_group(sys, &self.caps));
+        groups.push(build_takeover_group(sys));
         Ok(schema_envelope(ctx, &self.caps, groups))
     }
 

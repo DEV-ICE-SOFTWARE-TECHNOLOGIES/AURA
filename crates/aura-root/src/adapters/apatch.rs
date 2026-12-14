@@ -7,8 +7,8 @@ use aura_core::{
 };
 
 use crate::backend::{
-    RootBackend, apply_boot_patch_trigger, build_boot_patch_group, ensure_context_allows,
-    list_installed_apps, schema_envelope,
+    RootBackend, apply_boot_patch_trigger, build_boot_patch_group, build_takeover_group,
+    ensure_context_allows, list_installed_apps, schema_envelope,
 };
 use crate::error::{RootError, RootResult};
 use crate::superkey::{
@@ -182,7 +182,11 @@ impl RootBackend for APatchBackend {
         Ok(schema_envelope(
             ctx,
             &self.caps,
-            vec![core_group, build_boot_patch_group(sys, &self.caps)],
+            vec![
+                core_group,
+                build_boot_patch_group(sys, &self.caps),
+                build_takeover_group(sys),
+            ],
         ))
     }
 

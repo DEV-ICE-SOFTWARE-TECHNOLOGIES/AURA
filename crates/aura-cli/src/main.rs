@@ -87,8 +87,9 @@ mod live_linux {
     use std::time::{Duration, Instant};
 
     use aura_core::{
-        AuraApp, ExecutionContext, FrameOutcome, Rotation, RuntimeControlState, SettingApplyResult,
-        SettingSchema, SettingValue, SoundCue, ThemeId, WizardManifest,
+        AuraApp, ExecutionContext, FrameOutcome, RootFamily, RootVariant, Rotation,
+        RuntimeControlState, SettingApplyResult, SettingSchema, SettingValue, SoundCue, ThemeId,
+        WizardManifest,
     };
     use aura_pkg::{execute_live_package_install, inspect_zip_package};
     use aura_platform::android_bridge::AndroidBridgeDisplay;
@@ -100,10 +101,14 @@ mod live_linux {
     use aura_platform::telemetry::{apply_module_toggle, collect_telemetry};
     use aura_platform::{DisplayBackend, InputBackend, PlatformError, RuntimeMode};
     use aura_root::{
-        AURAD_SOCKET_PATH, BootGuardStatus, IpcRequest, IpcResponse, RealSys, SnapshotMeta,
-        boot_guard, generate_superkey, probe_backend,
+        AURA_MODULE_DIR, AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL, AURAD_DIR,
+        AURAD_SOCKET_PATH, AURAD_STATE_PATH, BootGuardStatus, BootPatchArtifacts, BootPatchRequest,
+        IpcRequest, IpcResponse, RealSys, SnapshotMeta, TakeoverConfig, TakeoverState,
+        TriggerAuthConfig, boot_guard, generate_superkey, patch_boot_image, probe_backend,
+        run_takeover,
     };
 
+    use crate::daemon::{LiveDaemonControl, current_euid, now_epoch_s};
     use crate::ipc_client::IpcClient;
 
     static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -489,8 +494,18 @@ mod live_linux {
                             }
                         }
 
+                        let refresh_runtime = matches!(
+                            key.as_str(),
+                            "aura.takeover.replace_managers" | "root.install.execute"
+                        );
                         match apply_live_root_setting(exec_ctx, &key, value) {
-                            Ok(res) => app.apply_setting_result(res),
+                            Ok(res) => {
+                                app.apply_setting_result(res);
+                                if refresh_runtime {
+                                    let (_schema, runtime_state) = load_live_root_state(exec_ctx);
+                                    app.set_runtime_state(runtime_state);
+                                }
+                            }
                             Err(err) => {
                                 app.status_banner = Some(format!("Setting failed: {err}"));
                             }
@@ -669,6 +684,22 @@ mod live_linux {
         key: &str,
         value: SettingValue,
     ) -> Result<SettingApplyResult, String> {
+        if key == "aura.takeover.replace_managers" {
+            if ctx == ExecutionContext::CustomRecovery {
+                return Err("aura.takeover.replace_managers: BOOTMODE ONLY".into());
+            }
+            if !matches!(value, SettingValue::Trigger) {
+                return Err("expected Trigger value".into());
+            }
+            return execute_sole_manager_takeover(ctx);
+        }
+        if key == "root.install.execute" {
+            if !matches!(value, SettingValue::Trigger) {
+                return Err("expected Trigger value".into());
+            }
+            return execute_root_install(ctx);
+        }
+
         let client = IpcClient::default();
         match client.send(IpcRequest::ApplySetting {
             key: key.to_string(),
@@ -684,6 +715,163 @@ mod live_linux {
                     .map_err(|e| e.to_string())
             }
         }
+    }
+
+    fn resolve_aura_module_source() -> Option<std::path::PathBuf> {
+        if let Ok(env_src) = std::env::var("AURA_MODULE_SOURCE") {
+            let trimmed = env_src.trim();
+            if !trimmed.is_empty() {
+                let p = std::path::PathBuf::from(trimmed);
+                if p.join("module.prop").is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        for cand in [AURA_MODULE_DIR, "/data/adb/modules_update/aura"] {
+            let p = std::path::PathBuf::from(cand);
+            if p.join("module.prop").is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn resolve_trigger_cert_pin(source_dir: &Path) -> Option<String> {
+        for rel in [AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL] {
+            let p = source_dir.join(rel);
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                let clean = raw.trim().to_string();
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
+            }
+        }
+        TriggerAuthConfig::load_from_sys(&RealSys, None).pinned_cert_sha256
+    }
+
+    fn default_variant_for_family(family: RootFamily) -> RootVariant {
+        match family {
+            RootFamily::Magisk => RootVariant::MagiskOfficial,
+            RootFamily::KernelSu => RootVariant::KernelSuNext,
+            RootFamily::APatch => RootVariant::APatch,
+            RootFamily::None => RootVariant::Unrooted,
+        }
+    }
+
+    fn execute_sole_manager_takeover(ctx: ExecutionContext) -> Result<SettingApplyResult, String> {
+        let source_dir = resolve_aura_module_source().ok_or_else(|| {
+            "AURA module source directory not found (expected /data/adb/modules/aura)".to_string()
+        })?;
+        let pin = resolve_trigger_cert_pin(&source_dir);
+        let cfg = TakeoverConfig {
+            dry_run: false,
+            source_dir,
+            current_euid: current_euid(),
+            pid: std::process::id(),
+            now_epoch_s: now_epoch_s(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pinned_trigger_cert_sha256: pin.clone(),
+            context: ctx,
+            remove_legacy_managers: true,
+        };
+        let mut ctrl = LiveDaemonControl::new(AURAD_SOCKET_PATH);
+        ctrl.trigger_cert_pin = pin;
+
+        let report = run_takeover(&RealSys, &cfg, &ctrl).map_err(|e| e.to_string())?;
+        if !report.succeeded {
+            return Err(report
+                .error
+                .unwrap_or_else(|| "AURA takeover failed and rolled back".into()));
+        }
+
+        let removed = if report.removed_legacy_managers.is_empty() {
+            "no legacy root manager apps found".to_string()
+        } else {
+            format!("removed: {}", report.removed_legacy_managers.join(", "))
+        };
+        Ok(SettingApplyResult {
+            key: "aura.takeover.replace_managers".into(),
+            applied: true,
+            requires_reboot: true,
+            message: format!("AURA sole-manager active & Launcher Icon installed ({removed})"),
+            updated_schema: Some(direct_probe_schema(ctx)),
+        })
+    }
+
+    fn execute_root_install(ctx: ExecutionContext) -> Result<SettingApplyResult, String> {
+        let backend = probe_backend(&RealSys, ctx);
+        let caps = backend.capabilities();
+        let (family, variant) = match caps.family {
+            Some(f) if f != RootFamily::None => {
+                let v = caps
+                    .variant
+                    .filter(|v| !matches!(v, RootVariant::RecoveryOffline | RootVariant::Unrooted))
+                    .unwrap_or_else(|| default_variant_for_family(f));
+                (f, v)
+            }
+            _ if Path::new("/data/adb/ksu").is_dir() || caps.is_gki2 => {
+                (RootFamily::KernelSu, RootVariant::KernelSuNext)
+            }
+            _ if Path::new("/data/adb/ap").is_dir() => (RootFamily::APatch, RootVariant::APatch),
+            _ => (RootFamily::Magisk, RootVariant::MagiskOfficial),
+        };
+
+        let mut req = BootPatchRequest::new(family, variant, ctx);
+        req.flash_to_block = true;
+        req.allow_ors_handover = true;
+        req.artifacts = BootPatchArtifacts {
+            aura_module_source: resolve_aura_module_source(),
+            ..BootPatchArtifacts::default()
+        };
+        req.pid = std::process::id();
+
+        let report = patch_boot_image(&RealSys, &req).map_err(|e| e.to_string())?;
+        let mut detail = format!(
+            "Boot patched ({:?} -> {}, {} bytes)",
+            report.method, report.target.partition_name, report.patched_size
+        );
+
+        if ctx == ExecutionContext::BootedAndroid {
+            match execute_sole_manager_takeover(ctx) {
+                Ok(res) => detail = format!("{detail}; {}", res.message),
+                Err(err) => detail = format!("{detail}; takeover pending reboot ({err})"),
+            }
+        } else if Path::new("/data/adb").is_dir() {
+            let state = TakeoverState {
+                completed_at_epoch_s: now_epoch_s(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                module_id: "aura".into(),
+                migrated_from_legacy_aura: false,
+                backend_family: Some(family),
+                backend_variant: Some(variant),
+                snapshot_id: format!("bootpatch-{}", now_epoch_s()),
+                removed_legacy_managers: Vec::new(),
+                magisk_stub_suppressed: report.magisk_stub_blocked,
+                sole_manager: true,
+            };
+            let _ = std::fs::create_dir_all(AURAD_DIR);
+            if let Ok(json) = serde_json::to_string_pretty(&state) {
+                let _ = std::fs::write(AURAD_STATE_PATH, json);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        AURAD_STATE_PATH,
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }
+            detail =
+                format!("{detail}; AURA sole-manager & Launcher Icon staged for next Android boot");
+        }
+
+        Ok(SettingApplyResult {
+            key: "root.install.execute".into(),
+            applied: true,
+            requires_reboot: true,
+            message: detail,
+            updated_schema: Some(direct_probe_schema(ctx)),
+        })
     }
 
     fn restore_live_snapshot(snapshot_id: &str) -> Result<String, String> {

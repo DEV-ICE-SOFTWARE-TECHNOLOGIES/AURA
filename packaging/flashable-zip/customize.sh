@@ -1,6 +1,7 @@
 #!/system/bin/sh
-# AURA Unified Root Manager & Runtime — Dual-Mode Installer Hook
-# Delegates booted installations/updates to `aura takeover --source "$MODPATH"`.
+# AURA Unified Root Manager & Runtime — Interactive Companion Installer
+# Launches AURA Touch GUI normally inside Magisk / KernelSU / KernelSU-Next / SukiSU / APatch
+# without removing existing root managers or placing a Launcher icon unless explicitly triggered in the Root tab.
 
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print "  DEV-ICE AURA — Unified Root Manager"
@@ -15,41 +16,43 @@ fi
 chmod 0755 "$AURA_BIN"
 chmod 0755 "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/action.sh" 2>/dev/null || true
 
-# Clean installer metadata before staging
-rm -rf "$MODPATH/META-INF" 2>/dev/null || true
-set_perm_recursive "$MODPATH" 0 0 0755 0644
-chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/action.sh" 2>/dev/null || true
+# Persist trigger cert pin for aurad without installing AuraTrigger APK
+mkdir -p /data/adb/aura 2>/dev/null || true
+chmod 0750 /data/adb/aura 2>/dev/null || true
+for CERT_CAND in "$MODPATH/aura-assets/AuraTrigger/trigger.cert.sha256" "$MODPATH/system/app/AuraTrigger/trigger.cert.sha256"; do
+  if [ -f "$CERT_CAND" ]; then
+    cp -f "$CERT_CAND" /data/adb/aura/trigger.cert.sha256 2>/dev/null || true
+    chmod 0600 /data/adb/aura/trigger.cert.sha256 2>/dev/null || true
+    break
+  fi
+done
 
-if [ "$BOOTMODE" = "true" ] && [ -d /data/adb ]; then
+# Launch interactive AURA Touch GUI (unless Recovery update-binary already ran it)
+if [ "$AURA_GUI_DONE" != "1" ]; then
   WORK_DIR="/data/adb/aura/work"
   mkdir -p "$WORK_DIR" 2>/dev/null || WORK_DIR="/data/local/tmp"
-  RUN_BIN="$WORK_DIR/aura_takeover_bin"
+  [ -d "$WORK_DIR" ] || WORK_DIR="/tmp"
+  RUN_BIN="$WORK_DIR/aura_installer_bin"
   cp -f "$AURA_BIN" "$RUN_BIN"
   chmod 0755 "$RUN_BIN"
 
-  LOG_FILE="$WORK_DIR/aura_takeover_install.log"
-  ui_print "- Installing AURA Runtime & Companion (existing root manager preserved)..."
+  ui_print "- Launching AURA Touch GUI..."
+  ui_print "  (Existing root manager preserved; use Root tab to replace managers or flash root)"
 
-  PIN_ARG=""
-  if [ -f "$MODPATH/system/app/AuraTrigger/trigger.cert.sha256" ]; then
-    PIN_HEX="$(tr -d ' \t\r\n' < "$MODPATH/system/app/AuraTrigger/trigger.cert.sha256")"
-    if [ -n "$PIN_HEX" ]; then
-      PIN_ARG="$PIN_HEX"
-    fi
-  fi
-
+  LOG_FILE="$WORK_DIR/aura_install_gui.log"
   (
     unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
-    export PATH="/system/bin:/system/xbin:/vendor/bin:$PATH"
+    export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:$PATH"
     export ANDROID_ROOT="${ANDROID_ROOT:-/system}"
     export ANDROID_DATA="${ANDROID_DATA:-/data}"
-    if [ -n "$PIN_ARG" ]; then
-      exec "$RUN_BIN" takeover --source "$MODPATH" --trigger-cert-sha256 "$PIN_ARG"
+    export AURA_MODULE_SOURCE="$MODPATH"
+    if [ "$BOOTMODE" = "true" ]; then
+      exec "$RUN_BIN" run --theme g100 --backend android
     else
-      exec "$RUN_BIN" takeover --source "$MODPATH"
+      exec "$RUN_BIN" run --theme g100 --backend recovery
     fi
   ) >"$LOG_FILE" 2>&1
-  TAKEOVER_RC=$?
+  AURA_RC=$?
 
   if [ -s "$LOG_FILE" ]; then
     while IFS= read -r line; do
@@ -58,25 +61,27 @@ if [ "$BOOTMODE" = "true" ] && [ -d /data/adb ]; then
   fi
   rm -f "$RUN_BIN"
 
-  if [ "$TAKEOVER_RC" -ne 0 ]; then
-    ui_print "! AURA staging check exited with code $TAKEOVER_RC."
-    ui_print "- Existing root manager & modules were preserved."
+  if [ "$AURA_RC" -ne 0 ]; then
+    ui_print "! AURA GUI exited with code $AURA_RC (see $LOG_FILE)"
   else
-    ui_print "- AURA runtime & 4-gate self-test passed."
-  fi
-
-  # Install AuraTrigger companion APK cleanly so AURA appears in Launcher immediately
-  TRIGGER_SRC="/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk"
-  [ -f "$TRIGGER_SRC" ] || TRIGGER_SRC="$MODPATH/system/app/AuraTrigger/AuraTrigger.apk"
-  if [ -f "$TRIGGER_SRC" ]; then
-    cp -f "$TRIGGER_SRC" /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
-    chmod 0644 /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
-    if pm install -r /data/local/tmp/AuraTrigger.apk >/dev/null 2>&1; then
-      ui_print "- Installed AURA Launcher companion (dev.ice.aura.trigger)"
-    fi
-    rm -f /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+    ui_print "- AURA Touch GUI session completed cleanly."
   fi
 fi
 
-ui_print "- Installed canonical module: /data/adb/modules/aura"
-ui_print "- Installed CLI: /system/bin/aura + Zero-UI AuraTrigger"
+# Only keep /system/app/AuraTrigger overlay if the user explicitly activated Sole-Manager mode inside the GUI
+if grep -q '"sole_manager"[[:space:]]*:[[:space:]]*true' /data/adb/aura/state.json 2>/dev/null \
+   && [ -f /data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk ]; then
+  mkdir -p "$MODPATH/system/app/AuraTrigger"
+  cp -f /data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk "$MODPATH/system/app/AuraTrigger/AuraTrigger.apk"
+else
+  rm -rf "$MODPATH/system/app/AuraTrigger" 2>/dev/null || true
+fi
+
+# Clean installer metadata before staging
+rm -rf "$MODPATH/META-INF" 2>/dev/null || true
+set_perm_recursive "$MODPATH" 0 0 0755 0644
+chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/action.sh" 2>/dev/null || true
+
+ui_print "- Installed module: /data/adb/modules/aura"
+ui_print "- Installed CLI: /system/bin/aura"
+ui_print "- Tip: Tap Action in your root manager anytime to open AURA!"

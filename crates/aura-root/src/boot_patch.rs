@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::detect_active_slot;
 use crate::boot_guard;
 use crate::error::{RootError, RootResult};
+use crate::ipc::{TRIGGER_CERT_PIN_PATH, extract_apk_signing_cert_sha256};
 use crate::kmi::{
     KmiInfo, detect_kmi_with_fallback, extract_kmi_from_lkm_filename, parse_kmi_from_kernel_bytes,
 };
@@ -25,8 +26,9 @@ use crate::superkey::{
 };
 use crate::sys::SysEnv;
 use crate::takeover::{
-    AURA_BIN_REL, AURA_MODULE_DIR, AURA_TRIGGER_APK_REL, CANONICAL_AURA_MODULE_ID,
-    LEGACY_AURA_MODULE_DIR,
+    AURA_BIN_REL, AURA_MODULE_DIR, AURA_TRIGGER_APK_REL, AURA_TRIGGER_ASSET_APK_REL,
+    AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL, CANONICAL_AURA_MODULE_ID,
+    LEGACY_AURA_MODULE_DIR, resolve_source_trigger_apk,
 };
 
 pub const BOOTED_WORK_BASE: &str = "/data/adb/aura/work";
@@ -1282,13 +1284,54 @@ pub fn embed_aura_bootstrap_module(
         }
     }
 
-    let apk_src = source.join(AURA_TRIGGER_APK_REL);
-    if sys.is_file(&apk_src) {
+    if let Some(apk_src) = resolve_source_trigger_apk(sys, source) {
         let apk_data = sys.read_bytes(&apk_src)?;
-        let apk_dst = staging.join(AURA_TRIGGER_APK_REL);
-        sys.write_bytes(&apk_dst, &apk_data)?;
-        sys.set_permissions_mode(&apk_dst, 0o644)?;
-        sys.sync_file(&apk_dst)?;
+        if !apk_data.is_empty() {
+            for rel in [AURA_TRIGGER_ASSET_APK_REL, AURA_TRIGGER_APK_REL] {
+                let apk_dst = staging.join(rel);
+                sys.write_bytes(&apk_dst, &apk_data)?;
+                sys.set_permissions_mode(&apk_dst, 0o644)?;
+                sys.sync_file(&apk_dst)?;
+            }
+
+            let mut resolved_pin: Option<String> = None;
+            for cert_rel in [AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL] {
+                let cert_src = source.join(cert_rel);
+                if sys.is_file(&cert_src)
+                    && let Ok(raw) = sys.read_to_string(&cert_src)
+                {
+                    let trimmed = raw.trim().to_string();
+                    if !trimmed.is_empty() {
+                        resolved_pin = Some(trimmed);
+                    }
+                    let cert_dst = staging.join(AURA_TRIGGER_ASSET_CERT_REL);
+                    let _ = sys.write_string(&cert_dst, &format!("{}\n", raw.trim()));
+                    let _ = sys.set_permissions_mode(&cert_dst, 0o644);
+                    let _ = sys.sync_file(&cert_dst);
+                    break;
+                }
+            }
+            if resolved_pin.is_none() {
+                resolved_pin = extract_apk_signing_cert_sha256(&apk_data).ok();
+            }
+            if let Some(pin) = resolved_pin {
+                let _ = sys.create_dir_all(Path::new("/data/adb/aura"));
+                let _ = sys.set_permissions_mode(Path::new("/data/adb/aura"), 0o750);
+                let pin_path = Path::new(TRIGGER_CERT_PIN_PATH);
+                let _ = sys.write_string(pin_path, &format!("{pin}\n"));
+                let _ = sys.set_permissions_mode(pin_path, 0o600);
+                let _ = sys.sync_file(pin_path);
+            }
+        }
+    }
+
+    let sepolicy_src = source.join("sepolicy.rule");
+    if sys.is_file(&sepolicy_src) {
+        let rule_data = sys.read_bytes(&sepolicy_src)?;
+        let rule_dst = staging.join("sepolicy.rule");
+        sys.write_bytes(&rule_dst, &rule_data)?;
+        sys.set_permissions_mode(&rule_dst, 0o644)?;
+        sys.sync_file(&rule_dst)?;
     }
 
     let _ = sys.remove_dir_all(&backup);

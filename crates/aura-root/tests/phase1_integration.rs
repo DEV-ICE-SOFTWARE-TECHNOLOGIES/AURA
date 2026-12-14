@@ -351,4 +351,30 @@ fn recovery_context_marks_bootmode_only_and_rejects_live_toggles() {
         )
         .unwrap();
     assert!(ok.applied);
+
+    // Root installation and manager replacement controls exist with proper context gating & confirmation
+    let root_install = schema_item(&schema, "root.install.execute").unwrap();
+    assert_eq!(root_install.availability, SettingAvailability::Available);
+    assert!(matches!(
+        root_install.control,
+        SettingControl::Action {
+            confirm_prompt: Some(_),
+            ..
+        }
+    ));
+
+    let replace_mgrs = schema_item(&schema, "aura.takeover.replace_managers").unwrap();
+    assert_eq!(replace_mgrs.availability, SettingAvailability::BootmodeOnly);
+    assert!(
+        !replace_mgrs
+            .availability
+            .is_interactive_in(ExecutionContext::CustomRecovery)
+    );
+    assert!(matches!(
+        replace_mgrs.control,
+        SettingControl::Action {
+            confirm_prompt: Some(_),
+            ..
+        }
+    ));
 }

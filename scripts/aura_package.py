@@ -32,6 +32,8 @@ LF_NAMES = {
     "module.prop",
     "service.sh",
     "post-fs-data.sh",
+    "sepolicy.rule",
+    "trigger.cert.sha256",
     "aura-manifest.toml",
     "aura-manifest.json",
 }

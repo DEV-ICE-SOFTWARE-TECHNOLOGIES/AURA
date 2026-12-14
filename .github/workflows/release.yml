@@ -113,7 +113,7 @@ jobs:
           vcode = os.environ["RELEASE_VCODE"]
           stage = Path("packaging/flashable-zip")
           out_zip = Path("dist/AURA-Universal-Installer-arm64.zip")
-          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop"}
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "aura"}
 
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:

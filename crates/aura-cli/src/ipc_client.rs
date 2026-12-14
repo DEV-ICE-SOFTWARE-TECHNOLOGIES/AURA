@@ -77,7 +77,14 @@ impl IpcClient {
     }
 
     #[allow(dead_code)]
-    pub fn run_takeover(&self, dry_run: bool) -> Result<IpcResponse, String> {
-        self.send(IpcRequest::RunTakeover { dry_run })
+    pub fn run_takeover(
+        &self,
+        dry_run: bool,
+        replace_legacy_managers: bool,
+    ) -> Result<IpcResponse, String> {
+        self.send(IpcRequest::RunTakeover {
+            dry_run,
+            replace_legacy_managers,
+        })
     }
 }

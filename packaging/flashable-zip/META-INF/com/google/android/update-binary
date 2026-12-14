@@ -111,6 +111,7 @@ if [ "${AURA_GUI_DONE:-0}" != "1" ]; then
   (
     unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
     export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
+    export AURA_MODULE_SOURCE="$TMPDIR"
     exec "$AURA_BIN" run --theme g100 --backend recovery
   ) > /tmp/aura_zip_recovery.log 2>&1
   RC=$?
@@ -142,15 +143,31 @@ if [ -d /data/adb ]; then
   cp -f "$TMPDIR/service.sh" "$STAGE_DIR/service.sh" 2>/dev/null || true
   cp -f "$TMPDIR/post-fs-data.sh" "$STAGE_DIR/post-fs-data.sh" 2>/dev/null || true
   cp -f "$TMPDIR/action.sh" "$STAGE_DIR/action.sh" 2>/dev/null || true
+  cp -f "$TMPDIR/sepolicy.rule" "$STAGE_DIR/sepolicy.rule" 2>/dev/null || true
   cp -f "$AURA_BIN" "$STAGE_DIR/system/bin/aura"
 
-  if [ -f "$TMPDIR/system/app/AuraTrigger/AuraTrigger.apk" ]; then
-    mkdir -p "$STAGE_DIR/system/app/AuraTrigger"
-    cp -f "$TMPDIR/system/app/AuraTrigger/AuraTrigger.apk" "$STAGE_DIR/system/app/AuraTrigger/AuraTrigger.apk"
-    if [ -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" ]; then
-      cp -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" /data/adb/aura/trigger.cert.sha256
+  if [ -f "$TMPDIR/aura-assets/AuraTrigger/AuraTrigger.apk" ]; then
+    mkdir -p "$STAGE_DIR/aura-assets/AuraTrigger"
+    cp -f "$TMPDIR/aura-assets/AuraTrigger/AuraTrigger.apk" "$STAGE_DIR/aura-assets/AuraTrigger/AuraTrigger.apk"
+    if [ -f "$TMPDIR/aura-assets/AuraTrigger/trigger.cert.sha256" ]; then
+      cp -f "$TMPDIR/aura-assets/AuraTrigger/trigger.cert.sha256" "$STAGE_DIR/aura-assets/AuraTrigger/trigger.cert.sha256"
+      cp -f "$TMPDIR/aura-assets/AuraTrigger/trigger.cert.sha256" /data/adb/aura/trigger.cert.sha256
       chmod 0600 /data/adb/aura/trigger.cert.sha256 2>/dev/null || true
     fi
+  fi
+
+  if grep -q '"sole_manager"[[:space:]]*:[[:space:]]*true' /data/adb/aura/state.json 2>/dev/null; then
+    TRIGGER_SRC="$TMPDIR/aura-assets/AuraTrigger/AuraTrigger.apk"
+    [ -f "$TRIGGER_SRC" ] || TRIGGER_SRC="$TMPDIR/system/app/AuraTrigger/AuraTrigger.apk"
+    if [ -f "$TRIGGER_SRC" ]; then
+      mkdir -p "$STAGE_DIR/system/app/AuraTrigger"
+      cp -f "$TRIGGER_SRC" "$STAGE_DIR/system/app/AuraTrigger/AuraTrigger.apk"
+    fi
+  fi
+
+  if [ ! -f /data/adb/aura/trigger.cert.sha256 ] && [ -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" ]; then
+    cp -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" /data/adb/aura/trigger.cert.sha256
+    chmod 0600 /data/adb/aura/trigger.cert.sha256 2>/dev/null || true
   fi
 
   set_perm_recursive "$STAGE_DIR" 0 0 0755 0644

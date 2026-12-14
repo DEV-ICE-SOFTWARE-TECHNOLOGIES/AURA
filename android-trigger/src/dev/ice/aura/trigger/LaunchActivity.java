@@ -4,16 +4,21 @@ import android.app.Activity;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Bundle;
+import android.util.Log;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
  * Zero-UI Launcher Stub for AURA.
- * Sends strictly `{"op":"open_gui"}` to `/data/adb/aura/aurad.sock` and finishes immediately.
+ * Sends strictly `{"op":"open_gui"}` to `aurad` (abstract socket first, then `/data/adb/aura/aurad.sock`)
+ * and finishes immediately.
  */
 public final class LaunchActivity extends Activity {
+    private static final String TAG = "AuraTrigger";
+    private static final String TRIGGER_ABSTRACT_SOCKET = "dev.ice.aura.trigger";
     private static final String SOCKET_PATH = "/data/adb/aura/aurad.sock";
     private static final String OPEN_GUI_FRAME =
             "{\"protocol_version\":1,\"request_id\":1,\"payload\":{\"op\":\"open_gui\"}}";
@@ -27,8 +32,25 @@ public final class LaunchActivity extends Activity {
     }
 
     private static void sendOpenGuiSignal() {
+        try {
+            sendOpenGuiTo(new LocalSocketAddress(
+                    TRIGGER_ABSTRACT_SOCKET, LocalSocketAddress.Namespace.ABSTRACT));
+            return;
+        } catch (IOException firstErr) {
+            Log.w(TAG, "Abstract socket connect failed, trying filesystem socket: " + firstErr.getMessage());
+        }
+
+        try {
+            sendOpenGuiTo(new LocalSocketAddress(
+                    SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+        } catch (Throwable fallbackErr) {
+            Log.w(TAG, "Filesystem socket connect failed: " + fallbackErr.getMessage());
+        }
+    }
+
+    private static void sendOpenGuiTo(LocalSocketAddress address) throws IOException {
         try (LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_STREAM)) {
-            socket.connect(new LocalSocketAddress(SOCKET_PATH, LocalSocketAddress.Namespace.FILESYSTEM));
+            socket.connect(address);
             socket.setSoTimeout(1500);
 
             byte[] body = OPEN_GUI_FRAME.getBytes(StandardCharsets.UTF_8);
@@ -64,8 +86,6 @@ public final class LaunchActivity extends Activity {
                     }
                 }
             }
-        } catch (Throwable ignored) {
-            // Zero-UI stub fails silently if aurad is stopped; no UI fallback or root logic here.
         }
     }
 }

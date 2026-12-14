@@ -106,6 +106,7 @@ fn build_magisk_takeover_fixture(include_legacy_aura: bool) -> (MockSys, String)
         .with_command("pm", &["uninstall", "--user", "0", "com.topjohnwu.magisk"], CommandOutput::ok("Success\n"))
         .with_command("pm", &["uninstall", "--user", "0", "com.hidden.stub99"], CommandOutput::ok("Success\n"))
         .with_command("pm", &["uninstall", "--user", "0", "me.bmax.apatch"], CommandOutput::ok("Success\n"))
+        .with_command("pm", &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"], CommandOutput::ok("Success\n"))
         // Gate 2 `sh -n` checks
         .with_command("sh", &["-n", "/data/adb/modules/aura/service.sh"], CommandOutput::ok(""))
         .with_command("sh", &["-n", "/data/adb/modules/aura/post-fs-data.sh"], CommandOutput::ok(""))
@@ -201,7 +202,14 @@ fn takeover_happy_path_migrates_legacy_aura_passes_4_gates_and_cleans_legacy_man
         0o600
     );
 
-    // Legacy managers uninstalled & Magisk stub suppressed
+    // Legacy managers uninstalled, AuraTrigger Launcher Icon installed, & Magisk stub suppressed
+    assert!(sys.is_file(Path::new(
+        "/data/adb/modules/aura/aura-assets/AuraTrigger/AuraTrigger.apk"
+    )));
+    assert!(sys.was_invoked(
+        "pm",
+        &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"]
+    ));
     assert_eq!(
         report.removed_legacy_managers,
         vec![
@@ -380,8 +388,134 @@ fn takeover_default_preserves_legacy_managers_unless_opted_in() {
         "default takeover must preserve existing root managers unless opted in"
     );
     assert!(!report.magisk_stub_suppressed);
+    assert!(
+        !sys.exists(Path::new(
+            "/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk"
+        )),
+        "companion takeover must not stage AuraTrigger into system/app overlay"
+    );
+    assert!(
+        sys.is_file(Path::new(
+            "/data/adb/modules/aura/aura-assets/AuraTrigger/AuraTrigger.apk"
+        )),
+        "companion takeover must keep AuraTrigger staged under aura-assets"
+    );
+    assert!(
+        !sys.was_invoked(
+            "pm",
+            &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"]
+        ),
+        "companion takeover must not install AuraTrigger launcher APK"
+    );
 
     let state_json = sys.read_to_string(Path::new(AURAD_STATE_PATH)).unwrap();
     let state: aura_root::TakeoverState = serde_json::from_str(&state_json).unwrap();
     assert!(!state.sole_manager);
+}
+
+#[test]
+fn takeover_supports_aura_assets_source_layout_for_companion_and_sole_manager() {
+    let cert_der = b"\x30\x82\x01\x00ASSETS_LAYOUT_CERT";
+    let cert_pin = sha256_hex(cert_der);
+    let apk_bytes = build_test_v2_signed_apk(cert_der);
+
+    let build_sys = || {
+        MockSys::new()
+            .with_dir("/data/adb/modules")
+            .with_file(
+                "/tmp/aura-assets-src/module.prop",
+                "id=aura\nname=AURA\nversion=v0.1.0-alpha.1\n",
+            )
+            .with_file("/tmp/aura-assets-src/system/bin/aura", b"\x7fELF_AURA_BIN")
+            .with_file(
+                "/tmp/aura-assets-src/aura-assets/AuraTrigger/AuraTrigger.apk",
+                &apk_bytes,
+            )
+            .with_file(
+                "/tmp/aura-assets-src/aura-assets/AuraTrigger/trigger.cert.sha256",
+                format!("{cert_pin}\n"),
+            )
+            .with_file(
+                "/tmp/aura-assets-src/sepolicy.rule",
+                "allow untrusted_app_all su unix_stream_socket { connectto read write getattr getopt }\n",
+            )
+            .with_file("/tmp/aura-assets-src/service.sh", "#!/system/bin/sh\nexit 0\n")
+            .with_file(
+                "/tmp/aura-assets-src/post-fs-data.sh",
+                "#!/system/bin/sh\nexit 0\n",
+            )
+            .with_file("/tmp/aura-assets-src/action.sh", "#!/system/bin/sh\nexit 0\n")
+            .with_command("ksud", &["-V"], CommandOutput::ok("ksud 1.0.5-next\n"))
+            .with_command("getprop", &["ro.boot.slot_suffix"], CommandOutput::ok("_a"))
+            .with_file("/proc/version", "Linux version 6.1.75-android14-11-g123")
+            .with_command(
+                "pm",
+                &["list", "users"],
+                CommandOutput::ok("Users:\n\tUserInfo{0:Owner:4c13} running\n"),
+            )
+            .with_command(
+                "pm",
+                &["list", "packages", "--user", "0"],
+                CommandOutput::ok("package:com.rifsxd.ksunext\n"),
+            )
+            .with_command(
+                "pm",
+                &["uninstall", "--user", "0", "com.rifsxd.ksunext"],
+                CommandOutput::ok("Success\n"),
+            )
+            .with_command(
+                "pm",
+                &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"],
+                CommandOutput::ok("Success\n"),
+            )
+            .with_command("sh", &["-n", "/data/adb/modules/aura/service.sh"], CommandOutput::ok(""))
+            .with_command("sh", &["-n", "/data/adb/modules/aura/post-fs-data.sh"], CommandOutput::ok(""))
+            .with_command("sh", &["-n", "/data/adb/modules/aura/action.sh"], CommandOutput::ok(""))
+    };
+
+    let ctrl = StubDaemonControl::default();
+
+    // 1. Companion mode preserves KernelSU-Next and does not install AuraTrigger
+    let sys_companion = build_sys();
+    let mut cfg = default_cfg(cert_pin.clone());
+    cfg.source_dir = PathBuf::from("/tmp/aura-assets-src");
+    cfg.remove_legacy_managers = false;
+    let rep_companion = run_takeover(&sys_companion, &cfg, &ctrl).unwrap();
+    assert!(rep_companion.succeeded);
+    assert!(rep_companion.removed_legacy_managers.is_empty());
+    assert!(sys_companion.is_file(Path::new("/data/adb/modules/aura/sepolicy.rule")));
+    assert!(!sys_companion.exists(Path::new(
+        "/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk"
+    )));
+    assert!(!sys_companion.was_invoked(
+        "pm",
+        &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"]
+    ));
+
+    // 2. Explicit sole-manager takeover installs AuraTrigger & removes KernelSU-Next
+    let sys_sole = build_sys();
+    cfg.remove_legacy_managers = true;
+    let rep_sole = run_takeover(&sys_sole, &cfg, &ctrl).unwrap();
+    assert!(rep_sole.succeeded);
+    assert_eq!(
+        rep_sole.removed_legacy_managers,
+        vec!["com.rifsxd.ksunext".to_string()]
+    );
+    assert!(sys_sole.is_file(Path::new(
+        "/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk"
+    )));
+    assert!(sys_sole.is_file(Path::new(
+        "/data/adb/modules/aura/aura-assets/AuraTrigger/AuraTrigger.apk"
+    )));
+    assert!(sys_sole.was_invoked(
+        "pm",
+        &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"]
+    ));
+    let state: aura_root::TakeoverState = serde_json::from_str(
+        &sys_sole
+            .read_to_string(Path::new(AURAD_STATE_PATH))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(state.sole_manager);
 }

@@ -51,7 +51,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=AURA Trigger, O=DEV-ICE SOFTWARE TECHNOLOGIES, C=DE"
 fi
 
-OUT_APK="$ROOT_DIR/packaging/flashable-zip/system/app/AuraTrigger/AuraTrigger.apk"
+OUT_APK="$ROOT_DIR/packaging/flashable-zip/aura-assets/AuraTrigger/AuraTrigger.apk"
 mkdir -p "$(dirname "$OUT_APK")"
 
 "$APKSIGNER_BIN" sign \
@@ -65,6 +65,6 @@ mkdir -p "$(dirname "$OUT_APK")"
   "$TMP_DIR/aligned.apk"
 
 CERT_SHA256="$("$APKSIGNER_BIN" verify --print-certs "$OUT_APK" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')"
-printf '%s\n' "$CERT_SHA256" > "$ROOT_DIR/packaging/flashable-zip/system/app/AuraTrigger/trigger.cert.sha256"
+printf '%s\n' "$CERT_SHA256" > "$ROOT_DIR/packaging/flashable-zip/aura-assets/AuraTrigger/trigger.cert.sha256"
 ls -lh "$OUT_APK"
 echo "AuraTrigger cert SHA-256: $CERT_SHA256"

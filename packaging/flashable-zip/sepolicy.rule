@@ -1,0 +1,14 @@
+allow untrusted_app_all su unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app su unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_29 su unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_30 su unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_32 su unix_stream_socket { connectto read write getattr getopt }
+allow priv_app su unix_stream_socket { connectto read write getattr getopt }
+allow system_app su unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_all magisk unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app magisk unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_29 magisk unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_30 magisk unix_stream_socket { connectto read write getattr getopt }
+allow untrusted_app_32 magisk unix_stream_socket { connectto read write getattr getopt }
+allow priv_app magisk unix_stream_socket { connectto read write getattr getopt }
+allow system_app magisk unix_stream_socket { connectto read write getattr getopt }

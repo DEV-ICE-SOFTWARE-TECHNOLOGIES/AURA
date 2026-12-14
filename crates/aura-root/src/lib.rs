@@ -33,10 +33,11 @@ pub use boot_patch::{
 pub use error::{RootError, RootResult};
 pub use ipc::{
     AURA_TRIGGER_PACKAGE, AURAD_DIR, AURAD_PID_PATH, AURAD_SOCKET_PATH, AURAD_STATE_PATH,
-    IPC_PROTOCOL_VERSION, IpcEnvelope, IpcRequest, IpcResponse, MAX_FRAME_BYTES, PeerCredentials,
-    PeerRole, TRIGGER_CERT_PIN_PATH, TriggerAuthConfig, authorize_peer, authorize_request,
-    build_test_v2_signed_apk, encode_frame, extract_apk_signing_cert_sha256, read_frame,
-    resolve_apk_path, resolve_packages_for_uid, write_frame,
+    AURAD_TRIGGER_ABSTRACT_NAME, IPC_PROTOCOL_VERSION, IpcEnvelope, IpcRequest, IpcResponse,
+    MAX_FRAME_BYTES, PeerCredentials, PeerRole, TRIGGER_CERT_PIN_PATH, TriggerAuthConfig,
+    authorize_peer, authorize_request, build_test_v2_signed_apk, encode_frame,
+    extract_apk_signing_cert_sha256, read_frame, resolve_apk_path, resolve_packages_for_uid,
+    write_frame,
 };
 pub use kmi::{
     KmiInfo, KmiSource, detect_kmi_with_fallback, extract_kmi_from_lkm_filename, is_gki2_kmi,
@@ -61,7 +62,9 @@ pub use superkey::{
 };
 pub use sys::{CommandOutput, CommandRunner, FsOps, MockSys, RealSys, SysEnv, copy_dir_recursive};
 pub use takeover::{
-    AURA_BIN_REL, AURA_MODULE_DIR, AURA_TRIGGER_APK_REL, CANONICAL_AURA_MODULE_ID, GateResult,
+    AURA_BIN_REL, AURA_MODULE_DIR, AURA_TRIGGER_APK_REL, AURA_TRIGGER_ASSET_APK_REL,
+    AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL, CANONICAL_AURA_MODULE_ID, GateResult,
     LEGACY_AURA_MODULE_DIR, LEGACY_AURA_MODULE_ID, SelfTestReport, TakeoverConfig,
-    TakeoverDaemonControl, TakeoverReport, TakeoverState, run_self_test, run_takeover,
+    TakeoverDaemonControl, TakeoverReport, TakeoverState, resolve_source_trigger_apk,
+    run_self_test, run_takeover,
 };

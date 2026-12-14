@@ -24,6 +24,19 @@ pub const AURA_MODULE_DIR: &str = "/data/adb/modules/aura";
 pub const LEGACY_AURA_MODULE_DIR: &str = "/data/adb/modules/dev.ice.aura";
 pub const AURA_BIN_REL: &str = "system/bin/aura";
 pub const AURA_TRIGGER_APK_REL: &str = "system/app/AuraTrigger/AuraTrigger.apk";
+pub const AURA_TRIGGER_ASSET_APK_REL: &str = "aura-assets/AuraTrigger/AuraTrigger.apk";
+pub const AURA_TRIGGER_ASSET_CERT_REL: &str = "aura-assets/AuraTrigger/trigger.cert.sha256";
+pub const AURA_TRIGGER_CERT_REL: &str = "system/app/AuraTrigger/trigger.cert.sha256";
+
+pub fn resolve_source_trigger_apk(sys: &dyn SysEnv, source_dir: &Path) -> Option<PathBuf> {
+    for rel in [AURA_TRIGGER_ASSET_APK_REL, AURA_TRIGGER_APK_REL] {
+        let cand = source_dir.join(rel);
+        if sys.is_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
 
 const REQUIRED_MODULE_SCRIPTS: &[&str] = &["service.sh", "post-fs-data.sh", "action.sh"];
 
@@ -190,15 +203,18 @@ fn check_gate_2_boot_persistence(sys: &dyn SysEnv) -> GateResult {
         }
     }
 
-    let apk_path = mod_root.join(AURA_TRIGGER_APK_REL);
-    if !sys.is_file(&apk_path) {
+    let Some(apk_path) = resolve_source_trigger_apk(sys, mod_root) else {
         return GateResult {
             gate: 2,
             name: "boot_persistence".into(),
             passed: false,
-            detail: format!("missing {}", apk_path.display()),
+            detail: format!(
+                "missing AuraTrigger.apk at {} or {}",
+                mod_root.join(AURA_TRIGGER_ASSET_APK_REL).display(),
+                mod_root.join(AURA_TRIGGER_APK_REL).display()
+            ),
         };
-    }
+    };
     match sys.read_bytes(&apk_path) {
         Ok(b) if !b.is_empty() => {}
         Ok(_) => {
@@ -367,7 +383,10 @@ fn check_gate_3_socket_auth(
         IpcRequest::GetSettingsSchema {
             context: ExecutionContext::BootedAndroid,
         },
-        IpcRequest::RunTakeover { dry_run: false },
+        IpcRequest::RunTakeover {
+            dry_run: false,
+            replace_legacy_managers: false,
+        },
         IpcRequest::ListModules,
     ] {
         if authorize_request(PeerRole::TriggerOpenGuiOnly, &forbidden).is_ok() {
@@ -398,8 +417,8 @@ fn check_gate_3_socket_auth(
         };
     }
 
-    let apk_path = Path::new(AURA_MODULE_DIR).join(AURA_TRIGGER_APK_REL);
-    if let Ok(apk_bytes) = sys.read_bytes(&apk_path)
+    if let Some(apk_path) = resolve_source_trigger_apk(sys, Path::new(AURA_MODULE_DIR))
+        && let Ok(apk_bytes) = sys.read_bytes(&apk_path)
         && let Ok(actual_pin) = extract_apk_signing_cert_sha256(&apk_bytes)
         && actual_pin != pin.to_ascii_lowercase()
     {
@@ -520,7 +539,6 @@ pub fn run_takeover(
     let required_sources = [
         "module.prop",
         AURA_BIN_REL,
-        AURA_TRIGGER_APK_REL,
         "service.sh",
         "post-fs-data.sh",
         "action.sh",
@@ -530,6 +548,14 @@ pub fn run_takeover(
         if !sys.is_file(&src) {
             return Err(RootError::NotFound(src.display().to_string()));
         }
+    }
+    if resolve_source_trigger_apk(sys, &cfg.source_dir).is_none() {
+        return Err(RootError::NotFound(
+            cfg.source_dir
+                .join(AURA_TRIGGER_ASSET_APK_REL)
+                .display()
+                .to_string(),
+        ));
     }
 
     if cfg.dry_run {
@@ -587,10 +613,6 @@ pub fn run_takeover(
         let _ = sys.remove_dir_all(Path::new(LEGACY_AURA_MODULE_DIR));
     }
 
-    if cfg.context == ExecutionContext::BootedAndroid {
-        install_trigger_apk_best_effort(sys, &live_dir.join(AURA_TRIGGER_APK_REL));
-    }
-
     // Phase 4: aurad Start / Hot-Reload
     let live_bin = live_dir.join(AURA_BIN_REL);
     if let Err(err) = daemon_ctrl.restart_and_wait_daemon(sys, &live_bin) {
@@ -641,9 +663,15 @@ pub fn run_takeover(
         });
     }
 
-    // Phase 6: Opt-in Legacy Manager Cleanup, Magisk Stub Suppression & Takeover Receipt
+    // Phase 6: Opt-in Launcher Icon Placement, Legacy Manager Cleanup, Magisk Stub Suppression & Receipt
     let mut removed_legacy_managers = Vec::new();
     let magisk_stub_suppressed = if cfg.remove_legacy_managers {
+        if cfg.context == ExecutionContext::BootedAndroid {
+            let trigger_apk = resolve_source_trigger_apk(sys, live_dir)
+                .unwrap_or_else(|| live_dir.join(AURA_TRIGGER_APK_REL));
+            install_trigger_apk_best_effort(sys, &trigger_apk);
+        }
+
         for entry in &legacy_managers {
             uninstall_legacy_manager(sys, entry)?;
             removed_legacy_managers.push(entry.package_name.clone());
@@ -745,21 +773,65 @@ fn stage_canonical_module(
     }
 
     // 3. Zero-UI Launcher Stub APK (0644)
-    let apk_src = cfg.source_dir.join(AURA_TRIGGER_APK_REL);
-    let apk_dst = staging_dir.join(AURA_TRIGGER_APK_REL);
+    // Always stage inside aura-assets/ so companion mode does NOT expose a Launcher icon in /system/app.
+    // Only stage into system/app/AuraTrigger/ when sole-manager mode is explicitly activated.
+    let apk_src = resolve_source_trigger_apk(sys, &cfg.source_dir).ok_or_else(|| {
+        RootError::NotFound(
+            cfg.source_dir
+                .join(AURA_TRIGGER_ASSET_APK_REL)
+                .display()
+                .to_string(),
+        )
+    })?;
     let apk_bytes = sys.read_bytes(&apk_src)?;
     if apk_bytes.is_empty() {
         return Err(RootError::Takeover(
             "source AuraTrigger.apk is empty".into(),
         ));
     }
-    sys.write_bytes(&apk_dst, &apk_bytes)?;
-    sys.set_permissions_mode(&apk_dst, 0o644)?;
-    sys.sync_file(&apk_dst)?;
+
+    let asset_apk_dst = staging_dir.join(AURA_TRIGGER_ASSET_APK_REL);
+    sys.write_bytes(&asset_apk_dst, &apk_bytes)?;
+    sys.set_permissions_mode(&asset_apk_dst, 0o644)?;
+    sys.sync_file(&asset_apk_dst)?;
     manifest_lines.push(format!(
-        "{}  {AURA_TRIGGER_APK_REL}",
+        "{}  {AURA_TRIGGER_ASSET_APK_REL}",
         sha256_hex(&apk_bytes)
     ));
+
+    if cfg.remove_legacy_managers {
+        let apk_dst = staging_dir.join(AURA_TRIGGER_APK_REL);
+        sys.write_bytes(&apk_dst, &apk_bytes)?;
+        sys.set_permissions_mode(&apk_dst, 0o644)?;
+        sys.sync_file(&apk_dst)?;
+        manifest_lines.push(format!(
+            "{}  {AURA_TRIGGER_APK_REL}",
+            sha256_hex(&apk_bytes)
+        ));
+    }
+
+    // Optional SELinux policy rule for AuraTrigger -> aurad IPC
+    let sepolicy_src = cfg.source_dir.join("sepolicy.rule");
+    if sys.is_file(&sepolicy_src) {
+        let rule_bytes = sys.read_bytes(&sepolicy_src)?;
+        let rule_dst = staging_dir.join("sepolicy.rule");
+        sys.write_bytes(&rule_dst, &rule_bytes)?;
+        sys.set_permissions_mode(&rule_dst, 0o644)?;
+        sys.sync_file(&rule_dst)?;
+    }
+
+    // Optional cert pin file inside aura-assets/
+    for cert_rel in [AURA_TRIGGER_ASSET_CERT_REL, AURA_TRIGGER_CERT_REL] {
+        let cert_src = cfg.source_dir.join(cert_rel);
+        if sys.is_file(&cert_src) {
+            let cert_bytes = sys.read_bytes(&cert_src)?;
+            let cert_dst = staging_dir.join(AURA_TRIGGER_ASSET_CERT_REL);
+            sys.write_bytes(&cert_dst, &cert_bytes)?;
+            sys.set_permissions_mode(&cert_dst, 0o644)?;
+            sys.sync_file(&cert_dst)?;
+            break;
+        }
+    }
 
     // 4. Integrity manifest
     let sha_body = format!("{}\n", manifest_lines.join("\n"));

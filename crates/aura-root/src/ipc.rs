@@ -18,6 +18,7 @@ pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 pub const AURAD_DIR: &str = "/data/adb/aura";
 pub const AURAD_SOCKET_PATH: &str = "/data/adb/aura/aurad.sock";
+pub const AURAD_TRIGGER_ABSTRACT_NAME: &str = "dev.ice.aura.trigger";
 pub const AURAD_PID_PATH: &str = "/data/adb/aura/aurad.pid";
 pub const AURAD_STATE_PATH: &str = "/data/adb/aura/state.json";
 pub const TRIGGER_CERT_PIN_PATH: &str = "/data/adb/aura/trigger.cert.sha256";
@@ -74,6 +75,8 @@ pub enum IpcRequest {
     },
     RunTakeover {
         dry_run: bool,
+        #[serde(default)]
+        replace_legacy_managers: bool,
     },
     RunSelfTest,
     ListLegacyManagers,
@@ -288,6 +291,7 @@ pub fn resolve_apk_path(sys: &dyn SysEnv, package_name: &str) -> Option<String> 
 
     if package_name == AURA_TRIGGER_PACKAGE {
         for candidate in [
+            "/data/adb/modules/aura/aura-assets/AuraTrigger/AuraTrigger.apk",
             "/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk",
             "/system/app/AuraTrigger/AuraTrigger.apk",
         ] {
@@ -685,7 +689,10 @@ mod tests {
                 key: "magisk.zygisk".into(),
                 value: SettingValue::Bool(true),
             },
-            IpcRequest::RunTakeover { dry_run: true },
+            IpcRequest::RunTakeover {
+                dry_run: true,
+                replace_legacy_managers: false,
+            },
             IpcRequest::RunSelfTest,
             IpcRequest::PatchBootImage {
                 method: RootFamily::APatch,
@@ -786,7 +793,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(root_role, PeerRole::RootFull);
-        assert!(authorize_request(root_role, &IpcRequest::RunTakeover { dry_run: false }).is_ok());
+        assert!(
+            authorize_request(
+                root_role,
+                &IpcRequest::RunTakeover {
+                    dry_run: false,
+                    replace_legacy_managers: false,
+                }
+            )
+            .is_ok()
+        );
 
         // 2. AuraTrigger with matching UID + pinned cert gets TriggerOpenGuiOnly
         let trigger_role = authorize_peer(
@@ -818,7 +834,10 @@ mod tests {
                 id: "aura".into(),
                 enabled: false,
             },
-            IpcRequest::RunTakeover { dry_run: false },
+            IpcRequest::RunTakeover {
+                dry_run: false,
+                replace_legacy_managers: false,
+            },
             IpcRequest::RunSelfTest,
             IpcRequest::ListSnapshots,
             IpcRequest::RestoreSnapshot {

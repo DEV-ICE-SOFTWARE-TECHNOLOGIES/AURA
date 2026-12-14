@@ -47,9 +47,24 @@ impl GuiLauncher for DefaultGuiLauncher {
             .env_remove("LD_LIBRARY_PATH")
             .env_remove("CLASSPATH")
             .env_remove("ASH_STANDALONE")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .env(
+                "PATH",
+                "/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin",
+            )
+            .env("ANDROID_ROOT", "/system")
+            .env("ANDROID_DATA", "/data")
+            .stdin(Stdio::null());
+
+        if let Ok(log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("/data/adb/aura/gui.log")
+            && let Ok(log_err) = log.try_clone()
+        {
+            cmd.stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
+        } else {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
 
         cmd.spawn().map_err(|e| {
             format!(
@@ -115,9 +130,22 @@ impl TakeoverDaemonControl for LiveDaemonControl {
         let _ = sys.remove_file(&self.socket_path);
 
         let mut cmd = Command::new(binary_path);
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let merged_path = if cur_path.is_empty() {
+            "/system/bin:/system/xbin:/vendor/bin".to_string()
+        } else {
+            format!("/system/bin:/system/xbin:/vendor/bin:{cur_path}")
+        };
         cmd.arg("daemon")
             .arg("--socket")
             .arg(&self.socket_path)
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("CLASSPATH")
+            .env_remove("ASH_STANDALONE")
+            .env("ANDROID_ROOT", "/system")
+            .env("ANDROID_DATA", "/data")
+            .env("PATH", merged_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -360,17 +388,21 @@ impl DaemonState {
                     Err(err) => IpcResponse::err("INSTALL_ERROR", err.to_string(), true),
                 }
             }
-            IpcRequest::RunTakeover { dry_run } => {
+            IpcRequest::RunTakeover {
+                dry_run,
+                replace_legacy_managers,
+            } => {
+                let source_dir = resolve_takeover_source_dir();
                 let cfg = TakeoverConfig {
                     dry_run,
-                    source_dir: PathBuf::from(AURA_MODULE_DIR),
+                    source_dir,
                     current_euid: self.euid,
                     pid: std::process::id(),
                     now_epoch_s: now_epoch_s(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     pinned_trigger_cert_sha256: self.auth_config.pinned_cert_sha256.clone(),
                     context: self.context,
-                    remove_legacy_managers: false,
+                    remove_legacy_managers: replace_legacy_managers,
                 };
                 let ctrl = LiveDaemonControl::new(&self.socket_path);
                 match run_takeover(sys, &cfg, &ctrl) {
@@ -481,6 +513,27 @@ impl DaemonState {
     }
 }
 
+fn resolve_takeover_source_dir() -> PathBuf {
+    if let Ok(env_src) = std::env::var("AURA_MODULE_SOURCE") {
+        let trimmed = env_src.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.join("module.prop").is_file() {
+                return p;
+            }
+        }
+    }
+    let live = PathBuf::from(AURA_MODULE_DIR);
+    if live.join("module.prop").is_file() {
+        return live;
+    }
+    let update = PathBuf::from("/data/adb/modules_update/aura");
+    if update.join("module.prop").is_file() {
+        return update;
+    }
+    live
+}
+
 pub fn now_epoch_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -506,6 +559,7 @@ mod unix_server {
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -522,6 +576,131 @@ mod unix_server {
 
     extern "C" fn on_signal(_sig: libc::c_int) {
         STOP_DAEMON.store(true, Ordering::SeqCst);
+    }
+
+    fn handle_client_stream(state: &DaemonState, sys: &RealSys, mut stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+        let creds = match extract_peer_credentials(&stream) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("[aurad][audit] failed to read peer credentials: {err}");
+                return;
+            }
+        };
+
+        let Ok(role) = state.authenticate(sys, creds) else {
+            // Immediate drop with zero bytes written for unauthorized peers
+            return;
+        };
+
+        if let Ok(env) = read_frame::<_, IpcRequest>(&mut stream) {
+            let resp = state.handle_request(sys, role, env.payload);
+            let out_env = IpcEnvelope::new(env.request_id, resp);
+            let _ = write_frame(&mut stream, &out_env);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn patch_live_selinux_trigger_policy() {
+        let Ok(raw_ctx) = fs::read_to_string("/proc/self/attr/current") else {
+            return;
+        };
+        let trimmed = raw_ctx.trim_end_matches('\0').trim();
+        let Some(domain) = trimmed.split(':').nth(2) else {
+            return;
+        };
+        let domain = domain.trim();
+        if domain.is_empty()
+            || !domain
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return;
+        }
+
+        let rules = [
+            format!(
+                "allow untrusted_app_all {domain} unix_stream_socket {{ connectto read write getattr getopt }}"
+            ),
+            format!(
+                "allow untrusted_app {domain} unix_stream_socket {{ connectto read write getattr getopt }}"
+            ),
+            format!(
+                "allow priv_app {domain} unix_stream_socket {{ connectto read write getattr getopt }}"
+            ),
+            format!(
+                "allow system_app {domain} unix_stream_socket {{ connectto read write getattr getopt }}"
+            ),
+        ];
+
+        for rule in &rules {
+            let mut applied = false;
+            for (bin, args) in [
+                (
+                    "/data/adb/ksu/bin/ksud",
+                    ["sepolicy", "patch", rule.as_str()].as_slice(),
+                ),
+                ("ksud", ["sepolicy", "patch", rule.as_str()].as_slice()),
+                (
+                    "/data/adb/magisk/magiskpolicy",
+                    ["--live", rule.as_str()].as_slice(),
+                ),
+                ("magiskpolicy", ["--live", rule.as_str()].as_slice()),
+                ("supolicy", ["--live", rule.as_str()].as_slice()),
+            ] {
+                if let Ok(status) = std::process::Command::new(bin)
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    && status.success()
+                {
+                    applied = true;
+                    break;
+                }
+            }
+            if !applied {
+                // Best-effort; sepolicy.rule also covers boot-time patching.
+                let _ = rule;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_abstract_trigger_listener(state: Arc<DaemonState>) {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+
+        use aura_root::AURAD_TRIGGER_ABSTRACT_NAME;
+
+        let Ok(addr) = SocketAddr::from_abstract_name(AURAD_TRIGGER_ABSTRACT_NAME) else {
+            return;
+        };
+        let Ok(listener) = UnixListener::bind_addr(&addr) else {
+            eprintln!(
+                "[aurad] failed to bind abstract trigger socket `@{AURAD_TRIGGER_ABSTRACT_NAME}`"
+            );
+            return;
+        };
+        let _ = listener.set_nonblocking(false);
+        println!("aurad trigger abstract listener active on @{AURAD_TRIGGER_ABSTRACT_NAME}");
+
+        std::thread::spawn(move || {
+            let sys = RealSys;
+            while !STOP_DAEMON.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => handle_client_stream(&state, &sys, stream),
+                    Err(_) => {
+                        if STOP_DAEMON.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            }
+        });
     }
 
     fn extract_peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, String> {
@@ -623,13 +802,19 @@ mod unix_server {
 
         let sys = RealSys;
         let auth_cfg = TriggerAuthConfig::load_from_sys(&sys, trigger_cert_override);
-        let state = DaemonState::new(
+        let state = Arc::new(DaemonState::new(
             current_euid(),
             socket_path.clone(),
             ExecutionContext::BootedAndroid,
             auth_cfg,
             Box::new(DefaultGuiLauncher),
-        );
+        ));
+
+        #[cfg(target_os = "linux")]
+        if !once {
+            patch_live_selinux_trigger_policy();
+            spawn_abstract_trigger_listener(Arc::clone(&state));
+        }
 
         println!(
             "aurad listening on {} (euid={})",
@@ -638,34 +823,14 @@ mod unix_server {
         );
 
         while !STOP_DAEMON.load(Ordering::SeqCst) {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Ok((stream, _)) = listener.accept() else {
                 if STOP_DAEMON.load(Ordering::SeqCst) {
                     break;
                 }
                 continue;
             };
 
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-            let creds = match extract_peer_credentials(&stream) {
-                Ok(c) => c,
-                Err(err) => {
-                    eprintln!("[aurad][audit] failed to read peer credentials: {err}");
-                    continue;
-                }
-            };
-
-            let Ok(role) = state.authenticate(&sys, creds) else {
-                // Immediate drop with zero bytes written for unauthorized peers
-                continue;
-            };
-
-            if let Ok(env) = read_frame::<_, IpcRequest>(&mut stream) {
-                let resp = state.handle_request(&sys, role, env.payload);
-                let out_env = IpcEnvelope::new(env.request_id, resp);
-                let _ = write_frame(&mut stream, &out_env);
-            }
+            handle_client_stream(&state, &sys, stream);
 
             if once {
                 break;
@@ -810,7 +975,10 @@ mod tests {
         let denied = daemon.handle_request(
             &sys,
             trigger_role,
-            IpcRequest::RunTakeover { dry_run: false },
+            IpcRequest::RunTakeover {
+                dry_run: false,
+                replace_legacy_managers: false,
+            },
         );
         assert!(matches!(
             denied,

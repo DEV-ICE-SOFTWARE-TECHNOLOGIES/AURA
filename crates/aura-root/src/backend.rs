@@ -9,9 +9,12 @@ use aura_core::{
 
 use crate::adapters::{APatchBackend, KernelSuBackend, MagiskBackend, RecoveryBackend};
 use crate::error::{RootError, RootResult};
+use crate::ipc::AURAD_STATE_PATH;
 use crate::kmi::detect_kmi_with_fallback;
+use crate::legacy::detect_legacy_managers;
 use crate::modules;
 use crate::sys::SysEnv;
+use crate::takeover::TakeoverState;
 
 /// Unified interface implemented by every root family adapter and offline recovery mode.
 pub trait RootBackend: Send + Sync {
@@ -359,6 +362,84 @@ pub(crate) fn build_boot_patch_group(sys: &dyn SysEnv, caps: &RootCapabilities) 
                     confirm_prompt: None,
                 },
                 availability: SettingAvailability::Available,
+                reboot: RebootRequirement::Recommended,
+            },
+            SettingItem {
+                key: "root.install.execute".into(),
+                title: "Install / Flash Root via AURA".into(),
+                description: "Patch boot image, embed AURA runtime, install AURA Launcher Icon & replace other root manager apps.".into(),
+                control: SettingControl::Action {
+                    button_label: "Install Root & Activate AURA".into(),
+                    destructive: true,
+                    confirm_prompt: Some(
+                        "Patch boot image, place AURA Launcher Icon, and replace other root manager apps?".into(),
+                    ),
+                },
+                availability: SettingAvailability::Available,
+                reboot: RebootRequirement::Required,
+            },
+        ],
+    }
+}
+
+pub(crate) fn build_takeover_group(sys: &dyn SysEnv) -> SettingGroup {
+    let sole_manager = sys
+        .read_to_string(Path::new(AURAD_STATE_PATH))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<TakeoverState>(&raw).ok())
+        .is_some_and(|st| st.sole_manager);
+    let legacy = detect_legacy_managers(sys);
+
+    let (status_label, status_tone) = if sole_manager && legacy.is_empty() {
+        (
+            "AURA Sole Manager Active (Launcher Icon Ready)".to_string(),
+            BadgeTone::Success,
+        )
+    } else if !legacy.is_empty() {
+        let names: Vec<&str> = legacy.iter().map(|e| e.package_name.as_str()).collect();
+        (
+            format!("Co-existing with: {} (Launcher Icon Off)", names.join(", ")),
+            BadgeTone::Info,
+        )
+    } else {
+        (
+            "Companion Mode (No Launcher Icon)".to_string(),
+            BadgeTone::Neutral,
+        )
+    };
+
+    SettingGroup {
+        id: "root.manager_takeover".into(),
+        title: "Standalone Root Manager & Launcher".into(),
+        eyebrow: "AURA MANAGER TAKEOVER".into(),
+        items: vec![
+            SettingItem {
+                key: "aura.takeover.status".into(),
+                title: "AURA Manager Status".into(),
+                description:
+                    "Shows whether AURA runs as companion or sole root manager with Launcher Icon."
+                        .into(),
+                control: SettingControl::ReadOnlyBadge {
+                    value: status_label,
+                    tone: status_tone,
+                },
+                availability: SettingAvailability::Available,
+                reboot: RebootRequirement::None,
+            },
+            SettingItem {
+                key: "aura.takeover.replace_managers".into(),
+                title: "Replace Android Root Manager Apps".into(),
+                description:
+                    "Uninstalls Magisk/KernelSU/Next/SukiSU/APatch apps, verifies aurad, and installs the AURA Launcher Icon."
+                        .into(),
+                control: SettingControl::Action {
+                    button_label: "Replace Root Apps & Add Icon".into(),
+                    destructive: true,
+                    confirm_prompt: Some(
+                        "Uninstall all other root manager apps (Magisk/KSU/APatch) and install the AURA Launcher Icon?".into(),
+                    ),
+                },
+                availability: SettingAvailability::BootmodeOnly,
                 reboot: RebootRequirement::Recommended,
             },
         ],

@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 /PLAN.md
 /packaging/flashable-zip/system/app/AuraTrigger/
+/packaging/flashable-zip/aura-assets/AuraTrigger/
