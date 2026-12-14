@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261214] — 2026-12-14
+
+### Changes
+- chore(release): name auto-release ZIP asset AURA-VYYMMXX.zip (`d23967f`)
+
+---
+
 ## [V261213] — 2026-12-14
 
 ### Changes
