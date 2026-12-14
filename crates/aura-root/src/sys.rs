@@ -196,10 +196,23 @@ struct MockState {
     invocations: Vec<(String, Vec<String>)>,
 }
 
+type MockCmdHandler = Box<dyn Fn(&MockSys, &str, &[&str]) -> Option<CommandOutput> + Send + Sync>;
+
 /// Deterministic in-memory filesystem & command runner for cross-platform tests.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MockSys {
     state: RwLock<MockState>,
+    handler: RwLock<Option<MockCmdHandler>>,
+}
+
+impl std::fmt::Debug for MockSys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let has_handler = self.handler.read().map(|h| h.is_some()).unwrap_or(false);
+        f.debug_struct("MockSys")
+            .field("state", &self.state)
+            .field("has_handler", &has_handler)
+            .finish()
+    }
 }
 
 impl MockSys {
@@ -300,6 +313,22 @@ impl MockSys {
         state.commands.insert(key, output);
     }
 
+    pub fn with_command_handler<F>(self, f: F) -> Self
+    where
+        F: Fn(&MockSys, &str, &[&str]) -> Option<CommandOutput> + Send + Sync + 'static,
+    {
+        self.set_command_handler(f);
+        self
+    }
+
+    pub fn set_command_handler<F>(&self, f: F)
+    where
+        F: Fn(&MockSys, &str, &[&str]) -> Option<CommandOutput> + Send + Sync + 'static,
+    {
+        let mut guard = self.handler.write().expect("mock handler lock poisoned");
+        *guard = Some(Box::new(f));
+    }
+
     pub fn invocations(&self) -> Vec<(String, Vec<String>)> {
         self.state
             .read()
@@ -322,19 +351,36 @@ impl MockSys {
 impl CommandRunner for MockSys {
     fn run(&self, program: &str, args: &[&str]) -> RootResult<CommandOutput> {
         let args_vec: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-        let mut state = self.state.write().expect("mock lock poisoned");
-        state
-            .invocations
-            .push((program.to_string(), args_vec.clone()));
-        if let Some(out) = state.commands.get(&(program.to_string(), args_vec)) {
-            return Ok(out.clone());
+        let static_match = {
+            let mut state = self.state.write().expect("mock lock poisoned");
+            state
+                .invocations
+                .push((program.to_string(), args_vec.clone()));
+            if let Some(out) = state.commands.get(&(program.to_string(), args_vec)) {
+                Some(out.clone())
+            } else if args.is_empty() {
+                state
+                    .commands
+                    .get(&(program.to_string(), Vec::new()))
+                    .cloned()
+            } else {
+                None
+            }
+        };
+        if let Some(out) = static_match {
+            return Ok(out);
         }
-        // Fallback: if command program exists as wildcard with empty args
-        if let Some(out) = state.commands.get(&(program.to_string(), Vec::new()))
-            && args.is_empty()
+
+        if let Some(handler) = self
+            .handler
+            .read()
+            .expect("mock handler lock poisoned")
+            .as_ref()
+            && let Some(out) = handler(self, program, args)
         {
-            return Ok(out.clone());
+            return Ok(out);
         }
+
         Ok(CommandOutput::err(
             127,
             format!("mock command not stubbed: {program} {}", args.join(" ")),

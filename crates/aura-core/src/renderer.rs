@@ -4951,7 +4951,7 @@ fn render_system(
     }
     y += rh + 24.0 * dp;
 
-    // 6. Universal AURA Runtime Controls (aurad status, Bootloop-Guard/Rollback, Localhost WebUI)
+    // 6. Universal AURA Runtime Controls (aurad status, Bootloop-Guard/Rollback)
     dl.draw_text(
         &s.runtime_section.to_uppercase(),
         x0 + part_l,
@@ -4964,7 +4964,6 @@ fn render_system(
 
     let rt = &app.runtime_state;
     let rt_pad = 14.0 * dp;
-    let is_recovery = app.root_schema.context == ExecutionContext::CustomRecovery;
 
     // 6a. aurad Privileged Daemon status card
     let daemon_h = (74.0 * dp).round();
@@ -5146,141 +5145,7 @@ fn render_system(
             );
         }
     }
-    y += bg_h + gap;
-
-    // 6c. Localhost WebUI card (127.0.0.1 only, default OFF, BOOTMODE ONLY)
-    let webui_h = (118.0 * dp).round();
-    let webui_rect = Rect::new(x0 + part_l, y, cw, webui_h);
-    if ss_alpha > 0.01 && is_visible(webui_rect, clip) {
-        dl.fill_rect(webui_rect, alpha_scale(card_bg, ss_alpha));
-        dl.fill_rect(
-            Rect::new(webui_rect.x, webui_rect.y, (3.0 * dp).round(), webui_rect.h),
-            alpha_scale(
-                if is_recovery {
-                    pal.text_helper
-                } else if rt.webui_enabled {
-                    pal.support_success
-                } else {
-                    pal.interactive
-                },
-                ss_alpha,
-            ),
-        );
-        dl.draw_text(
-            s.webui_label,
-            webui_rect.x + rt_pad,
-            webui_rect.y + 12.0 * dp,
-            FontFace::PlexSansMedium,
-            (14.0 * dp).round(),
-            alpha_scale(pal.text_primary, ss_alpha),
-        );
-        let addr_txt = format!(
-            "127.0.0.1:{} · Token: {}",
-            rt.webui_port, rt.webui_token_preview
-        );
-        dl.draw_text(
-            &truncate_to_width(
-                &addr_txt,
-                FontFace::PlexMonoRegular,
-                (11.0 * dp).round(),
-                webui_rect.w - 130.0 * dp,
-            ),
-            webui_rect.x + rt_pad,
-            webui_rect.y + 38.0 * dp,
-            FontFace::PlexMonoRegular,
-            (11.0 * dp).round(),
-            alpha_scale(pal.text_secondary, ss_alpha),
-        );
-        let w_tag = if is_recovery {
-            s.bootmode_only_badge
-        } else if rt.webui_enabled {
-            "ACTIVE"
-        } else {
-            "OFF"
-        };
-        let (tbg, tfg) = badge_colors(
-            if is_recovery {
-                BadgeTone::Neutral
-            } else if rt.webui_enabled {
-                BadgeTone::Success
-            } else {
-                BadgeTone::Info
-            },
-            pal,
-        );
-        draw_carbon_tag(
-            dl,
-            Rect::new(
-                webui_rect.x + webui_rect.w - 114.0 * dp,
-                webui_rect.y + 12.0 * dp,
-                100.0 * dp,
-                (22.0 * dp).round(),
-            ),
-            w_tag,
-            alpha_scale(tbg, ss_alpha),
-            alpha_scale(tfg, ss_alpha),
-            dp,
-        );
-
-        let wbtn_w = ((cw - rt_pad * 2.0 - gap) * 0.5).min(210.0 * dp);
-        let toggle_btn = Rect::new(
-            webui_rect.x + rt_pad,
-            webui_rect.y + 66.0 * dp,
-            wbtn_w,
-            (40.0 * dp).round(),
-        );
-        let rot_btn = Rect::new(
-            webui_rect.x + rt_pad + wbtn_w + gap,
-            webui_rect.y + 66.0 * dp,
-            wbtn_w,
-            (40.0 * dp).round(),
-        );
-        if !is_recovery {
-            draw_carbon_button(
-                dl,
-                app,
-                toggle_btn,
-                if rt.webui_enabled {
-                    "Disable WebUI"
-                } else {
-                    "Enable WebUI"
-                },
-                CarbonIcon::Orbit,
-                alpha_scale(
-                    if rt.webui_enabled {
-                        pal.support_success
-                    } else {
-                        pal.interactive
-                    },
-                    ss_alpha,
-                ),
-                alpha_scale(pal.interactive_hover, ss_alpha),
-                alpha_scale(pal.text_on_color, ss_alpha),
-                dp,
-                clip,
-                hits,
-                UiAction::ToggleWebUi,
-            );
-            draw_carbon_button(
-                dl,
-                app,
-                rot_btn,
-                s.webui_token_rotate,
-                CarbonIcon::Shield,
-                alpha_scale(pal.button_secondary, ss_alpha),
-                alpha_scale(pal.layer_hover, ss_alpha),
-                alpha_scale(pal.text_on_color, ss_alpha),
-                dp,
-                clip,
-                hits,
-                UiAction::RotateWebUiToken,
-            );
-        } else {
-            dl.fill_rect(toggle_btn, alpha_scale(pal.layer_02, ss_alpha));
-            dl.fill_rect(rot_btn, alpha_scale(pal.layer_02, ss_alpha));
-        }
-    }
-    y += webui_h + 24.0 * dp;
+    y += bg_h + 24.0 * dp;
 
     // 7. Bottom Action Row: Replay Playful IBM Splash + IBM Carbon Danger Exit
     let act_gap = (8.0 * dp).round();

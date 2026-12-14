@@ -367,28 +367,17 @@ fn interactive_root_controls_and_system_runtime_controls_emit_outcomes() {
     );
     assert!(app.pending_confirm_action.is_none());
 
-    // 5. System tab universal runtime controls (WebUI toggle, token rotate, snapshot restore)
+    // 5. System tab universal runtime controls (WebUI deferred -> no unused WebUI toggles, snapshot restore active)
     app.switch_tab(NavTab::System);
     settle_animations(&mut app);
 
-    let webui_toggle_rect = find_hit_scrolling(&mut app, |a| *a == UiAction::ToggleWebUi)
-        .expect("WebUI toggle hit region");
-    assert_eq!(
-        tap_rect(&mut app, webui_toggle_rect),
-        FrameOutcome::WebUiControl {
-            action: "start".into(),
-            port: Some(8484),
-        }
-    );
-
-    let token_rect = find_hit_scrolling(&mut app, |a| *a == UiAction::RotateWebUiToken)
-        .expect("WebUI token rotate hit region");
-    assert_eq!(
-        tap_rect(&mut app, token_rect),
-        FrameOutcome::WebUiControl {
-            action: "rotate_token".into(),
-            port: Some(8484),
-        }
+    assert!(
+        find_hit_scrolling(&mut app, |a| matches!(
+            a,
+            UiAction::ToggleWebUi | UiAction::RotateWebUiToken
+        ))
+        .is_none(),
+        "Unused WebUI controls must be hidden in System tab while Phase 4 is deferred"
     );
 
     let restore_rect = find_hit_scrolling(&mut app, |a| {

@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod backend;
 pub mod boot_guard;
+pub mod boot_patch;
 pub mod error;
 pub mod ipc;
 pub mod kmi;
@@ -19,6 +20,14 @@ pub use boot_guard::{
     BOOT_GUARD_PATH, BootGuardStatus, DEFAULT_MAX_BOOT_FAILURES, SNAPSHOTS_DIR, SnapshotMeta,
     create_snapshot, list_snapshots, mark_boot_completed, read_boot_guard_status,
     record_boot_attempt, restore_snapshot,
+};
+pub use boot_patch::{
+    BOOTED_PATCHED_DIR, BOOTED_WORK_BASE, BootPatchArtifacts, BootPatchReport, BootPatchRequest,
+    BootTargetInfo, DEFAULT_ORS_PATH, FALLBACK_ORS_PATH, FlashDisposition, PartitionKind,
+    RECOVERY_PATCHED_DIR, RECOVERY_WORK_BASE, SlotSelection, allocate_staging_dir,
+    assert_apatch_boot_only, assert_staging_not_dev_tmp, embed_aura_bootstrap_module,
+    generate_openrecoveryscript, inspect_boot_target, is_arm64_arch, other_slot, patch_boot_image,
+    query_partition_size, resolve_partition_block, resolve_target_slot,
 };
 pub use error::{RootError, RootResult};
 pub use ipc::{

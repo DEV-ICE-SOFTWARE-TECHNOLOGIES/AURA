@@ -448,6 +448,8 @@ pub(crate) fn list_installed_apps(
 }
 
 pub(crate) fn apply_boot_patch_trigger(
+    sys: &dyn SysEnv,
+    caps: &RootCapabilities,
     key: &str,
     value: &SettingValue,
 ) -> Option<RootResult<SettingApplyResult>> {
@@ -455,13 +457,36 @@ pub(crate) fn apply_boot_patch_trigger(
         return None;
     }
     match value {
-        SettingValue::Trigger => Some(Ok(SettingApplyResult {
-            key: key.into(),
-            applied: true,
-            requires_reboot: false,
-            message: "Boot image patcher target inspection ready".into(),
-            updated_schema: None,
-        })),
+        SettingValue::Trigger => {
+            let msg = match caps.family {
+                Some(family) if family != RootFamily::None => {
+                    match crate::boot_patch::inspect_boot_target(sys, family, None) {
+                        Ok(target) => {
+                            let kmi_part = target
+                                .kmi
+                                .as_ref()
+                                .map(|k| format!(", KMI {}", k.kmi))
+                                .unwrap_or_default();
+                            format!(
+                                "Boot target ready: {} ({}{})",
+                                target.partition_name,
+                                target.block_device.display(),
+                                kmi_part
+                            )
+                        }
+                        Err(_) => "Boot image patcher target inspection ready".into(),
+                    }
+                }
+                _ => "Boot image patcher target inspection ready".into(),
+            };
+            Some(Ok(SettingApplyResult {
+                key: key.into(),
+                applied: true,
+                requires_reboot: false,
+                message: msg,
+                updated_schema: None,
+            }))
+        }
         _ => Some(Err(RootError::InvalidSetting {
             key: key.into(),
             reason: "expected Trigger value".into(),

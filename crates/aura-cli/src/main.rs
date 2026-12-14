@@ -6,16 +6,19 @@ use std::process::ExitCode;
 mod daemon;
 mod ipc_client;
 
-use aura_core::{AuraApp, ExecutionContext, NavTab, SettingValue, ThemeId, WizardManifest};
+use aura_core::{
+    AuraApp, ExecutionContext, NavTab, RootFamily, RootVariant, SettingValue, ThemeId,
+    WizardManifest,
+};
 use aura_pkg::{
     inspect_zip_package, pack_directory_to_zip, sha256_hex, verify_ed25519, verify_sha256,
 };
 use aura_platform::headless::save_pixmap_png;
 use aura_platform::telemetry::collect_telemetry;
 use aura_root::{
-    AURA_MODULE_DIR, AURA_TRIGGER_PACKAGE, AURAD_SOCKET_PATH, IpcResponse, RealSys, TakeoverConfig,
-    TriggerAuthConfig, boot_guard, detect_legacy_managers, modules, probe_backend, run_self_test,
-    run_takeover,
+    AURA_MODULE_DIR, AURA_TRIGGER_PACKAGE, AURAD_SOCKET_PATH, BootPatchArtifacts, BootPatchRequest,
+    IpcResponse, RealSys, TakeoverConfig, TriggerAuthConfig, boot_guard, detect_legacy_managers,
+    inspect_boot_target, modules, patch_boot_image, probe_backend, run_self_test, run_takeover,
 };
 
 use crate::daemon::{LiveDaemonControl, current_euid, now_epoch_s};
@@ -34,7 +37,7 @@ fn print_usage() {
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
          aura daemon [--socket <path>] [--trigger-cert-sha256 <hex>] [--once]\n  \
          aura takeover [--source <dir>] [--dry-run] [--json] [--socket <path>] [--trigger-cert-sha256 <hex>]\n  \
-         aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|open-gui|ping> [options]\n  \
+         aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|boot-inspect|boot-patch|open-gui|ping> [options]\n  \
          aura version",
         env!("CARGO_PKG_VERSION")
     );
@@ -1136,10 +1139,42 @@ fn print_ipc_response(resp: IpcResponse) -> Result<(), String> {
     }
 }
 
+fn parse_root_method(raw: &str) -> Result<(RootFamily, RootVariant), String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "magisk" | "official" => Ok((RootFamily::Magisk, RootVariant::MagiskOfficial)),
+        "canary" => Ok((RootFamily::Magisk, RootVariant::MagiskCanary)),
+        "alpha" | "magisk_alpha" => Ok((RootFamily::Magisk, RootVariant::MagiskAlpha)),
+        "kitsune" | "kitsune_mask" => Ok((RootFamily::Magisk, RootVariant::KitsuneMask)),
+        "ksu" | "kernelsu" => Ok((RootFamily::KernelSu, RootVariant::KernelSuOfficial)),
+        "ksu_next" | "next" => Ok((RootFamily::KernelSu, RootVariant::KernelSuNext)),
+        "sukisu" | "sukisu_ultra" => Ok((RootFamily::KernelSu, RootVariant::SukiSuUltra)),
+        "apatch" => Ok((RootFamily::APatch, RootVariant::APatch)),
+        other => Err(format!(
+            "unknown root method '{other}' (expected magisk|kitsune|alpha|ksu|ksu_next|sukisu|apatch)"
+        )),
+    }
+}
+
+fn parse_root_variant(raw: &str, default_family: RootFamily) -> Result<RootVariant, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "magisk" | "magisk_official" => Ok(RootVariant::MagiskOfficial),
+        "magisk_canary" | "canary" => Ok(RootVariant::MagiskCanary),
+        "magisk_alpha" | "alpha" => Ok(RootVariant::MagiskAlpha),
+        "kitsune" | "kitsune_mask" => Ok(RootVariant::KitsuneMask),
+        "ksu" | "kernelsu_official" => Ok(RootVariant::KernelSuOfficial),
+        "ksu_next" | "kernelsu_next" => Ok(RootVariant::KernelSuNext),
+        "sukisu" | "sukisu_ultra" => Ok(RootVariant::SukiSuUltra),
+        "apatch" => Ok(RootVariant::APatch),
+        other => Err(format!(
+            "unknown variant '{other}' for family {default_family:?}"
+        )),
+    }
+}
+
 fn cmd_root(args: &[String]) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(
-            "usage: aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|open-gui|ping>".into(),
+            "usage: aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|boot-inspect|boot-patch|open-gui|ping>".into(),
         );
     };
 
@@ -1308,6 +1343,158 @@ fn cmd_root(args: &[String]) -> Result<(), String> {
                 status.fail_count,
                 status.max_failures,
                 status.last_boot_completed
+            );
+            Ok(())
+        }
+        "boot-inspect" => {
+            let mut method_raw = String::from("magisk");
+            let mut slot: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--method" | "-m" => {
+                        i += 1;
+                        method_raw = rest.get(i).ok_or("--method requires a value")?.clone();
+                    }
+                    "--slot" => {
+                        i += 1;
+                        slot = Some(rest.get(i).ok_or("--slot requires a value")?.clone());
+                    }
+                    "--recovery" => {}
+                    other => return Err(format!("unknown boot-inspect option '{other}'")),
+                }
+                i += 1;
+            }
+            let (family, _) = parse_root_method(&method_raw)?;
+            let info = inspect_boot_target(&RealSys, family, slot.as_deref())
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "boot-patch" => {
+            let mut method_raw: Option<String> = None;
+            let mut variant_override: Option<String> = None;
+            let mut slot: Option<String> = None;
+            let mut input_image: Option<PathBuf> = None;
+            let mut superkey: Option<String> = None;
+            let mut kpm_paths: Vec<PathBuf> = Vec::new();
+            let mut artifacts = BootPatchArtifacts::default();
+            let mut allow_ors_handover = false;
+            let mut flash_to_block = true;
+            let mut recovery = false;
+
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--method" | "-m" => {
+                        i += 1;
+                        method_raw = Some(rest.get(i).ok_or("--method requires a value")?.clone());
+                    }
+                    "--variant" => {
+                        i += 1;
+                        variant_override =
+                            Some(rest.get(i).ok_or("--variant requires a value")?.clone());
+                    }
+                    "--slot" => {
+                        i += 1;
+                        slot = Some(rest.get(i).ok_or("--slot requires a value")?.clone());
+                    }
+                    "--input" => {
+                        i += 1;
+                        input_image =
+                            Some(PathBuf::from(rest.get(i).ok_or("--input requires a path")?));
+                    }
+                    "--superkey" => {
+                        i += 1;
+                        superkey = Some(rest.get(i).ok_or("--superkey requires a value")?.clone());
+                    }
+                    "--kpm" => {
+                        i += 1;
+                        kpm_paths.push(PathBuf::from(rest.get(i).ok_or("--kpm requires a path")?));
+                    }
+                    "--magisk-apk" => {
+                        i += 1;
+                        artifacts.magisk_apk = Some(PathBuf::from(
+                            rest.get(i).ok_or("--magisk-apk requires a path")?,
+                        ));
+                    }
+                    "--magiskboot" => {
+                        i += 1;
+                        artifacts.magiskboot_bin = Some(PathBuf::from(
+                            rest.get(i).ok_or("--magiskboot requires a path")?,
+                        ));
+                    }
+                    "--ksud" => {
+                        i += 1;
+                        artifacts.ksud_bin =
+                            Some(PathBuf::from(rest.get(i).ok_or("--ksud requires a path")?));
+                    }
+                    "--lkm-dir" => {
+                        i += 1;
+                        artifacts.lkm_dir = Some(PathBuf::from(
+                            rest.get(i).ok_or("--lkm-dir requires a dir")?,
+                        ));
+                    }
+                    "--lkm" => {
+                        i += 1;
+                        artifacts.lkm_path =
+                            Some(PathBuf::from(rest.get(i).ok_or("--lkm requires a path")?));
+                    }
+                    "--kptools" => {
+                        i += 1;
+                        artifacts.kptools_bin = Some(PathBuf::from(
+                            rest.get(i).ok_or("--kptools requires a path")?,
+                        ));
+                    }
+                    "--kpimg" => {
+                        i += 1;
+                        artifacts.kpimg_path =
+                            Some(PathBuf::from(rest.get(i).ok_or("--kpimg requires a path")?));
+                    }
+                    "--aura-source" => {
+                        i += 1;
+                        artifacts.aura_module_source = Some(PathBuf::from(
+                            rest.get(i).ok_or("--aura-source requires a dir")?,
+                        ));
+                    }
+                    "--ors-handover" => allow_ors_handover = true,
+                    "--no-flash" => flash_to_block = false,
+                    "--recovery" => recovery = true,
+                    other => return Err(format!("unknown boot-patch option '{other}'")),
+                }
+                i += 1;
+            }
+
+            let method_str = method_raw.ok_or(
+                "usage: aura root boot-patch --method <magisk|ksu|apatch> [--slot active|inactive|_a|_b] [--input <img_path>] [--superkey <key>] [--ors-handover] [--no-flash]",
+            )?;
+            let (family, default_variant) = parse_root_method(&method_str)?;
+            let variant = match variant_override {
+                Some(v) => parse_root_variant(&v, family)?,
+                None => default_variant,
+            };
+            let ctx = detect_cli_context(recovery);
+            let mut req = BootPatchRequest::new(family, variant, ctx);
+            req.target_slot = slot;
+            if input_image.is_some() {
+                req.flash_to_block = false;
+            } else {
+                req.flash_to_block = flash_to_block;
+            }
+            req.input_image = input_image;
+            req.superkey = superkey;
+            req.kpm_paths = kpm_paths;
+            req.allow_ors_handover = allow_ors_handover;
+            req.artifacts = artifacts;
+            req.pid = std::process::id();
+
+            let report = patch_boot_image(&RealSys, &req).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
             );
             Ok(())
         }

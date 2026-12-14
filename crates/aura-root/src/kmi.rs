@@ -1,9 +1,12 @@
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{RootError, RootResult};
 use crate::sys::SysEnv;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KmiSource {
     BootKernelBinary,
     KsudCurrentKmi,
@@ -11,7 +14,7 @@ pub enum KmiSource {
     VendorModuleVermagic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KmiInfo {
     pub kmi: String,
     pub android_release: u32,

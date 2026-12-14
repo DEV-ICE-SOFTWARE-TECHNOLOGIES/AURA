@@ -8,10 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aura_core::ExecutionContext;
 use aura_platform::telemetry::collect_telemetry;
 use aura_root::{
-    AURA_MODULE_DIR, AURAD_PID_PATH, AURAD_SOCKET_PATH, AURAD_STATE_PATH, IpcRequest, IpcResponse,
-    ModuleInstallOptions, PeerCredentials, PeerRole, SysEnv, TakeoverConfig, TakeoverDaemonControl,
-    TakeoverState, TriggerAuthConfig, authorize_peer, authorize_request, boot_guard,
-    detect_legacy_managers, modules, probe_backend, run_self_test, run_takeover,
+    AURA_MODULE_DIR, AURAD_PID_PATH, AURAD_SOCKET_PATH, AURAD_STATE_PATH, BootPatchArtifacts,
+    BootPatchRequest, IpcRequest, IpcResponse, ModuleInstallOptions, PeerCredentials, PeerRole,
+    SysEnv, TakeoverConfig, TakeoverDaemonControl, TakeoverState, TriggerAuthConfig,
+    authorize_peer, authorize_request, boot_guard, detect_legacy_managers, inspect_boot_target,
+    modules, patch_boot_image, probe_backend, run_self_test, run_takeover,
 };
 
 #[cfg(unix)]
@@ -410,16 +411,45 @@ impl DaemonState {
                     Err(err) => IpcResponse::err("SNAPSHOT_ERROR", err.to_string(), true),
                 }
             }
-            IpcRequest::InspectBootTarget { .. } | IpcRequest::PatchBootImage { .. } => {
-                IpcResponse::err(
-                    "NOT_IMPLEMENTED",
-                    "Boot patcher pipeline is scheduled for Phase 5",
-                    true,
-                )
+            IpcRequest::InspectBootTarget { method, slot } => {
+                match inspect_boot_target(sys, method, slot.as_deref()) {
+                    Ok(info) => match IpcResponse::ok_serialize(&info) {
+                        Ok(r) => r,
+                        Err(e) => IpcResponse::err("SERIALIZE", e.to_string(), true),
+                    },
+                    Err(err) => IpcResponse::err("BOOT_INSPECT_ERROR", err.to_string(), true),
+                }
+            }
+            IpcRequest::PatchBootImage {
+                method,
+                variant,
+                input_image,
+                target_slot,
+                superkey,
+                kpm_paths,
+                allow_ors_handover,
+            } => {
+                let mut req = BootPatchRequest::new(method, variant, self.context);
+                req.flash_to_block = input_image.is_none();
+                req.input_image = input_image.map(PathBuf::from);
+                req.target_slot = target_slot;
+                req.superkey = superkey;
+                req.kpm_paths = kpm_paths.into_iter().map(PathBuf::from).collect();
+                req.allow_ors_handover = allow_ors_handover;
+                req.artifacts = BootPatchArtifacts::default();
+                req.pid = std::process::id();
+
+                match patch_boot_image(sys, &req) {
+                    Ok(report) => match IpcResponse::ok_serialize(&report) {
+                        Ok(r) => r,
+                        Err(e) => IpcResponse::err("SERIALIZE", e.to_string(), true),
+                    },
+                    Err(err) => IpcResponse::err("BOOT_PATCH_ERROR", err.to_string(), true),
+                }
             }
             IpcRequest::WebUiControl { .. } => IpcResponse::err(
                 "NOT_IMPLEMENTED",
-                "Localhost WebUI is scheduled for Phase 4",
+                "Localhost WebUI (Phase 4) is currently deferred",
                 true,
             ),
         }
@@ -816,5 +846,64 @@ mod tests {
         assert!(matches!(resp, IpcResponse::Ok { .. }));
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_handles_inspect_boot_target_and_enforces_apatch_boot_only() {
+        use aura_core::{RootFamily, RootVariant};
+
+        let sys = MockSys::new()
+            .with_command("getprop", &["ro.boot.slot_suffix"], CommandOutput::ok("_a"))
+            .with_command("uname", &["-m"], CommandOutput::ok("aarch64"))
+            .with_command(
+                "uname",
+                &["-r"],
+                CommandOutput::ok("6.1.124-android14-11-g1234"),
+            )
+            .with_file("/dev/block/by-name/boot_a", vec![0xAAu8; 4096])
+            .with_file("/dev/block/by-name/init_boot_a", vec![0xBBu8; 4096]);
+
+        let daemon = DaemonState::new(
+            0,
+            PathBuf::from(AURAD_SOCKET_PATH),
+            ExecutionContext::BootedAndroid,
+            TriggerAuthConfig::default(),
+            Box::new(MockGuiLauncher {
+                launches: Arc::new(AtomicUsize::new(0)),
+            }),
+        );
+
+        let inspect = daemon.handle_request(
+            &sys,
+            PeerRole::RootFull,
+            IpcRequest::InspectBootTarget {
+                method: RootFamily::APatch,
+                slot: None,
+            },
+        );
+        match inspect {
+            IpcResponse::Ok { data } => {
+                assert_eq!(data["partition_name"], "boot_a");
+            }
+            other => panic!("expected Ok from InspectBootTarget, got {other:?}"),
+        }
+
+        let rejected = daemon.handle_request(
+            &sys,
+            PeerRole::RootFull,
+            IpcRequest::PatchBootImage {
+                method: RootFamily::APatch,
+                variant: RootVariant::APatch,
+                input_image: Some("/tmp/init_boot_a.img".into()),
+                target_slot: None,
+                superkey: Some("AuraRootKey99".into()),
+                kpm_paths: Vec::new(),
+                allow_ors_handover: false,
+            },
+        );
+        assert!(matches!(
+            rejected,
+            IpcResponse::Err { ref code, .. } if code == "BOOT_PATCH_ERROR"
+        ));
     }
 }

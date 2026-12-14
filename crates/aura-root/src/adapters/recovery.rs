@@ -102,12 +102,12 @@ impl RootBackend for RecoveryBackend {
 
     fn apply_setting(
         &self,
-        _sys: &dyn SysEnv,
+        sys: &dyn SysEnv,
         ctx: ExecutionContext,
         key: &str,
         value: SettingValue,
     ) -> RootResult<SettingApplyResult> {
-        if let Some(res) = apply_boot_patch_trigger(key, &value) {
+        if let Some(res) = apply_boot_patch_trigger(sys, &self.caps, key, &value) {
             return res;
         }
         if key.starts_with("magisk.") || key.starts_with("ksu.") || key.starts_with("apatch.") {

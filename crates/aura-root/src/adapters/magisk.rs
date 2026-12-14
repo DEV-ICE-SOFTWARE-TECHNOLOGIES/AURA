@@ -303,7 +303,7 @@ impl RootBackend for MagiskBackend {
         key: &str,
         value: SettingValue,
     ) -> RootResult<SettingApplyResult> {
-        if let Some(res) = apply_boot_patch_trigger(key, &value) {
+        if let Some(res) = apply_boot_patch_trigger(sys, &self.caps, key, &value) {
             return res;
         }
 
