@@ -4,6 +4,13 @@ All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)
 
 ---
 
+## [V261210] — 2026-12-14
+
+### Changes
+- fix(ui,root): gate Root tab behind SU manager dialog, show Recovery notice, and allow screensaver over modals (`3b002cc`)
+
+---
+
 ## [V261209] — 2026-12-14
 
 ### Changes
