@@ -1,15 +1,16 @@
 #!/sbin/sh
-# AURA Universal Runtime — Dual-Mode Flashable ZIP Entry Point
+# AURA Unified Root Manager & Runtime — Dual-Mode Flashable ZIP Entry Point
 # Works seamlessly in BOTH:
 #   - Booted Android (Magisk / KernelSU / APatch App -> BOOTMODE=true)
 #   - Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery -> BOOTMODE=false)
 #     * Launches AURA DRM/KMS Touch GUI (clean pidfd_getfd DRM master handoff)
-#     * Installs the systemless module to /data/adb/modules/dev.ice.aura when /data/adb is accessible
+#     * Installs canonical module /data/adb/modules/aura (+ migrates dev.ice.aura)
 
 umask 022
 OUTFD="$2"
 ZIPFILE="$3"
-MODID="dev.ice.aura"
+MODID="aura"
+LEGACY_MODID="dev.ice.aura"
 
 ui_print() {
   if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
@@ -54,7 +55,7 @@ case "$BOOTMODE" in
 esac
 export BOOTMODE OUTFD ZIPFILE
 
-# ── Booted Android OS (Magisk App) ─────────────────────────────────────────────
+# ── Booted Android OS (Magisk / KernelSU / APatch) ─────────────────────────────
 if [ "$BOOTMODE" = "true" ]; then
   if [ -f /data/adb/magisk/util_functions.sh ]; then
     . /data/adb/magisk/util_functions.sh
@@ -62,7 +63,11 @@ if [ "$BOOTMODE" = "true" ]; then
     exit $?
   fi
 
-  TMPDIR="/dev/tmp/aura_inst"
+  # Staging strictly outside /dev/tmp (Magisk update-binary compatibility)
+  TMPDIR="/data/adb/aura/work/inst-$$"
+  if [ ! -d /data/adb ]; then
+    TMPDIR="/data/local/tmp/aura-inst-$$"
+  fi
   rm -rf "$TMPDIR"
   mkdir -p "$TMPDIR"
   unzip -o "$ZIPFILE" -d "$TMPDIR" >/dev/null 2>&1 || abort "Failed to unpack $ZIPFILE"
@@ -78,14 +83,14 @@ if [ "$BOOTMODE" = "true" ]; then
   cp -f "$MODPATH/module.prop" "/data/adb/modules/$MODID/module.prop"
   touch "/data/adb/modules/$MODID/update"
   set_perm_recursive "$MODPATH" 0 0 0755 0644
-  chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/action.sh" 2>/dev/null || true
+  chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/action.sh" 2>/dev/null || true
   rm -rf "$TMPDIR"
   exit 0
 fi
 
 # ── Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery) ───────────────
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ui_print "  DEV-ICE AURA — Universal Runtime"
+ui_print "  DEV-ICE AURA — Unified Root Manager"
 ui_print "  Recovery DRM/KMS Touch GUI & Installer"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -127,16 +132,39 @@ if ! grep -q " /data " /proc/mounts 2>/dev/null; then
 fi
 
 if [ -d /data/adb ]; then
-  mkdir -p /data/adb/modules
+  mkdir -p /data/adb/modules /data/adb/aura
+  chmod 0750 /data/adb/aura 2>/dev/null || true
   MODPATH="/data/adb/modules/$MODID"
+  STAGE_DIR="/data/adb/modules/.aura.recovery.$$"
+  rm -rf "$STAGE_DIR"
+  mkdir -p "$STAGE_DIR/system/bin"
+  cp -f "$TMPDIR/module.prop" "$STAGE_DIR/module.prop"
+  cp -f "$TMPDIR/service.sh" "$STAGE_DIR/service.sh" 2>/dev/null || true
+  cp -f "$TMPDIR/post-fs-data.sh" "$STAGE_DIR/post-fs-data.sh" 2>/dev/null || true
+  cp -f "$TMPDIR/action.sh" "$STAGE_DIR/action.sh" 2>/dev/null || true
+  cp -f "$AURA_BIN" "$STAGE_DIR/system/bin/aura"
+
+  if [ -f "$TMPDIR/system/app/AuraTrigger/AuraTrigger.apk" ]; then
+    mkdir -p "$STAGE_DIR/system/app/AuraTrigger"
+    cp -f "$TMPDIR/system/app/AuraTrigger/AuraTrigger.apk" "$STAGE_DIR/system/app/AuraTrigger/AuraTrigger.apk"
+    if [ -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" ]; then
+      cp -f "$TMPDIR/system/app/AuraTrigger/trigger.cert.sha256" /data/adb/aura/trigger.cert.sha256
+      chmod 0600 /data/adb/aura/trigger.cert.sha256 2>/dev/null || true
+    fi
+  fi
+
+  set_perm_recursive "$STAGE_DIR" 0 0 0755 0644
+  chmod 0755 "$STAGE_DIR/system/bin/aura" "$STAGE_DIR/service.sh" "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/action.sh" 2>/dev/null || true
+
   rm -rf "$MODPATH"
-  mkdir -p "$MODPATH/system/bin"
-  cp -f "$TMPDIR/module.prop" "$MODPATH/module.prop"
-  cp -f "$TMPDIR/action.sh" "$MODPATH/action.sh" 2>/dev/null || true
-  cp -f "$AURA_BIN" "$MODPATH/system/bin/aura"
-  set_perm_recursive "$MODPATH" 0 0 0755 0644
-  chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/action.sh" 2>/dev/null || true
-  ui_print "- Installed module '$MODID' to $MODPATH"
+  mv "$STAGE_DIR" "$MODPATH"
+
+  if [ -x "$MODPATH/system/bin/aura" ] && [ -d "/data/adb/modules/$LEGACY_MODID" ]; then
+    rm -rf "/data/adb/modules/$LEGACY_MODID"
+    ui_print "- Migrated legacy module '$LEGACY_MODID' -> '$MODID'"
+  fi
+
+  ui_print "- Installed canonical module '$MODID' to $MODPATH"
   ui_print "- Installed CLI: /system/bin/aura"
 else
   ui_print "! /data/adb not accessible (encrypted /data or no root manager)."

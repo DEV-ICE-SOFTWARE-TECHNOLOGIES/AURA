@@ -14,6 +14,9 @@ path = "src/main.rs"
 aura-core = { path = "../aura-core" }
 aura-pkg = { path = "../aura-pkg" }
 aura-platform = { path = "../aura-platform" }
+aura-root = { path = "../aura-root" }
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

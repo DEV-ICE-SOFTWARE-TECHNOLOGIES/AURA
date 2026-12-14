@@ -54,6 +54,8 @@ pub trait FsOps: Send + Sync {
     fn read_dir_names(&self, path: &Path) -> RootResult<Vec<String>>;
     fn set_permissions_mode(&self, path: &Path, mode: u32) -> RootResult<()>;
     fn get_permissions_mode(&self, path: &Path) -> RootResult<u32>;
+    fn rename_path(&self, from: &Path, to: &Path) -> RootResult<()>;
+    fn sync_file(&self, path: &Path) -> RootResult<()>;
 }
 
 pub trait SysEnv: CommandRunner + FsOps {}
@@ -168,6 +170,21 @@ impl FsOps for RealSys {
             Ok(0o644)
         }
     }
+
+    fn rename_path(&self, from: &Path, to: &Path) -> RootResult<()> {
+        if let Some(parent) = to.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(from, to)?;
+        Ok(())
+    }
+
+    fn sync_file(&self, path: &Path) -> RootResult<()> {
+        fs::File::open(path)?.sync_all()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -256,6 +273,11 @@ impl MockSys {
 
     pub fn with_dir(self, path: impl AsRef<Path>) -> Self {
         let _ = self.create_dir_all(path.as_ref());
+        self
+    }
+
+    pub fn with_mode(self, path: impl AsRef<Path>, mode: u32) -> Self {
+        let _ = self.set_permissions_mode(path.as_ref(), mode);
         self
     }
 
@@ -460,6 +482,118 @@ impl FsOps for MockSys {
             .get(&norm)
             .copied()
             .ok_or(RootError::NotFound(norm))
+    }
+
+    fn rename_path(&self, from: &Path, to: &Path) -> RootResult<()> {
+        let from_norm = Self::normalize(from);
+        let to_norm = Self::normalize(to);
+        if from_norm == to_norm {
+            return Ok(());
+        }
+
+        let mut state = self.state.write().expect("mock lock poisoned");
+        let is_file = state.files.contains_key(&from_norm);
+        let is_dir = state.dirs.contains(&from_norm);
+        if !is_file && !is_dir {
+            return Err(RootError::NotFound(from_norm));
+        }
+
+        if let Some(parent) = Path::new(&to_norm).parent() {
+            let p_norm = Self::normalize(parent);
+            if !p_norm.is_empty() {
+                Self::insert_dir_ancestors(&mut state.dirs, &p_norm);
+            }
+        }
+
+        let from_prefix = if from_norm == "/" {
+            "/".to_string()
+        } else {
+            format!("{from_norm}/")
+        };
+
+        let remap = |key: &str| -> Option<String> {
+            if key == from_norm {
+                Some(to_norm.clone())
+            } else if let Some(rest) = key.strip_prefix(&from_prefix) {
+                if to_norm == "/" {
+                    Some(format!("/{rest}"))
+                } else {
+                    Some(format!("{to_norm}/{rest}"))
+                }
+            } else {
+                None
+            }
+        };
+
+        let to_prefix = if to_norm == "/" {
+            "/".to_string()
+        } else {
+            format!("{to_norm}/")
+        };
+
+        // Remove any overwritten entries at destination if replacing a file/dir
+        state
+            .files
+            .retain(|k, _| k != &to_norm && !k.starts_with(&to_prefix));
+        state
+            .modes
+            .retain(|k, _| k != &to_norm && !k.starts_with(&to_prefix));
+        state
+            .dirs
+            .retain(|k| k != &to_norm && !k.starts_with(&to_prefix));
+
+        let mut moved_files = Vec::new();
+        let mut kept_files = BTreeMap::new();
+        for (k, v) in std::mem::take(&mut state.files) {
+            if let Some(new_k) = remap(&k) {
+                moved_files.push((new_k, v));
+            } else {
+                kept_files.insert(k, v);
+            }
+        }
+        state.files = kept_files;
+        for (k, v) in moved_files {
+            state.files.insert(k, v);
+        }
+
+        let mut moved_modes = Vec::new();
+        let mut kept_modes = BTreeMap::new();
+        for (k, v) in std::mem::take(&mut state.modes) {
+            if let Some(new_k) = remap(&k) {
+                moved_modes.push((new_k, v));
+            } else {
+                kept_modes.insert(k, v);
+            }
+        }
+        state.modes = kept_modes;
+        for (k, v) in moved_modes {
+            state.modes.insert(k, v);
+        }
+
+        let mut moved_dirs = Vec::new();
+        let mut kept_dirs = BTreeSet::new();
+        for d in std::mem::take(&mut state.dirs) {
+            if let Some(new_d) = remap(&d) {
+                moved_dirs.push(new_d);
+            } else {
+                kept_dirs.insert(d);
+            }
+        }
+        state.dirs = kept_dirs;
+        for d in moved_dirs {
+            state.dirs.insert(d);
+        }
+
+        Ok(())
+    }
+
+    fn sync_file(&self, path: &Path) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        let state = self.state.read().expect("mock lock poisoned");
+        if !state.files.contains_key(&norm) {
+            return Err(RootError::NotFound(norm));
+        }
+        Ok(())
     }
 }
 

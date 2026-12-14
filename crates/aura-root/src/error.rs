@@ -55,6 +55,12 @@ pub enum RootError {
 
     #[error("root backend error: {0}")]
     Backend(String),
+
+    #[error("IPC error: {0}")]
+    Ipc(String),
+
+    #[error("takeover error: {0}")]
+    Takeover(String),
 }
 
 pub type RootResult<T> = Result<T, RootError>;

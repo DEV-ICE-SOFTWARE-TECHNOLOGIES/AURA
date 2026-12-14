@@ -66,14 +66,16 @@ jobs:
           sh -n packaging/flashable-zip/META-INF/com/google/android/update-binary
           sh -n packaging/flashable-zip/customize.sh
           sh -n packaging/flashable-zip/action.sh
+          sh -n packaging/flashable-zip/service.sh
+          sh -n packaging/flashable-zip/post-fs-data.sh
           python3 - << 'PY'
           import zipfile
           from pathlib import Path
 
           stage = Path("packaging/flashable-zip")
           out_zip = Path("target/AURA-Universal-Installer-arm64.zip")
-          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "module.prop"}
-          exec_names = {"update-binary", "customize.sh", "action.sh", "aura"}
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "aura"}
 
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for p in sorted(stage.rglob("*")):

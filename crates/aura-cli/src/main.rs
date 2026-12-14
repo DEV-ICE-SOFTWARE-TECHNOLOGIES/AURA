@@ -1,14 +1,25 @@
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use aura_core::{AuraApp, NavTab, ThemeId, WizardManifest};
+mod daemon;
+mod ipc_client;
+
+use aura_core::{AuraApp, ExecutionContext, NavTab, SettingValue, ThemeId, WizardManifest};
 use aura_pkg::{
     inspect_zip_package, pack_directory_to_zip, sha256_hex, verify_ed25519, verify_sha256,
 };
 use aura_platform::headless::save_pixmap_png;
 use aura_platform::telemetry::collect_telemetry;
+use aura_root::{
+    AURA_MODULE_DIR, AURA_TRIGGER_PACKAGE, AURAD_SOCKET_PATH, IpcResponse, RealSys, TakeoverConfig,
+    TriggerAuthConfig, boot_guard, detect_legacy_managers, modules, probe_backend, run_self_test,
+    run_takeover,
+};
+
+use crate::daemon::{LiveDaemonControl, current_euid, now_epoch_s};
+use crate::ipc_client::IpcClient;
 
 fn print_usage() {
     println!(
@@ -21,6 +32,9 @@ fn print_usage() {
          aura pack <template_or_module_dir> --out <package.zip>\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
+         aura daemon [--socket <path>] [--trigger-cert-sha256 <hex>] [--once]\n  \
+         aura takeover [--source <dir>] [--dry-run] [--json] [--socket <path>] [--trigger-cert-sha256 <hex>]\n  \
+         aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|open-gui|ping> [options]\n  \
          aura version",
         env!("CARGO_PKG_VERSION")
     );
@@ -808,6 +822,315 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn detect_cli_context(recovery: bool) -> ExecutionContext {
+    if recovery {
+        return ExecutionContext::CustomRecovery;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use aura_platform::RuntimeMode;
+        use aura_platform::linux_recovery::detect_runtime_mode;
+        if detect_runtime_mode() == RuntimeMode::AndroidRecovery {
+            return ExecutionContext::CustomRecovery;
+        }
+    }
+    ExecutionContext::BootedAndroid
+}
+
+fn cmd_takeover(args: &[String]) -> Result<(), String> {
+    let mut source_dir = PathBuf::from(AURA_MODULE_DIR);
+    let mut dry_run = false;
+    let mut json_out = false;
+    let mut socket_path = PathBuf::from(AURAD_SOCKET_PATH);
+    let mut trigger_cert_pin: Option<String> = None;
+    let mut recovery = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--source" | "-s" => {
+                i += 1;
+                source_dir = PathBuf::from(args.get(i).ok_or("--source requires a directory")?);
+            }
+            "--dry-run" => dry_run = true,
+            "--json" => json_out = true,
+            "--recovery" => recovery = true,
+            "--socket" => {
+                i += 1;
+                socket_path = PathBuf::from(args.get(i).ok_or("--socket requires a path")?);
+            }
+            "--trigger-cert-sha256" => {
+                i += 1;
+                trigger_cert_pin = Some(
+                    args.get(i)
+                        .ok_or("--trigger-cert-sha256 requires a hex digest")?
+                        .clone(),
+                );
+            }
+            other => return Err(format!("unknown takeover option '{other}'")),
+        }
+        i += 1;
+    }
+
+    let cfg = TakeoverConfig {
+        dry_run,
+        source_dir,
+        current_euid: current_euid(),
+        pid: std::process::id(),
+        now_epoch_s: now_epoch_s(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pinned_trigger_cert_sha256: trigger_cert_pin.clone(),
+        context: detect_cli_context(recovery),
+    };
+    let mut ctrl = LiveDaemonControl::new(&socket_path);
+    ctrl.trigger_cert_pin = trigger_cert_pin;
+
+    let report = run_takeover(&RealSys, &cfg, &ctrl).map_err(|e| e.to_string())?;
+    if json_out {
+        let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        println!("{s}");
+    } else {
+        println!(
+            "AURA Takeover: succeeded={} dry_run={} rolled_back={} migrated_legacy={} backend={:?}/{:?}",
+            report.succeeded,
+            report.dry_run,
+            report.rolled_back,
+            report.migrated_from_legacy_aura,
+            report.backend_family,
+            report.backend_variant
+        );
+        if let Some(snap) = &report.snapshot_id {
+            println!("  Snapshot: {snap}");
+        }
+        if let Some(st) = &report.self_test {
+            for gate in &st.gates {
+                println!(
+                    "  [Gate {} - {}] {}: {}",
+                    gate.gate,
+                    gate.name,
+                    if gate.passed { "PASS" } else { "FAIL" },
+                    gate.detail
+                );
+            }
+        }
+        if !report.removed_legacy_managers.is_empty() {
+            println!(
+                "  Removed legacy managers: {}",
+                report.removed_legacy_managers.join(", ")
+            );
+        }
+        if let Some(err) = &report.error {
+            println!("  Error: {err}");
+        }
+    }
+
+    if !report.succeeded {
+        return Err(report
+            .error
+            .unwrap_or_else(|| "takeover failed and rolled back".into()));
+    }
+    Ok(())
+}
+
+fn parse_setting_value_arg(raw: &str) -> SettingValue {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" => SettingValue::Bool(true),
+        "false" | "0" | "off" => SettingValue::Bool(false),
+        "trigger" => SettingValue::Trigger,
+        _ => SettingValue::String(raw.to_string()),
+    }
+}
+
+fn print_ipc_response(resp: IpcResponse) -> Result<(), String> {
+    match resp {
+        IpcResponse::Ok { data } => {
+            let s = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+            println!("{s}");
+            Ok(())
+        }
+        IpcResponse::Err { code, message, .. } => Err(format!("{code}: {message}")),
+    }
+}
+
+fn cmd_root(args: &[String]) -> Result<(), String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(
+            "usage: aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|open-gui|ping>".into(),
+        );
+    };
+
+    let rest = &args[1..];
+    let socket_path = rest
+        .windows(2)
+        .find(|w| w[0] == "--socket")
+        .map(|w| PathBuf::from(&w[1]))
+        .unwrap_or_else(|| PathBuf::from(AURAD_SOCKET_PATH));
+
+    match sub {
+        "ping" => print_ipc_response(IpcClient::new(&socket_path).ping()?),
+        "open-gui" => print_ipc_response(IpcClient::new(&socket_path).open_gui()?),
+        "status" => {
+            if let Ok(resp) = IpcClient::new(&socket_path).get_status() {
+                return print_ipc_response(resp);
+            }
+            let ctx = detect_cli_context(rest.iter().any(|a| a == "--recovery"));
+            let backend = probe_backend(&RealSys, ctx);
+            let bg = boot_guard::read_boot_guard_status(&RealSys).map_err(|e| e.to_string())?;
+            let out = serde_json::json!({
+                "offline_probe": true,
+                "context": ctx,
+                "capabilities": backend.capabilities(),
+                "boot_guard": bg,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "schema" => {
+            let ctx = detect_cli_context(rest.iter().any(|a| a == "--recovery"));
+            let backend = probe_backend(&RealSys, ctx);
+            let schema = backend
+                .settings_schema(&RealSys, ctx)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&schema).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "apply" => {
+            let key = rest.first().ok_or("usage: aura root apply <key> <value>")?;
+            let raw_val = rest.get(1).ok_or("usage: aura root apply <key> <value>")?;
+            let ctx = detect_cli_context(rest.iter().any(|a| a == "--recovery"));
+            let val = parse_setting_value_arg(raw_val);
+            let backend = probe_backend(&RealSys, ctx);
+            let res = backend
+                .apply_setting(&RealSys, ctx, key, val)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "modules" => {
+            let action = rest.first().map(String::as_str).unwrap_or("list");
+            match action {
+                "list" => {
+                    let mods = modules::list_modules(&RealSys).map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&mods).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                "enable" | "disable" => {
+                    let id = rest
+                        .get(1)
+                        .ok_or("usage: aura root modules <enable|disable> <id>")?;
+                    let enabled = action == "enable";
+                    modules::set_module_enabled(&RealSys, id, enabled)
+                        .map_err(|e| e.to_string())?;
+                    println!("module `{id}` enabled={enabled}");
+                    Ok(())
+                }
+                "remove" => {
+                    let id = rest.get(1).ok_or("usage: aura root modules remove <id>")?;
+                    modules::set_module_remove(&RealSys, id, true).map_err(|e| e.to_string())?;
+                    println!("module `{id}` marked for removal");
+                    Ok(())
+                }
+                other => Err(format!("unknown modules action '{other}'")),
+            }
+        }
+        "legacy" => {
+            let list = detect_legacy_managers(&RealSys);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "self-test" => {
+            let ctx = detect_cli_context(rest.iter().any(|a| a == "--recovery"));
+            let auth = TriggerAuthConfig {
+                expected_package: AURA_TRIGGER_PACKAGE.into(),
+                pinned_cert_sha256: TriggerAuthConfig::load_from_sys(&RealSys, None)
+                    .pinned_cert_sha256,
+            };
+            let ctrl = LiveDaemonControl::new(&socket_path);
+            let report = run_self_test(&RealSys, ctx, &ctrl, &auth);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            if report.passed {
+                Ok(())
+            } else {
+                Err("one or more self-test gates failed".into())
+            }
+        }
+        "snapshots" => {
+            let action = rest.first().map(String::as_str).unwrap_or("list");
+            match action {
+                "list" => {
+                    let snaps = boot_guard::list_snapshots(&RealSys).map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&snaps).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                "restore" => {
+                    let target = rest
+                        .get(1)
+                        .ok_or("usage: aura root snapshots restore <id|latest>")?;
+                    let resolved_id = if target == "latest" {
+                        let snaps =
+                            boot_guard::list_snapshots(&RealSys).map_err(|e| e.to_string())?;
+                        snaps
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| "no rollback snapshots found".to_string())?
+                            .id
+                    } else {
+                        target.clone()
+                    };
+                    let meta = boot_guard::restore_snapshot(&RealSys, &resolved_id)
+                        .map_err(|e| e.to_string())?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                other => Err(format!("unknown snapshots action '{other}'")),
+            }
+        }
+        "boot-guard" => {
+            let action = rest.first().map(String::as_str).unwrap_or("status");
+            let status = match action {
+                "status" => boot_guard::read_boot_guard_status(&RealSys),
+                "record-attempt" => boot_guard::record_boot_attempt(&RealSys),
+                "boot-completed" => boot_guard::mark_boot_completed(&RealSys),
+                other => return Err(format!("unknown boot-guard action '{other}'")),
+            }
+            .map_err(|e| e.to_string())?;
+            println!(
+                "SAFE_MODE={} fail_count={} max_failures={} last_boot_completed={}",
+                if status.safe_mode { 1 } else { 0 },
+                status.fail_count,
+                status.max_failures,
+                status.last_boot_completed
+            );
+            Ok(())
+        }
+        other => Err(format!("unknown `aura root` subcommand '{other}'")),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -821,6 +1144,9 @@ fn main() -> ExitCode {
         "pack" => cmd_pack(&args[1..]),
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
+        "daemon" => daemon::run_daemon(&args[1..]),
+        "takeover" => cmd_takeover(&args[1..]),
+        "root" => cmd_root(&args[1..]),
         "version" | "--version" | "-V" => {
             println!("aura {}", env!("CARGO_PKG_VERSION"));
             Ok(())

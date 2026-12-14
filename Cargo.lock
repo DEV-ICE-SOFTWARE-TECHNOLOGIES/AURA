@@ -42,7 +42,10 @@ dependencies = [
  "aura-core",
  "aura-pkg",
  "aura-platform",
+ "aura-root",
  "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

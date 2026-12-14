@@ -1,11 +1,23 @@
 #!/system/bin/sh
-# AURA Universal Runtime — One-Tap Action Launcher (Magisk 28+ / KernelSU / APatch)
+# AURA Unified Runtime — One-Tap Action Launcher (Magisk / KernelSU / APatch)
+# Prefers sending `OpenGui` to running `aurad` (`uid=0`); falls back to direct launch.
 
 MODDIR="${0%/*}"
 AURA_BIN="$MODDIR/system/bin/aura"
 [ -x "$AURA_BIN" ] || AURA_BIN="/system/bin/aura"
 
-RUN_BIN="/data/local/tmp/aura_action_bin"
+if [ -S /data/adb/aura/aurad.sock ] && [ -x "$AURA_BIN" ]; then
+  if "$AURA_BIN" root open-gui >/dev/null 2>&1; then
+    echo "- Signaled aurad to launch AURA Touch GUI."
+    exit 0
+  fi
+fi
+
+mkdir -p /data/adb/aura/work 2>/dev/null || true
+RUN_BIN="/data/adb/aura/work/aura_action_bin"
+if [ ! -d /data/adb/aura/work ]; then
+  RUN_BIN="/data/local/tmp/aura_action_bin"
+fi
 cp -f "$AURA_BIN" "$RUN_BIN"
 chmod 0755 "$RUN_BIN"
 

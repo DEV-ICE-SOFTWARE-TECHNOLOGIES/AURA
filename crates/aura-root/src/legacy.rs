@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use aura_core::RootVariant;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{RootError, RootResult};
 use crate::sys::SysEnv;
@@ -18,7 +19,7 @@ pub const LEGACY_MANAGER_PACKAGES: &[(&str, RootVariant)] = &[
     ("me.bmax.apatch", RootVariant::APatch),
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyManagerEntry {
     pub package_name: String,
     pub variant: RootVariant,
