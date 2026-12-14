@@ -3203,144 +3203,8 @@ fn render_rescue(
     }
     y += 18.0 * dp;
 
-    // ── Section 1: Local Flashable ZIP Packages (`/sdcard/Download`) ──────────
+    // ── Section 1: AURA Online Hub (Ecosystem Registry — top, collapsed by default) ─
     let acc_h = (48.0 * dp).round();
-    y = draw_installer_accordion_header(
-        dl,
-        app,
-        Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h),
-        s.installer_local_section,
-        app.telemetry.downloads.len(),
-        app.installer_local_expanded,
-        InstallerSection::LocalPackages,
-        pal,
-        card_bg,
-        g_fade,
-        dp,
-        clip,
-        hits,
-    );
-
-    if app.installer_local_expanded {
-        if app.telemetry.downloads.is_empty() {
-            if g_fade > 0.01 {
-                y = draw_inline_notice(
-                    dl,
-                    x0 + g_slide * (vp.w * 0.75 + 48.0 * dp),
-                    y,
-                    cw,
-                    s.no_downloads,
-                    alpha_scale(pal.support_warning, g_fade),
-                    pal,
-                    alpha_scale(card_bg, g_fade),
-                    dp,
-                    clip,
-                );
-            }
-        } else {
-            let row_h = (68.0 * dp).round();
-            for (idx, item) in app.telemetry.downloads.iter().enumerate() {
-                let rk_in =
-                    stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-                let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 1);
-                let rk = rk_in * part_fade;
-                let part_dx =
-                    if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
-                let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
-                let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenZipPackage(idx));
-                if rk > 0.01 && is_visible(row, clip) {
-                    dl.fill_rect(
-                        row,
-                        alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
-                    );
-                    dl.fill_rect(
-                        Rect::new(
-                            row.x,
-                            row.y + row.h - (1.0 * dp).max(1.0),
-                            row.w,
-                            (1.0 * dp).max(1.0),
-                        ),
-                        alpha_scale(pal.border_subtle, rk),
-                    );
-                    let isz = (18.0 * dp).round();
-                    draw_icon(
-                        dl,
-                        CarbonIcon::Install,
-                        row.x + 14.0 * dp,
-                        row.y + ((row.h - isz) * 0.5).round(),
-                        isz,
-                        alpha_scale(pal.link_primary, rk),
-                    );
-
-                    let tag_w = (68.0 * dp).round();
-                    let tag_h = (22.0 * dp).round();
-                    draw_carbon_tag(
-                        dl,
-                        Rect::new(
-                            row.x + row.w - tag_w - 14.0 * dp,
-                            row.y + 12.0 * dp,
-                            tag_w,
-                            tag_h,
-                        ),
-                        "INSTALL",
-                        alpha_scale(pal.interactive, rk),
-                        alpha_scale(pal.text_on_color, rk),
-                        dp,
-                    );
-
-                    let mb = item.size_bytes as f64 / 1_048_576.0;
-                    let size_str = if mb >= 0.1 {
-                        format!("{mb:.2} MB")
-                    } else {
-                        format!("{} KB", (item.size_bytes / 1024).max(1))
-                    };
-                    let sz_w =
-                        measure_text(&size_str, FontFace::PlexMonoRegular, (11.0 * dp).round());
-                    dl.draw_text(
-                        &size_str,
-                        row.x + row.w - sz_w - 14.0 * dp,
-                        row.y + 42.0 * dp,
-                        FontFace::PlexMonoRegular,
-                        (11.0 * dp).round(),
-                        alpha_scale(pal.text_secondary, rk),
-                    );
-
-                    let name_w = (row.w - tag_w - 72.0 * dp).max(80.0);
-                    dl.draw_text(
-                        &truncate_to_width(
-                            &item.name,
-                            FontFace::PlexSansMedium,
-                            (14.0 * dp).round(),
-                            name_w,
-                        ),
-                        row.x + 44.0 * dp,
-                        row.y + 13.0 * dp,
-                        FontFace::PlexSansMedium,
-                        (14.0 * dp).round(),
-                        alpha_scale(pal.text_primary, rk),
-                    );
-                    dl.draw_text(
-                        &truncate_to_width(
-                            &item.path,
-                            FontFace::PlexMonoRegular,
-                            (11.0 * dp).round(),
-                            name_w,
-                        ),
-                        row.x + 44.0 * dp,
-                        row.y + 39.0 * dp,
-                        FontFace::PlexMonoRegular,
-                        (11.0 * dp).round(),
-                        alpha_scale(pal.text_helper, rk),
-                    );
-                    hits.push((clip_rect(row, clip), UiAction::OpenZipPackage(idx)));
-                }
-                y += row_h;
-            }
-        }
-    }
-
-    // ── Section 2: AURA Online Hub (Ecosystem Registry) ───────────────────────
-    y += (14.0 * dp).round();
     let hub_hdr = Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h);
     y = draw_installer_accordion_header(
         dl,
@@ -3433,8 +3297,8 @@ fn render_rescue(
         let hub_row_h = (82.0 * dp).round();
         for (idx, proj) in app.hub_projects.iter().enumerate() {
             let rk_in =
-                stagger_progress(vt, idx.min(8) + 3, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
-            let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 2);
+                stagger_progress(vt, idx.min(8) + 1, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+            let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 1);
             let rk = rk_in * part_fade;
             let part_dx =
                 if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
@@ -3531,6 +3395,142 @@ fn render_rescue(
                 hits.push((clip_rect(row, clip), UiAction::InstallHubProject(idx)));
             }
             y += hub_row_h;
+        }
+    }
+
+    // ── Section 2: Local Flashable ZIP Packages (`/sdcard/Download`, expanded by default) ─
+    y += (14.0 * dp).round();
+    y = draw_installer_accordion_header(
+        dl,
+        app,
+        Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h),
+        s.installer_local_section,
+        app.telemetry.downloads.len(),
+        app.installer_local_expanded,
+        InstallerSection::LocalPackages,
+        pal,
+        card_bg,
+        g_fade,
+        dp,
+        clip,
+        hits,
+    );
+
+    if app.installer_local_expanded {
+        if app.telemetry.downloads.is_empty() {
+            if g_fade > 0.01 {
+                y = draw_inline_notice(
+                    dl,
+                    x0 + g_slide * (vp.w * 0.75 + 48.0 * dp),
+                    y,
+                    cw,
+                    s.no_downloads,
+                    alpha_scale(pal.support_warning, g_fade),
+                    pal,
+                    alpha_scale(card_bg, g_fade),
+                    dp,
+                    clip,
+                );
+            }
+        } else {
+            let row_h = (68.0 * dp).round();
+            for (idx, item) in app.telemetry.downloads.iter().enumerate() {
+                let rk_in =
+                    stagger_progress(vt, idx.min(8) + 2, 0.04, 0.52, IbmCurve::ExpressiveEntrance);
+                let (part_slide, part_fade) = part_curve(ss, idx.min(5) + 2);
+                let rk = rk_in * part_fade;
+                let part_dx =
+                    if idx % 2 == 0 { -1.0 } else { 1.0 } * part_slide * (vp.w * 0.8 + 48.0 * dp);
+                let row = Rect::new(x0 + part_dx, y + (1.0 - rk_in) * (12.0 * dp), cw, row_h);
+                let pressed = app.pressed_action.as_ref() == Some(&UiAction::OpenZipPackage(idx));
+                if rk > 0.01 && is_visible(row, clip) {
+                    dl.fill_rect(
+                        row,
+                        alpha_scale(if pressed { pal.layer_hover } else { card_bg }, rk),
+                    );
+                    dl.fill_rect(
+                        Rect::new(
+                            row.x,
+                            row.y + row.h - (1.0 * dp).max(1.0),
+                            row.w,
+                            (1.0 * dp).max(1.0),
+                        ),
+                        alpha_scale(pal.border_subtle, rk),
+                    );
+                    let isz = (18.0 * dp).round();
+                    draw_icon(
+                        dl,
+                        CarbonIcon::Install,
+                        row.x + 14.0 * dp,
+                        row.y + ((row.h - isz) * 0.5).round(),
+                        isz,
+                        alpha_scale(pal.link_primary, rk),
+                    );
+
+                    let tag_w = (68.0 * dp).round();
+                    let tag_h = (22.0 * dp).round();
+                    draw_carbon_tag(
+                        dl,
+                        Rect::new(
+                            row.x + row.w - tag_w - 14.0 * dp,
+                            row.y + 12.0 * dp,
+                            tag_w,
+                            tag_h,
+                        ),
+                        "INSTALL",
+                        alpha_scale(pal.interactive, rk),
+                        alpha_scale(pal.text_on_color, rk),
+                        dp,
+                    );
+
+                    let mb = item.size_bytes as f64 / 1_048_576.0;
+                    let size_str = if mb >= 0.1 {
+                        format!("{mb:.2} MB")
+                    } else {
+                        format!("{} KB", (item.size_bytes / 1024).max(1))
+                    };
+                    let sz_w =
+                        measure_text(&size_str, FontFace::PlexMonoRegular, (11.0 * dp).round());
+                    dl.draw_text(
+                        &size_str,
+                        row.x + row.w - sz_w - 14.0 * dp,
+                        row.y + 42.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        alpha_scale(pal.text_secondary, rk),
+                    );
+
+                    let name_w = (row.w - tag_w - 72.0 * dp).max(80.0);
+                    dl.draw_text(
+                        &truncate_to_width(
+                            &item.name,
+                            FontFace::PlexSansMedium,
+                            (14.0 * dp).round(),
+                            name_w,
+                        ),
+                        row.x + 44.0 * dp,
+                        row.y + 13.0 * dp,
+                        FontFace::PlexSansMedium,
+                        (14.0 * dp).round(),
+                        alpha_scale(pal.text_primary, rk),
+                    );
+                    dl.draw_text(
+                        &truncate_to_width(
+                            &item.path,
+                            FontFace::PlexMonoRegular,
+                            (11.0 * dp).round(),
+                            name_w,
+                        ),
+                        row.x + 44.0 * dp,
+                        row.y + 39.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        alpha_scale(pal.text_helper, rk),
+                    );
+                    hits.push((clip_rect(row, clip), UiAction::OpenZipPackage(idx)));
+                }
+                y += row_h;
+            }
         }
     }
 

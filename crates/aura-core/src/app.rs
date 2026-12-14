@@ -287,7 +287,7 @@ impl AuraApp {
             hub_projects: default_hub_projects(),
             hub_synced_online: false,
             installer_local_expanded: true,
-            installer_hub_expanded: true,
+            installer_hub_expanded: false,
             installer_templates_expanded: false,
             root_schema: SettingSchema::simulated_demo(),
             runtime_state: RuntimeControlState::simulated(),
@@ -1815,23 +1815,23 @@ mod tests {
     fn installer_sections_expand_collapse_with_templates_at_bottom() {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
         app.switch_tab(NavTab::Rescue);
+        assert!(!app.installer_hub_expanded);
         assert!(app.installer_local_expanded);
-        assert!(app.installer_hub_expanded);
         assert!(!app.installer_templates_expanded);
 
         let _ = app.render_display_list();
-        let local_y = app
-            .hit_regions
-            .iter()
-            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::LocalPackages))
-            .expect("Local Packages accordion header")
-            .0
-            .y;
         let hub_y = app
             .hit_regions
             .iter()
             .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::OnlineHub))
             .expect("Online Hub accordion header")
+            .0
+            .y;
+        let local_y = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::LocalPackages))
+            .expect("Local Packages accordion header")
             .0
             .y;
         let tpl_rect = app
@@ -1840,8 +1840,8 @@ mod tests {
             .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::Templates))
             .expect("Templates accordion header")
             .0;
-        assert!(local_y < hub_y);
-        assert!(hub_y < tpl_rect.y);
+        assert!(hub_y < local_y);
+        assert!(local_y < tpl_rect.y);
 
         // Expand Templates section via tap
         app.handle_event(InputEvent::TouchUp {
@@ -1851,19 +1851,19 @@ mod tests {
         assert!(app.installer_templates_expanded);
         assert!(app.render_into_cached().is_some());
 
-        // Collapse Local Packages & Online Hub via tap
+        // Expand Online Hub & collapse Local Packages via tap
         let _ = app.render_display_list();
-        let local_rect = app
+        let hub_rect = app
             .hit_regions
             .iter()
-            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::LocalPackages))
+            .find(|(_, a)| *a == UiAction::ToggleInstallerSection(InstallerSection::OnlineHub))
             .unwrap()
             .0;
         app.handle_event(InputEvent::TouchUp {
-            x: (local_rect.x + local_rect.w * 0.5) as i32,
-            y: (local_rect.y + local_rect.h * 0.5) as i32,
+            x: (hub_rect.x + hub_rect.w * 0.25) as i32,
+            y: (hub_rect.y + hub_rect.h * 0.5) as i32,
         });
-        assert!(!app.installer_local_expanded);
+        assert!(app.installer_hub_expanded);
     }
 
     #[test]
