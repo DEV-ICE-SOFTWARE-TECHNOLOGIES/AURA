@@ -112,7 +112,7 @@ jobs:
           tag = os.environ["RELEASE_TAG"]
           vcode = os.environ["RELEASE_VCODE"]
           stage = Path("packaging/flashable-zip")
-          out_zip = Path("dist/AURA-Universal-Installer-arm64.zip")
+          out_zip = Path(f"dist/AURA-{tag}.zip")
           lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "aura"}
 
@@ -140,7 +140,7 @@ jobs:
 
           print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes) for {tag}")
           PY
-          (cd dist && sha256sum AURA-Universal-Installer-arm64.zip aura-arm64 > SHA256SUMS.txt)
+          (cd dist && sha256sum "AURA-${RELEASE_TAG}.zip" aura-arm64 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Update CHANGELOG.md & Prepare Combined Release Notes
@@ -256,7 +256,7 @@ jobs:
         run: |
           RELEASE_SHA=$(git rev-parse HEAD)
           gh release create "$RELEASE_TAG" \
-            "dist/AURA-Universal-Installer-arm64.zip" \
+            "dist/AURA-${RELEASE_TAG}.zip" \
             "dist/aura-arm64" \
             "dist/SHA256SUMS.txt" \
             --target "${RELEASE_SHA}" \
