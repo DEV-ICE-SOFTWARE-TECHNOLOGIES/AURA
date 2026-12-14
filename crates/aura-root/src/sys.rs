@@ -1,0 +1,483 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::RwLock;
+
+use crate::error::{RootError, RootResult};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        self.status == 0
+    }
+
+    pub fn ok(stdout: impl Into<String>) -> Self {
+        Self {
+            status: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
+    }
+
+    pub fn err(status: i32, stderr: impl Into<String>) -> Self {
+        Self {
+            status,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
+}
+
+pub trait CommandRunner: Send + Sync {
+    fn run(&self, program: &str, args: &[&str]) -> RootResult<CommandOutput>;
+}
+
+pub trait FsOps: Send + Sync {
+    fn read_bytes(&self, path: &Path) -> RootResult<Vec<u8>>;
+    fn read_to_string(&self, path: &Path) -> RootResult<String>;
+    fn write_bytes(&self, path: &Path, data: &[u8]) -> RootResult<()>;
+    fn write_string(&self, path: &Path, data: &str) -> RootResult<()>;
+    fn exists(&self, path: &Path) -> bool;
+    fn is_file(&self, path: &Path) -> bool;
+    fn is_dir(&self, path: &Path) -> bool;
+    fn create_dir_all(&self, path: &Path) -> RootResult<()>;
+    fn remove_file(&self, path: &Path) -> RootResult<()>;
+    fn remove_dir_all(&self, path: &Path) -> RootResult<()>;
+    fn read_dir_names(&self, path: &Path) -> RootResult<Vec<String>>;
+    fn set_permissions_mode(&self, path: &Path, mode: u32) -> RootResult<()>;
+    fn get_permissions_mode(&self, path: &Path) -> RootResult<u32>;
+}
+
+pub trait SysEnv: CommandRunner + FsOps {}
+impl<T: CommandRunner + FsOps + ?Sized> SysEnv for T {}
+
+/// Real OS implementation for Android / Linux / host execution.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealSys;
+
+impl CommandRunner for RealSys {
+    fn run(&self, program: &str, args: &[&str]) -> RootResult<CommandOutput> {
+        let out = Command::new(program).args(args).output()?;
+        Ok(CommandOutput {
+            status: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
+impl FsOps for RealSys {
+    fn read_bytes(&self, path: &Path) -> RootResult<Vec<u8>> {
+        Ok(fs::read(path)?)
+    }
+
+    fn read_to_string(&self, path: &Path) -> RootResult<String> {
+        Ok(fs::read_to_string(path)?)
+    }
+
+    fn write_bytes(&self, path: &Path, data: &[u8]) -> RootResult<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, data)?;
+        Ok(())
+    }
+
+    fn write_string(&self, path: &Path, data: &str) -> RootResult<()> {
+        self.write_bytes(path, data.as_bytes())
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    fn create_dir_all(&self, path: &Path) -> RootResult<()> {
+        Ok(fs::create_dir_all(path)?)
+    }
+
+    fn remove_file(&self, path: &Path) -> RootResult<()> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(RootError::Io(e)),
+        }
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> RootResult<()> {
+        match fs::remove_dir_all(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(RootError::Io(e)),
+        }
+    }
+
+    fn read_dir_names(&self, path: &Path) -> RootResult<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn set_permissions_mode(&self, path: &Path, mode: u32) -> RootResult<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = fs::Permissions::from_mode(mode);
+            fs::set_permissions(path, perms)?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+        }
+        Ok(())
+    }
+
+    fn get_permissions_mode(&self, path: &Path) -> RootResult<u32> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(path)?;
+            Ok(meta.permissions().mode() & 0o7777)
+        }
+        #[cfg(not(unix))]
+        {
+            if !path.exists() {
+                return Err(RootError::NotFound(path.display().to_string()));
+            }
+            Ok(0o644)
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct MockState {
+    files: BTreeMap<String, Vec<u8>>,
+    dirs: BTreeSet<String>,
+    modes: BTreeMap<String, u32>,
+    commands: BTreeMap<(String, Vec<String>), CommandOutput>,
+    invocations: Vec<(String, Vec<String>)>,
+}
+
+/// Deterministic in-memory filesystem & command runner for cross-platform tests.
+#[derive(Debug, Default)]
+pub struct MockSys {
+    state: RwLock<MockState>,
+}
+
+impl MockSys {
+    pub fn new() -> Self {
+        let sys = Self::default();
+        sys.ensure_dir_locked("/");
+        sys
+    }
+
+    fn normalize(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        let mut parts = Vec::new();
+        let leading_slash = raw.starts_with('/');
+        for seg in raw.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                parts.pop();
+            } else {
+                parts.push(seg);
+            }
+        }
+        if parts.is_empty() {
+            if leading_slash {
+                "/".to_string()
+            } else {
+                ".".to_string()
+            }
+        } else if leading_slash {
+            format!("/{}", parts.join("/"))
+        } else {
+            parts.join("/")
+        }
+    }
+
+    fn ensure_dir_locked(&self, norm: &str) {
+        let mut state = self.state.write().expect("mock lock poisoned");
+        Self::insert_dir_ancestors(&mut state.dirs, norm);
+    }
+
+    fn insert_dir_ancestors(dirs: &mut BTreeSet<String>, norm: &str) {
+        dirs.insert("/".to_string());
+        if norm == "/" || norm == "." {
+            return;
+        }
+        let mut cur = if norm.starts_with('/') {
+            String::new()
+        } else {
+            String::from(".")
+        };
+        for seg in norm.trim_start_matches('/').split('/') {
+            if seg.is_empty() {
+                continue;
+            }
+            if cur.is_empty() {
+                cur = format!("/{seg}");
+            } else if cur == "." {
+                cur = seg.to_string();
+            } else {
+                cur = format!("{cur}/{seg}");
+            }
+            dirs.insert(cur.clone());
+        }
+    }
+
+    pub fn with_file(self, path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Self {
+        let _ = self.write_bytes(path.as_ref(), data.as_ref());
+        self
+    }
+
+    pub fn with_dir(self, path: impl AsRef<Path>) -> Self {
+        let _ = self.create_dir_all(path.as_ref());
+        self
+    }
+
+    pub fn with_command(
+        self,
+        program: impl Into<String>,
+        args: &[&str],
+        output: CommandOutput,
+    ) -> Self {
+        self.set_command(program, args, output);
+        self
+    }
+
+    pub fn set_command(&self, program: impl Into<String>, args: &[&str], output: CommandOutput) {
+        let mut state = self.state.write().expect("mock lock poisoned");
+        let key = (
+            program.into(),
+            args.iter().map(|s| (*s).to_string()).collect(),
+        );
+        state.commands.insert(key, output);
+    }
+
+    pub fn invocations(&self) -> Vec<(String, Vec<String>)> {
+        self.state
+            .read()
+            .expect("mock lock poisoned")
+            .invocations
+            .clone()
+    }
+
+    pub fn was_invoked(&self, program: &str, args: &[&str]) -> bool {
+        let target: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        self.state
+            .read()
+            .expect("mock lock poisoned")
+            .invocations
+            .iter()
+            .any(|(p, a)| p == program && a == &target)
+    }
+}
+
+impl CommandRunner for MockSys {
+    fn run(&self, program: &str, args: &[&str]) -> RootResult<CommandOutput> {
+        let args_vec: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let mut state = self.state.write().expect("mock lock poisoned");
+        state
+            .invocations
+            .push((program.to_string(), args_vec.clone()));
+        if let Some(out) = state.commands.get(&(program.to_string(), args_vec)) {
+            return Ok(out.clone());
+        }
+        // Fallback: if command program exists as wildcard with empty args
+        if let Some(out) = state.commands.get(&(program.to_string(), Vec::new()))
+            && args.is_empty()
+        {
+            return Ok(out.clone());
+        }
+        Ok(CommandOutput::err(
+            127,
+            format!("mock command not stubbed: {program} {}", args.join(" ")),
+        ))
+    }
+}
+
+impl FsOps for MockSys {
+    fn read_bytes(&self, path: &Path) -> RootResult<Vec<u8>> {
+        let norm = Self::normalize(path);
+        let state = self.state.read().expect("mock lock poisoned");
+        state
+            .files
+            .get(&norm)
+            .cloned()
+            .ok_or(RootError::NotFound(norm))
+    }
+
+    fn read_to_string(&self, path: &Path) -> RootResult<String> {
+        let bytes = self.read_bytes(path)?;
+        String::from_utf8(bytes)
+            .map_err(|e| RootError::Io(std::io::Error::new(ErrorKind::InvalidData, e)))
+    }
+
+    fn write_bytes(&self, path: &Path, data: &[u8]) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        let mut state = self.state.write().expect("mock lock poisoned");
+        if let Some(parent) = Path::new(&norm).parent() {
+            let p_norm = Self::normalize(parent);
+            if !p_norm.is_empty() {
+                Self::insert_dir_ancestors(&mut state.dirs, &p_norm);
+            }
+        }
+        state.files.insert(norm.clone(), data.to_vec());
+        state.modes.entry(norm).or_insert(0o644);
+        Ok(())
+    }
+
+    fn write_string(&self, path: &Path, data: &str) -> RootResult<()> {
+        self.write_bytes(path, data.as_bytes())
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        let norm = Self::normalize(path);
+        let state = self.state.read().expect("mock lock poisoned");
+        state.files.contains_key(&norm) || state.dirs.contains(&norm)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        let norm = Self::normalize(path);
+        self.state
+            .read()
+            .expect("mock lock poisoned")
+            .files
+            .contains_key(&norm)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        let norm = Self::normalize(path);
+        self.state
+            .read()
+            .expect("mock lock poisoned")
+            .dirs
+            .contains(&norm)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        self.ensure_dir_locked(&norm);
+        Ok(())
+    }
+
+    fn remove_file(&self, path: &Path) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        let mut state = self.state.write().expect("mock lock poisoned");
+        state.files.remove(&norm);
+        state.modes.remove(&norm);
+        Ok(())
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        let prefix = if norm == "/" {
+            "/".to_string()
+        } else {
+            format!("{norm}/")
+        };
+        let mut state = self.state.write().expect("mock lock poisoned");
+        state
+            .files
+            .retain(|k, _| k != &norm && !k.starts_with(&prefix));
+        state
+            .modes
+            .retain(|k, _| k != &norm && !k.starts_with(&prefix));
+        state.dirs.retain(|k| k != &norm && !k.starts_with(&prefix));
+        Ok(())
+    }
+
+    fn read_dir_names(&self, path: &Path) -> RootResult<Vec<String>> {
+        let norm = Self::normalize(path);
+        let state = self.state.read().expect("mock lock poisoned");
+        if !state.dirs.contains(&norm) {
+            return Err(RootError::NotFound(norm));
+        }
+        let prefix = if norm == "/" {
+            "/".to_string()
+        } else {
+            format!("{norm}/")
+        };
+        let mut children = BTreeSet::new();
+        for f in state.files.keys() {
+            if let Some(rest) = f.strip_prefix(&prefix)
+                && let Some(first) = rest.split('/').next()
+                && !first.is_empty()
+            {
+                children.insert(first.to_string());
+            }
+        }
+        for d in &state.dirs {
+            if let Some(rest) = d.strip_prefix(&prefix)
+                && let Some(first) = rest.split('/').next()
+                && !first.is_empty()
+            {
+                children.insert(first.to_string());
+            }
+        }
+        Ok(children.into_iter().collect())
+    }
+
+    fn set_permissions_mode(&self, path: &Path, mode: u32) -> RootResult<()> {
+        let norm = Self::normalize(path);
+        let mut state = self.state.write().expect("mock lock poisoned");
+        if !state.files.contains_key(&norm) && !state.dirs.contains(&norm) {
+            return Err(RootError::NotFound(norm));
+        }
+        state.modes.insert(norm, mode & 0o7777);
+        Ok(())
+    }
+
+    fn get_permissions_mode(&self, path: &Path) -> RootResult<u32> {
+        let norm = Self::normalize(path);
+        let state = self.state.read().expect("mock lock poisoned");
+        state
+            .modes
+            .get(&norm)
+            .copied()
+            .ok_or(RootError::NotFound(norm))
+    }
+}
+
+/// Recursively copies a directory tree using `FsOps`.
+pub fn copy_dir_recursive(sys: &dyn FsOps, src: &Path, dst: &Path) -> RootResult<()> {
+    sys.create_dir_all(dst)?;
+    for name in sys.read_dir_names(src)? {
+        let src_child = PathBuf::from(src).join(&name);
+        let dst_child = PathBuf::from(dst).join(&name);
+        if sys.is_dir(&src_child) {
+            copy_dir_recursive(sys, &src_child, &dst_child)?;
+        } else if sys.is_file(&src_child) {
+            let data = sys.read_bytes(&src_child)?;
+            sys.write_bytes(&dst_child, &data)?;
+            if let Ok(mode) = sys.get_permissions_mode(&src_child) {
+                let _ = sys.set_permissions_mode(&dst_child, mode);
+            }
+        }
+    }
+    Ok(())
+}

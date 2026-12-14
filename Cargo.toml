@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/aura-core",
     "crates/aura-pkg",
+    "crates/aura-root",
     "crates/aura-platform",
     "crates/aura-cli",
     "crates/aura-wasm",

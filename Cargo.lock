@@ -81,6 +81,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aura-root"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aura-core",
+ "aura-pkg",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "aura-wasm"
 version = "0.1.0-alpha.1"
 dependencies = [

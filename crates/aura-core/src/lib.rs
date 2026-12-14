@@ -16,6 +16,7 @@ pub mod motion;
 pub mod registry;
 pub mod renderer;
 pub mod schema;
+pub mod settings;
 pub mod telemetry;
 pub mod theme;
 pub mod typography;
@@ -37,6 +38,12 @@ pub use registry::{
 pub use renderer::{render_shell, render_shell_to_display_list};
 pub use schema::{
     CompatRequirements, PackageKind, PageKind, WizardItem, WizardManifest, WizardPage,
+};
+pub use settings::{
+    AppEntry, AppListMode, BadgeTone, ExecutionContext, KpmModuleInfo, RebootRequirement,
+    RootCapabilities, RootFamily, RootVariant, SETTINGS_SCHEMA_VERSION, SelectOption,
+    SettingApplyResult, SettingAvailability, SettingControl, SettingGroup, SettingItem,
+    SettingSchema, SettingValue,
 };
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use theme::{Palette, Rgba, ThemeId, ibm};
