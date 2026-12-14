@@ -28,7 +28,7 @@ if [ "$BOOTMODE" = "true" ] && [ -d /data/adb ]; then
   chmod 0755 "$RUN_BIN"
 
   LOG_FILE="$WORK_DIR/aura_takeover_install.log"
-  ui_print "- Running atomic AURA Full-Takeover (dev.ice.aura -> aura)..."
+  ui_print "- Installing AURA Runtime & Companion (existing root manager preserved)..."
 
   PIN_ARG=""
   if [ -f "$MODPATH/system/app/AuraTrigger/trigger.cert.sha256" ]; then
@@ -59,10 +59,22 @@ if [ "$BOOTMODE" = "true" ] && [ -d /data/adb ]; then
   rm -f "$RUN_BIN"
 
   if [ "$TAKEOVER_RC" -ne 0 ]; then
-    ui_print "! AURA takeover rolled back safely (code $TAKEOVER_RC)."
-    ui_print "! Existing root manager & modules were preserved."
+    ui_print "! AURA staging check exited with code $TAKEOVER_RC."
+    ui_print "- Existing root manager & modules were preserved."
   else
-    ui_print "- AURA takeover & 4-gate self-test passed."
+    ui_print "- AURA runtime & 4-gate self-test passed."
+  fi
+
+  # Install AuraTrigger companion APK cleanly so AURA appears in Launcher immediately
+  TRIGGER_SRC="/data/adb/modules/aura/system/app/AuraTrigger/AuraTrigger.apk"
+  [ -f "$TRIGGER_SRC" ] || TRIGGER_SRC="$MODPATH/system/app/AuraTrigger/AuraTrigger.apk"
+  if [ -f "$TRIGGER_SRC" ]; then
+    cp -f "$TRIGGER_SRC" /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+    chmod 0644 /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+    if pm install -r /data/local/tmp/AuraTrigger.apk >/dev/null 2>&1; then
+      ui_print "- Installed AURA Launcher companion (dev.ice.aura.trigger)"
+    fi
+    rm -f /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
   fi
 fi
 

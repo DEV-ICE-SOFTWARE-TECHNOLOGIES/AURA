@@ -36,7 +36,7 @@ fn print_usage() {
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
          aura daemon [--socket <path>] [--trigger-cert-sha256 <hex>] [--once]\n  \
-         aura takeover [--source <dir>] [--dry-run] [--json] [--socket <path>] [--trigger-cert-sha256 <hex>]\n  \
+         aura takeover [--source <dir>] [--dry-run] [--json] [--replace-legacy-managers] [--socket <path>] [--trigger-cert-sha256 <hex>]\n  \
          aura root <status|schema|apply|modules|legacy|self-test|snapshots|boot-guard|boot-inspect|boot-patch|open-gui|ping> [options]\n  \
          aura version",
         env!("CARGO_PKG_VERSION")
@@ -1031,6 +1031,7 @@ fn cmd_takeover(args: &[String]) -> Result<(), String> {
     let mut socket_path = PathBuf::from(AURAD_SOCKET_PATH);
     let mut trigger_cert_pin: Option<String> = None;
     let mut recovery = false;
+    let mut remove_legacy_managers = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1042,6 +1043,7 @@ fn cmd_takeover(args: &[String]) -> Result<(), String> {
             "--dry-run" => dry_run = true,
             "--json" => json_out = true,
             "--recovery" => recovery = true,
+            "--replace-legacy-managers" | "--sole-manager" => remove_legacy_managers = true,
             "--socket" => {
                 i += 1;
                 socket_path = PathBuf::from(args.get(i).ok_or("--socket requires a path")?);
@@ -1068,6 +1070,7 @@ fn cmd_takeover(args: &[String]) -> Result<(), String> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pinned_trigger_cert_sha256: trigger_cert_pin.clone(),
         context: detect_cli_context(recovery),
+        remove_legacy_managers,
     };
     let mut ctrl = LiveDaemonControl::new(&socket_path);
     ctrl.trigger_cert_pin = trigger_cert_pin;

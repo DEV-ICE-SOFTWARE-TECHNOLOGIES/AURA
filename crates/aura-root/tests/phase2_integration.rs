@@ -134,6 +134,7 @@ fn default_cfg(cert_pin: String) -> TakeoverConfig {
         version: "0.1.0-alpha.1".into(),
         pinned_trigger_cert_sha256: Some(cert_pin),
         context: ExecutionContext::BootedAndroid,
+        remove_legacy_managers: false,
     }
 }
 
@@ -141,7 +142,8 @@ fn default_cfg(cert_pin: String) -> TakeoverConfig {
 fn takeover_happy_path_migrates_legacy_aura_passes_4_gates_and_cleans_legacy_managers() {
     let (sys, cert_pin) = build_magisk_takeover_fixture(true);
     let ctrl = StubDaemonControl::default();
-    let cfg = default_cfg(cert_pin.clone());
+    let mut cfg = default_cfg(cert_pin.clone());
+    cfg.remove_legacy_managers = true;
 
     let report = run_takeover(&sys, &cfg, &ctrl).unwrap();
     assert!(report.succeeded);
@@ -361,4 +363,25 @@ fn rollback_triggered_when_phase_4_daemon_restart_fails() {
     assert!(report.rolled_back);
     assert!(report.self_test.is_none());
     assert_rolled_back_cleanly(&sys, true);
+}
+
+#[test]
+fn takeover_default_preserves_legacy_managers_unless_opted_in() {
+    let (sys, cert_pin) = build_magisk_takeover_fixture(true);
+    let ctrl = StubDaemonControl::default();
+    let cfg = default_cfg(cert_pin);
+    assert!(!cfg.remove_legacy_managers);
+
+    let report = run_takeover(&sys, &cfg, &ctrl).unwrap();
+    assert!(report.succeeded);
+    assert!(!report.rolled_back);
+    assert!(
+        report.removed_legacy_managers.is_empty(),
+        "default takeover must preserve existing root managers unless opted in"
+    );
+    assert!(!report.magisk_stub_suppressed);
+
+    let state_json = sys.read_to_string(Path::new(AURAD_STATE_PATH)).unwrap();
+    let state: aura_root::TakeoverState = serde_json::from_str(&state_json).unwrap();
+    assert!(!state.sole_manager);
 }

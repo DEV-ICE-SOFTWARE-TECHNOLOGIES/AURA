@@ -370,6 +370,7 @@ impl DaemonState {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     pinned_trigger_cert_sha256: self.auth_config.pinned_cert_sha256.clone(),
                     context: self.context,
+                    remove_legacy_managers: false,
                 };
                 let ctrl = LiveDaemonControl::new(&self.socket_path);
                 match run_takeover(sys, &cfg, &ctrl) {

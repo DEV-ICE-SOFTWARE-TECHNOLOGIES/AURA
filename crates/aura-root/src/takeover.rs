@@ -37,6 +37,8 @@ pub struct TakeoverConfig {
     pub version: String,
     pub pinned_trigger_cert_sha256: Option<String>,
     pub context: ExecutionContext,
+    /// Must be explicitly opted in (`--replace-legacy-managers`) to uninstall existing root manager APKs.
+    pub remove_legacy_managers: bool,
 }
 
 impl Default for TakeoverConfig {
@@ -50,6 +52,7 @@ impl Default for TakeoverConfig {
             version: "0.1.0-alpha.1".to_string(),
             pinned_trigger_cert_sha256: None,
             context: ExecutionContext::BootedAndroid,
+            remove_legacy_managers: false,
         }
     }
 }
@@ -584,6 +587,10 @@ pub fn run_takeover(
         let _ = sys.remove_dir_all(Path::new(LEGACY_AURA_MODULE_DIR));
     }
 
+    if cfg.context == ExecutionContext::BootedAndroid {
+        install_trigger_apk_best_effort(sys, &live_dir.join(AURA_TRIGGER_APK_REL));
+    }
+
     // Phase 4: aurad Start / Hot-Reload
     let live_bin = live_dir.join(AURA_BIN_REL);
     if let Err(err) = daemon_ctrl.restart_and_wait_daemon(sys, &live_bin) {
@@ -634,16 +641,20 @@ pub fn run_takeover(
         });
     }
 
-    // Phase 6: Legacy Manager Cleanup, Magisk Stub Suppression & Takeover Receipt
+    // Phase 6: Opt-in Legacy Manager Cleanup, Magisk Stub Suppression & Takeover Receipt
     let mut removed_legacy_managers = Vec::new();
-    for entry in &legacy_managers {
-        uninstall_legacy_manager(sys, entry)?;
-        removed_legacy_managers.push(entry.package_name.clone());
-    }
+    let magisk_stub_suppressed = if cfg.remove_legacy_managers {
+        for entry in &legacy_managers {
+            uninstall_legacy_manager(sys, entry)?;
+            removed_legacy_managers.push(entry.package_name.clone());
+        }
 
-    let magisk_stub_suppressed = if caps.family == Some(RootFamily::Magisk) {
-        suppress_magisk_stub_deployment(sys)?;
-        true
+        if caps.family == Some(RootFamily::Magisk) {
+            suppress_magisk_stub_deployment(sys)?;
+            true
+        } else {
+            false
+        }
     } else {
         false
     };
@@ -658,7 +669,7 @@ pub fn run_takeover(
         snapshot_id: snapshot_id.clone(),
         removed_legacy_managers: removed_legacy_managers.clone(),
         magisk_stub_suppressed,
-        sole_manager: true,
+        sole_manager: cfg.remove_legacy_managers,
     };
     sys.create_dir_all(Path::new(AURAD_DIR))?;
     let _ = sys.set_permissions_mode(Path::new(AURAD_DIR), 0o750);
@@ -680,6 +691,24 @@ pub fn run_takeover(
         magisk_stub_suppressed,
         error: None,
     })
+}
+
+fn install_trigger_apk_best_effort(sys: &dyn SysEnv, apk_path: &Path) {
+    let Ok(bytes) = sys.read_bytes(apk_path) else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    let tmp_apk = Path::new("/data/local/tmp/aura_trigger_install.apk");
+    if sys.write_bytes(tmp_apk, &bytes).is_ok() {
+        let _ = sys.set_permissions_mode(tmp_apk, 0o644);
+        let _ = sys.run(
+            "pm",
+            &["install", "-r", "/data/local/tmp/aura_trigger_install.apk"],
+        );
+        let _ = sys.remove_file(tmp_apk);
+    }
 }
 
 fn stage_canonical_module(

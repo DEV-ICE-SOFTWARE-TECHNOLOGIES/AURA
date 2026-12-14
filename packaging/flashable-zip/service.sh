@@ -29,6 +29,12 @@ if [ -x "$AURA_BIN" ]; then
       if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
         "$AURA_BIN" root boot-guard boot-completed >/dev/null 2>&1 || true
         rm -f /data/adb/aura/safe_mode.active 2>/dev/null || true
+        if ! pm path dev.ice.aura.trigger >/dev/null 2>&1 && [ -f "$MODDIR/system/app/AuraTrigger/AuraTrigger.apk" ]; then
+          cp -f "$MODDIR/system/app/AuraTrigger/AuraTrigger.apk" /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+          chmod 0644 /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+          pm install -r /data/local/tmp/AuraTrigger.apk >/dev/null 2>&1 || true
+          rm -f /data/local/tmp/AuraTrigger.apk 2>/dev/null || true
+        fi
         break
       fi
       TRIES=$((TRIES + 1))
