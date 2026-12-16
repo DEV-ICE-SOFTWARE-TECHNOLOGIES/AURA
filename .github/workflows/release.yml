@@ -59,6 +59,7 @@ jobs:
           PREV_TAG=$(git tag -l "V*" --sort=-creatordate | head -n 1 || true)
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "vcode=${VCODE}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=AURA-${TAG}.zip" >> "$GITHUB_OUTPUT"
           echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           echo "[release] Next version: ${TAG} (versionCode=${VCODE}, prev=${PREV_TAG:-none})"
 
@@ -97,6 +98,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
           RELEASE_VCODE: ${{ steps.ver.outputs.vcode }}
+          RELEASE_ZIP_NAME: ${{ steps.ver.outputs.zip_name }}
         run: |
           sh -n packaging/flashable-zip/META-INF/com/google/android/update-binary
           sh -n packaging/flashable-zip/customize.sh
@@ -111,8 +113,9 @@ jobs:
 
           tag = os.environ["RELEASE_TAG"]
           vcode = os.environ["RELEASE_VCODE"]
+          zip_name = os.environ["RELEASE_ZIP_NAME"]
           stage = Path("packaging/flashable-zip")
-          out_zip = Path(f"dist/AURA-{tag}.zip")
+          out_zip = Path("dist") / zip_name
           lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "aura"}
 
@@ -140,7 +143,7 @@ jobs:
 
           print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes) for {tag}")
           PY
-          (cd dist && sha256sum "AURA-${RELEASE_TAG}.zip" aura-arm64 > SHA256SUMS.txt)
+          (cd dist && sha256sum "${RELEASE_ZIP_NAME}" aura-arm64 > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Update CHANGELOG.md & Prepare Combined Release Notes
@@ -253,10 +256,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_ZIP_NAME: ${{ steps.ver.outputs.zip_name }}
         run: |
           RELEASE_SHA=$(git rev-parse HEAD)
           gh release create "$RELEASE_TAG" \
-            "dist/AURA-${RELEASE_TAG}.zip" \
+            "dist/${RELEASE_ZIP_NAME}" \
             "dist/aura-arm64" \
             "dist/SHA256SUMS.txt" \
             --target "${RELEASE_SHA}" \
