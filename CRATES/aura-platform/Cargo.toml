@@ -1,0 +1,23 @@
+[package]
+name = "aura-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Platform backend traits, headless PNG renderer, Android SurfaceControl bridge, Linux evdev/FIFO input, and live telemetry for AURA"
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-su = { path = "../aura-su", default-features = false }
+ed25519-dalek.workspace = true
+hex.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+toml.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

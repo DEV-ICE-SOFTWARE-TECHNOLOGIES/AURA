@@ -1,0 +1,20 @@
+# Declarative "If This Then Kernel" Recipe: Gaming Bypass-Charging
+# Engages hardware bypass charging at >= 80% SoC and switches thermal profile.
+
+[[rules]]
+id = "gaming_bypass_charging_80"
+enabled = true
+cooldown_secs = 60
+
+[rules.trigger]
+kind = "battery_level"
+op = ">="
+percent = 80
+
+[[rules.actions]]
+kind = "sentinel_bypass_charging"
+enabled = true
+
+[[rules.actions]]
+kind = "sysfs_thermal_profile"
+profile = "sustained_gaming"

@@ -1,0 +1,11 @@
+[package]
+name = "aura-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AURA Linux capability prober, signed rootfs profiles, snapshot manager, 3 native modes, and AURA-in-Linux guest bridge"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

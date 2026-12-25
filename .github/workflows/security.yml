@@ -1,0 +1,125 @@
+name: AURA Security Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  security-audit:
+    name: RustSec, Policy, Zero-Blobs & Zero-Import WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify SECURITY.md & patched zip floor (>= 9.0.5)
+        run: |
+          test -f SECURITY.md
+          python3 - << 'PY'
+          import pathlib, tomllib
+          data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          zip_spec = data["workspace"]["dependencies"]["zip"]
+          ver = zip_spec["version"] if isinstance(zip_spec, dict) else str(zip_spec)
+          parts = tuple(int(p) for p in ver.split(".")[:3])
+          assert parts >= (9, 0, 5), f"zip version {ver} must be >= 9.0.5"
+          print(f"[OK] SECURITY.md present, workspace zip = {ver}")
+          PY
+
+      - name: Enforce zero committed binary blobs or keystores
+        run: |
+          set -euo pipefail
+          BAD="$(git ls-files | grep -iE '\.(apk|so|ko|jks|keystore|pem|p12)$' || true)"
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Forbidden binary blobs/keystores committed to git:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "[OK] Zero forbidden binary blobs or keystores in git"
+
+      - name: Enforce CRATES/* vs KERNEL/aura-su-lkm/ license boundary
+        run: |
+          set -euo pipefail
+          BAD_C="$(git ls-files CRATES/ | grep -iE '\.(c|h|cc|cpp)$' || true)"
+          if [ -n "$BAD_C" ]; then
+            echo "ERROR: C/C++ sources forbidden under CRATES/:"
+            echo "$BAD_C"
+            exit 1
+          fi
+          for f in $(git ls-files 'KERNEL/aura-su-lkm/**/*.c' 'KERNEL/aura-su-lkm/**/*.h'); do
+            grep -q 'SPDX-License-Identifier: GPL-2.0-only' "$f" || {
+              echo "ERROR: Missing SPDX-License-Identifier: GPL-2.0-only in $f"
+              exit 1
+            }
+          done
+          echo "[OK] License boundary verified (CRATES Pure Rust / KERNEL GPL-2.0-only)"
+
+      - name: Enforce zero pre-release alpha version string leaks
+        run: |
+          set -euo pipefail
+          LEAKS="$(git grep -n -E '([0-9]-alpha(\.[0-9]+)?|ALPHA\.[0-9]+)' -- . ':!Cargo.lock' ':!CHANGELOG.md' ':!.github/workflows/security.yml' || true)"
+          if [ -n "$LEAKS" ]; then
+            echo "ERROR: Pre-release alpha version strings found (use clean release version; Magisk Alpha fork name is unaffected):"
+            echo "$LEAKS"
+            exit 1
+          fi
+          echo "[OK] Zero pre-release alpha version leaks"
+
+      - name: Install RustSec cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run RustSec vulnerability audit (Cargo.lock)
+        run: cargo audit
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify zero-import Pure-Rust WASM sandbox
+        run: |
+          cargo build --release -p aura-wasm --target wasm32-unknown-unknown
+          node -e "
+            const fs = require('fs');
+            const buf = fs.readFileSync('target/wasm32-unknown-unknown/release/aura_wasm.wasm');
+            const mod = new WebAssembly.Module(buf);
+            const imports = WebAssembly.Module.imports(mod);
+            console.log('[OK] aura_wasm.wasm bytes:', buf.length, 'imports:', imports.length);
+            if (imports.length !== 0) {
+              console.error('ERROR: unexpected WASM imports:', imports);
+              process.exit(1);
+            }
+          "
+
+  smoke-fuzz:
+    name: Continuous Smoke Fuzzing (uid=0 Parsers)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+      - name: Run 30s smoke fuzz per uid=0 parser target
+        run: |
+          for target in \
+            fuzz_liblp_super \
+            fuzz_boot_img_cpio \
+            fuzz_ota_payload_range \
+            fuzz_ipc_frame \
+            fuzz_vt_terminal \
+            fuzz_pkg_manifest
+          do
+            echo "=== Fuzzing ${target} (30s) ==="
+            cargo +nightly fuzz run --fuzz-dir FUZZ "${target}" -- -max_total_time=30
+          done

@@ -1,0 +1,2 @@
+# AURA Registry v1 — repo|name|template|tag|size_mb|zip_name|download_url|sha256_url|description
+DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA|AURA|runtime|V261231|2.7|AURA-V261231.zip|https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261231/AURA-V261231.zip|https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261231/SHA256SUMS.txt|AURA — All-in-One Universal Runtime for Android (Pure Rust, inspired by amarullz's AROMA Installer)

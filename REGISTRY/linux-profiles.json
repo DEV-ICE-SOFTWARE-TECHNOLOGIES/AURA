@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "id": "debian-arm64-dev",
+      "name": "Debian 13 ARM64 Dev",
+      "arch": "aarch64",
+      "init_system": "systemd",
+      "recommended_mode": "side_by_side",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/debian-arm64-dev.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "min_storage_mb": 4096
+    },
+    {
+      "id": "arch-arm-sway",
+      "name": "Arch ARM + Sway Wayland",
+      "arch": "aarch64",
+      "init_system": "systemd",
+      "recommended_mode": "seamless_soft_boot",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/arch-arm-sway.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "min_storage_mb": 6144
+    },
+    {
+      "id": "alpine-minimal",
+      "name": "Alpine ARM64 Minimal",
+      "arch": "aarch64",
+      "init_system": "openrc",
+      "recommended_mode": "side_by_side",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/alpine-arm64-minimal.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "min_storage_mb": 512
+    },
+    {
+      "id": "nixos-aarch64",
+      "name": "NixOS ARM64 Workstation",
+      "arch": "aarch64",
+      "init_system": "systemd",
+      "recommended_mode": "ab_slot_cold_boot",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/nixos-aarch64.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "min_storage_mb": 8192
+    },
+    {
+      "id": "ubuntu-2404-server",
+      "name": "Ubuntu 24.04 ARM64 Server",
+      "arch": "aarch64",
+      "init_system": "systemd",
+      "recommended_mode": "side_by_side",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/ubuntu-2404-server.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+      "min_storage_mb": 3072
+    },
+    {
+      "id": "void-arm64-musl",
+      "name": "Void Linux ARM64 musl",
+      "arch": "aarch64",
+      "init_system": "runit",
+      "recommended_mode": "side_by_side",
+      "rootfs_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest/download/void-arm64-musl.tar.zst",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+      "min_storage_mb": 1024
+    }
+  ]
+}

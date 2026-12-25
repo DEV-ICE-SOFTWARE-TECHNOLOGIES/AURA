@@ -1,0 +1,149 @@
+#!/sbin/sh
+# AURA Unified Root Manager & Runtime — Dual-Mode Lazy-Extraction Entry Point
+# Works cleanly in BOTH:
+#   - Booted Android (Magisk / KernelSU / APatch App -> BOOTMODE=true)
+#   - Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery -> BOOTMODE=false)
+#
+# STRICT LAZY-EXTRACTION INVARIANT:
+#   In Custom Recovery, NEVER blanket-unzip $ZIPFILE (AURA-OFFLINE-SETUP can bundle
+#   many root APKs/LKMs under payloads/). Extract ONLY system/bin/aura -> /tmp/aura-arm64
+#   and let Pure-Rust `aura setup --backend recovery --zip "$ZIPFILE"` stream-verify
+#   only the exact payload chosen by the user.
+
+umask 022
+OUTFD="$2"
+ZIPFILE="$3"
+MODID="aura"
+
+ui_print() {
+  if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+    printf 'ui_print %s\nui_print\n' "$1" > "/proc/self/fd/$OUTFD" 2>/dev/null && return 0
+  fi
+  printf '%s\n' "$1"
+}
+
+abort() {
+  ui_print "! $1"
+  exit 1
+}
+
+set_perm() {
+  chown "$2:$3" "$1" 2>/dev/null || true
+  chmod "$4" "$1" 2>/dev/null || true
+}
+
+set_perm_recursive() {
+  find "$1" -type d 2>/dev/null | while IFS= read -r d; do
+    chown "$2:$3" "$d" 2>/dev/null || true
+    chmod "$4" "$d" 2>/dev/null || true
+  done
+  find "$1" -type f 2>/dev/null | while IFS= read -r f; do
+    chown "$2:$3" "$f" 2>/dev/null || true
+    chmod "$5" "$f" 2>/dev/null || true
+  done
+}
+
+# Detect Booted Android vs Custom Recovery reliably
+case "$BOOTMODE" in
+  true|1)  BOOTMODE=true ;;
+  false|0) BOOTMODE=false ;;
+  *)
+    if (ps -A 2>/dev/null || ps 2>/dev/null) | grep -qE "zygote|surfaceflinger" \
+       || [ -n "$(pidof zygote zygote64 surfaceflinger 2>/dev/null)" ]; then
+      BOOTMODE=true
+    else
+      BOOTMODE=false
+    fi
+    ;;
+esac
+export BOOTMODE OUTFD ZIPFILE
+
+# ── Booted Android OS (Magisk / KernelSU / APatch) ─────────────────────────────
+if [ "$BOOTMODE" = "true" ]; then
+  if [ -f /data/adb/magisk/util_functions.sh ]; then
+    . /data/adb/magisk/util_functions.sh
+    install_module
+    exit $?
+  fi
+
+  # Fallback when flashed directly in Android without util_functions.sh:
+  # NEVER extract payloads/* — Pure-Rust `aura setup` streams them lazily from $ZIPFILE.
+  TMPDIR="/data/adb/aura/work/inst-$$"
+  if [ ! -d /data/adb ]; then
+    TMPDIR="/data/local/tmp/aura-inst-$$"
+  fi
+  rm -rf "$TMPDIR"
+  mkdir -p "$TMPDIR"
+  unzip -o "$ZIPFILE" -x 'payloads/*' -d "$TMPDIR" >/dev/null 2>&1 || abort "Failed to unpack runtime from $ZIPFILE"
+
+  MODPATH="/data/adb/modules_update/$MODID"
+  rm -rf "$MODPATH"
+  mkdir -p "$MODPATH"
+  cp -af "$TMPDIR/." "$MODPATH/"
+  export MODPATH TMPDIR
+  [ -f "$MODPATH/customize.sh" ] && . "$MODPATH/customize.sh"
+  rm -rf "$MODPATH/META-INF" 2>/dev/null || true
+  if [ -f "$MODPATH/remove" ]; then
+    # Module-free runtime selected: do not leave a stale /data/adb/modules/aura entry
+    rm -rf "$MODPATH"
+    if [ -d "/data/adb/modules/$MODID" ]; then
+      touch "/data/adb/modules/$MODID/remove" 2>/dev/null || true
+    fi
+  else
+    mkdir -p "/data/adb/modules/$MODID"
+    cp -f "$MODPATH/module.prop" "/data/adb/modules/$MODID/module.prop"
+    touch "/data/adb/modules/$MODID/update"
+    set_perm_recursive "$MODPATH" 0 0 0755 0644
+    chmod 0755 "$MODPATH/system/bin/aura" "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/action.sh" 2>/dev/null || true
+  fi
+  rm -rf "$TMPDIR"
+  exit 0
+fi
+
+# ── Custom Recovery (AERA / OrangeFox / TWRP / Lineage Recovery) ───────────────
+ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+ui_print "  DEV-ICE AURA — Kiosk Setup Wizard"
+ui_print "  Pure Rust ARM64 · Lazy-Extraction Mode"
+ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# Ensure /data is mounted if available so Setup Wizard can inspect free space & install to /data/adb/aura/
+if ! grep -q " /data " /proc/mounts 2>/dev/null; then
+  mount /data 2>/dev/null || true
+fi
+
+# STRICT LAZY-EXTRACTION: Extract ONLY system/bin/aura -> /tmp/aura-arm64 (never blanket unzip!)
+AURA_BIN="/tmp/aura-arm64"
+rm -f "$AURA_BIN"
+if ! unzip -p "$ZIPFILE" system/bin/aura > "$AURA_BIN" 2>/dev/null || [ ! -s "$AURA_BIN" ]; then
+  rm -f "$AURA_BIN"
+  unzip -o -j "$ZIPFILE" system/bin/aura -d /tmp >/dev/null 2>&1 || abort "Failed to extract system/bin/aura from $ZIPFILE"
+  mv -f /tmp/aura "$AURA_BIN" 2>/dev/null || true
+fi
+
+if [ ! -s "$AURA_BIN" ]; then
+  rm -f "$AURA_BIN"
+  abort "Missing system/bin/aura inside archive."
+fi
+chmod 0755 "$AURA_BIN"
+
+ui_print "- Extracted aura-arm64 lazily (payloads remain untouched inside ZIP)."
+ui_print "- Launching AURA 4-Step Kiosk Setup Wizard (DRM/KMS)..."
+
+(
+  unset LD_PRELOAD LD_LIBRARY_PATH CLASSPATH ASH_STANDALONE
+  export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
+  export AURA_SETUP_ZIP="$ZIPFILE"
+  export AURA_RECOVERY="1"
+  exec "$AURA_BIN" setup --backend recovery --zip "$ZIPFILE"
+) > /tmp/aura_setup_recovery.log 2>&1
+RC=$?
+
+rm -f "$AURA_BIN"
+
+if [ "$RC" -ne 0 ]; then
+  ui_print "! AURA Setup Wizard exited with code $RC (see /tmp/aura_setup_recovery.log)."
+else
+  ui_print "- AURA Setup Wizard completed cleanly."
+fi
+
+exit 0

@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA Wizard Studio — DEV-ICE AURA</title>
+  <meta name="description" content="Interactive visual designer and live IBM Carbon previewer for AURA aura-manifest.toml and aura-manifest.json packages (Systemless Modules, System Mods & Custom ROMs)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=4" />
+  <style>
+    .studio-wrap { padding: 48px 0 56px; min-height: calc(100vh - 48px); }
+    .studio-top {
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+      gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .studio-top h1 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); font-weight: 300; margin: 4px 0 0; }
+    .studio-grid {
+      display: grid;
+      grid-template-columns: minmax(290px, 350px) minmax(320px, 1fr) minmax(320px, 430px);
+      gap: 20px; align-items: start;
+    }
+    @media (max-width: 1180px) {
+      .studio-grid { grid-template-columns: 1fr 1fr; }
+      .studio-code-col { grid-column: 1 / -1; }
+    }
+    @media (max-width: 780px) { .studio-grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--surface-card); border: 1px solid var(--border); }
+    .panel__hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2);
+    }
+    .panel__body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .field label {
+      font-size: 0.74rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .field input, .field select, .field textarea {
+      width: 100%; min-width: 0;
+      background: var(--bg); color: var(--text-1); border: 1px solid var(--border);
+      border-bottom: 2px solid var(--border-strong); padding: 9px 11px;
+      font-family: "IBM Plex Sans", sans-serif; font-size: 0.88rem; outline: none;
+    }
+    .field input:focus, .field select:focus { border-bottom-color: var(--accent); }
+    .row-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+    .chip-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .mini-btn {
+      background: var(--layer-2); color: var(--text-1); border: 1px solid var(--border);
+      padding: 6px 10px; font-size: 0.74rem; font-family: "IBM Plex Mono", monospace; cursor: pointer;
+    }
+    .mini-btn:hover, .mini-btn.active { border-color: var(--accent); color: #fff; background: var(--accent); }
+    .mini-btn--danger:hover { border-color: #da1e28; background: #da1e28; }
+
+    .item-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 10px; background: var(--bg); border: 1px solid var(--border);
+      border-left: 3px solid transparent; cursor: pointer;
+    }
+    .item-row.active { border-left-color: var(--accent); background: var(--layer-2); }
+    .item-row small { color: var(--text-2); font-family: "IBM Plex Mono", monospace; font-size: 0.7rem; }
+
+    /* Live IBM Carbon Device Preview */
+    .preview-stage {
+      display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 20px 16px 24px;
+    }
+    .vp-bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .device-shell {
+      width: 344px; height: 640px; border: 2px solid var(--border-strong);
+      overflow: hidden; display: flex; flex-direction: column;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); transition: width 0.2s ease, height 0.2s ease;
+    }
+    .device-shell.fold { width: 450px; height: 540px; }
+    .device-shell.tablet { width: 100%; max-width: 560px; height: 390px; }
+
+    .aura-prev-top {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 14px; background: #161616; color: #f4f4f4; border-bottom: 1px solid #393939;
+      font-size: 0.82rem;
+    }
+    .aura-prev-steps {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 10px 12px 0;
+    }
+    .aura-prev-step {
+      padding: 7px 4px; font-family: "IBM Plex Mono", monospace; font-size: 0.62rem;
+      text-align: center; border-top: 3px solid transparent;
+    }
+    .aura-prev-body {
+      flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .aura-prev-card {
+      padding: 10px 12px; border-left: 3px solid #0f62fe;
+    }
+    .aura-prev-opt {
+      display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+      border-left: 3px solid transparent; cursor: pointer;
+    }
+    .aura-prev-ctl {
+      width: 16px; height: 16px; border: 1.6px solid currentColor;
+      display: grid; place-items: center; font-size: 10px; margin-top: 2px; flex-shrink: 0;
+    }
+    .aura-prev-ctl.radio { border-radius: 50%; }
+    .aura-prev-foot {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px;
+      border-top: 1px solid rgba(128,128,128,0.22);
+    }
+    .code-out {
+      margin: 0; padding: 16px; background: #0c0c0c; color: #f4f4f4;
+      font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; line-height: 1.55;
+      max-height: 600px; overflow: auto; white-space: pre;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#security">Security</a>
+      <a href="index.html#capabilities">Capabilities</a>
+      <a href="index.html#downloads">Downloads</a>
+      <a href="hub.html">Online Hub</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html" class="is-active">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <main class="studio-wrap">
+    <div class="container">
+      <div class="studio-top">
+        <div>
+          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">V261222+ · SCHEMA V2 · TOML &amp; JSON AUTHORING · IBM CARBON v11</span>
+          <h1>AURA Wizard Studio</h1>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="cds-btn cds-btn--secondary" type="button" id="btnCopyManifest">Copy Manifest</button>
+          <button class="cds-btn cds-btn--primary" type="button" id="btnDownloadManifest">Download aura-manifest.toml &darr;</button>
+        </div>
+      </div>
+
+      <div class="studio-grid">
+        <!-- Column 1: Package & Option Editor -->
+        <section class="panel">
+          <div class="panel__hdr">
+            <span>01 / Package Definition</span>
+            <span class="mono">SCHEMA V2</span>
+          </div>
+          <div class="panel__body">
+            <div class="field">
+              <label>Starter Preset</label>
+              <div class="chip-actions">
+                <button class="mini-btn active" type="button" data-preset="module">Systemless Module</button>
+                <button class="mini-btn" type="button" data-preset="mod">Mod Pack</button>
+                <button class="mini-btn" type="button" data-preset="rom">Custom ROM</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="fName">Package Name</label>
+              <input id="fName" type="text" />
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="fId">Package ID</label>
+                <input id="fId" type="text" />
+              </div>
+              <div class="field">
+                <label for="fVer">Version</label>
+                <input id="fVer" type="text" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="fKind">Package Kind</label>
+                <select id="fKind">
+                  <option value="systemless-module">systemless-module</option>
+                  <option value="system-mod">system-mod</option>
+                  <option value="custom-rom">custom-rom</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="fTheme">Default IBM Theme</label>
+                <select id="fTheme">
+                  <option value="gray100">Gray 100</option>
+                  <option value="gray90">Gray 90</option>
+                  <option value="gray10">Gray 10</option>
+                  <option value="white">White</option>
+                </select>
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="fMinApi">Min API Level</label>
+                <input id="fMinApi" type="number" min="29" max="40" />
+              </div>
+              <div class="field">
+                <label for="fDevices">Allowed Devices (CSV)</label>
+                <input id="fDevices" type="text" placeholder="universal (empty)" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Wizard Options (Click to Edit)</label>
+              <div id="itemsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div class="chip-actions" style="margin-top:4px;">
+                <button class="mini-btn" type="button" id="btnAddCheck">+ Checkbox</button>
+                <button class="mini-btn" type="button" id="btnAddRadio">+ Radio Option</button>
+                <button class="mini-btn mini-btn--danger" type="button" id="btnDelItem">Remove</button>
+              </div>
+            </div>
+
+            <div id="optEditor" style="border-top:1px solid var(--border);padding-top:12px;display:flex;flex-direction:column;gap:10px;">
+              <div class="field">
+                <label for="oTitle">Selected Option Title</label>
+                <input id="oTitle" type="text" />
+              </div>
+              <div class="field">
+                <label for="oSub">Subtitle</label>
+                <input id="oSub" type="text" />
+              </div>
+              <div class="row-2">
+                <div class="field">
+                  <label for="oBadge">Badge</label>
+                  <input id="oBadge" type="text" placeholder="PROP / RADIO / MOD" />
+                </div>
+                <div class="field">
+                  <label for="oRadio">Radio Group</label>
+                  <input id="oRadio" type="text" placeholder="empty = checkbox" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="oProp">system.prop Override</label>
+                <input id="oProp" type="text" placeholder="ro.config.media_vol_steps=100" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Column 2: Interactive IBM Carbon Device Preview -->
+        <section class="panel">
+          <div class="panel__hdr">
+            <span>02 / Live IBM Carbon Preview</span>
+            <span class="mono" id="prevThemeBadge">GRAY 100</span>
+          </div>
+          <div class="preview-stage">
+            <div class="vp-bar">
+              <button class="mini-btn active" type="button" data-vp="phone">Phone</button>
+              <button class="mini-btn" type="button" data-vp="fold">Foldable</button>
+              <button class="mini-btn" type="button" data-vp="tablet">Tablet</button>
+            </div>
+            <div class="device-shell" id="deviceShell"></div>
+          </div>
+        </section>
+
+        <!-- Column 3: Live TOML / JSON Manifest Output -->
+        <section class="panel studio-code-col">
+          <div class="panel__hdr">
+            <span>03 / Generated Manifest</span>
+            <div class="chip-actions">
+              <button class="mini-btn active" type="button" id="fmtToml">TOML</button>
+              <button class="mini-btn" type="button" id="fmtJson">JSON</button>
+            </div>
+          </div>
+          <pre class="code-out" id="codeOut"></pre>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const PRESETS = {
+      module: {
+        id: "dev.ice.aura.audio_tuning",
+        name: "AURA Audio & Systemless Tuning",
+        version: "1.0.0",
+        author: "DEV-ICE SOFTWARE TECHNOLOGIES",
+        description: "Declarative systemless module template with fine-grained system.prop toggles.",
+        package_kind: "systemless-module",
+        default_theme: "gray100",
+        min_api: 30,
+        allowed_devices: "",
+        items: [
+          { id: "vol_100", title: "100-Step Precision Media Volume", subtitle: "Fine-grained hardware volume control", badge: "PROP", selected: true, radio_group: "", prop_override: "ro.config.media_vol_steps=100" },
+          { id: "fine_vol", title: "Enable Fine Volume Stepping", subtitle: "Ultra-smooth media curve", badge: "PROP", selected: true, radio_group: "", prop_override: "persist.audio.finemediavolume=1" },
+          { id: "hires", title: "High-Res 48kHz Audio Routing", subtitle: "Low-latency mixer path", badge: "AUDIO", selected: false, radio_group: "", prop_override: "persist.vendor.audio.hifi=true" },
+        ],
+      },
+      mod: {
+        id: "dev.ice.aura.modular_mod",
+        name: "DEV-ICE Modular System Pack",
+        version: "2.1.0",
+        author: "DEV-ICE SOFTWARE TECHNOLOGIES",
+        description: "Selective UI, thermal & performance mod using exclusive IBM Carbon radio profiles.",
+        package_kind: "system-mod",
+        default_theme: "gray100",
+        min_api: 31,
+        allowed_devices: "",
+        items: [
+          { id: "bal", title: "Balanced Daily Profile", subtitle: "120Hz fluidity + stock thermals", badge: "RADIO", selected: true, radio_group: "profile", prop_override: "persist.aura.profile=balanced" },
+          { id: "perf", title: "Performance Sustained Profile", subtitle: "Sustained GPU/CPU clocks", badge: "RADIO", selected: false, radio_group: "profile", prop_override: "persist.aura.profile=performance" },
+          { id: "plex", title: "IBM Plex System Typography", subtitle: "Systemless IBM Plex font overlay", badge: "MOD", selected: true, radio_group: "", prop_override: "" },
+        ],
+      },
+      rom: {
+        id: "dev.ice.aura.aosp17_rom",
+        name: "AOSP 17 Clean-Room ROM",
+        version: "17.0-2026.12",
+        author: "DEV-ICE SOFTWARE TECHNOLOGIES",
+        description: "A/B slot-aware Custom ROM installer targeting the inactive slot safely.",
+        package_kind: "custom-rom",
+        default_theme: "gray100",
+        min_api: 34,
+        allowed_devices: "cheetah, panther",
+        items: [
+          { id: "vanilla", title: "Vanilla AOSP (No Google Apps)", subtitle: "Clean-room open base", badge: "RADIO", selected: true, radio_group: "suite", prop_override: "" },
+          { id: "microg", title: "MicroG Core + Spoofing", subtitle: "Privacy-first compatibility", badge: "RADIO", selected: false, radio_group: "suite", prop_override: "" },
+          { id: "keep_root", title: "Preserve Root Boot Patch", subtitle: "Keep Magisk/KSU on inactive slot", badge: "SAFE", selected: true, radio_group: "", prop_override: "" },
+        ],
+      },
+    };
+
+    const PALETTES = {
+      gray100: { bg: "#161616", card: "#262626", sel: "#353535", fg: "#f4f4f4", sub: "#c6c6c6", border: "#393939" },
+      gray90:  { bg: "#262626", card: "#393939", sel: "#474747", fg: "#f4f4f4", sub: "#c6c6c6", border: "#525252" },
+      gray10:  { bg: "#f4f4f4", card: "#ffffff", sel: "#e8e8e8", fg: "#161616", sub: "#525252", border: "#e0e0e0" },
+      white:   { bg: "#ffffff", card: "#f4f4f4", sel: "#e8e8e8", fg: "#161616", sub: "#525252", border: "#e0e0e0" },
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const escHtml = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    let state = structuredClone(PRESETS.module);
+    let selIdx = 0;
+    let outFmt = "toml";
+
+    function loadPreset(key) {
+      state = structuredClone(PRESETS[key] || PRESETS.module);
+      selIdx = 0;
+      syncInputs();
+      renderAll();
+    }
+
+    function syncInputs() {
+      $("fName").value = state.name;
+      $("fId").value = state.id;
+      $("fVer").value = state.version;
+      $("fKind").value = state.package_kind;
+      $("fTheme").value = state.default_theme;
+      $("fMinApi").value = state.min_api;
+      $("fDevices").value = state.allowed_devices;
+      const it = state.items[selIdx];
+      $("optEditor").style.display = it ? "flex" : "none";
+      if (it) {
+        $("oTitle").value = it.title;
+        $("oSub").value = it.subtitle;
+        $("oBadge").value = it.badge;
+        $("oRadio").value = it.radio_group;
+        $("oProp").value = it.prop_override;
+      }
+    }
+
+    function buildToml() {
+      const devs = state.allowed_devices.split(",").map((s) => s.trim()).filter(Boolean);
+      const q = (s) => JSON.stringify(s || "");
+      let out = `schema_version = 2\nid = ${q(state.id)}\nname = ${q(state.name)}\nversion = ${q(state.version)}\nauthor = ${q(state.author)}\ndescription = ${q(state.description)}\npackage_kind = ${q(state.package_kind)}\ndefault_theme = ${q(state.default_theme)}\n\n[compat]\nmin_api = ${Number(state.min_api) || 30}\nallowed_abis = ["arm64-v8a"]\n`;
+      if (devs.length) out += `allowed_devices = [${devs.map(q).join(", ")}]\n`;
+      out += `requires_root = ${state.package_kind !== "custom-rom"}\nrequires_recovery = ${state.package_kind === "custom-rom"}\n\n[[pages]]\nid = "options"\nkind = "checklist"\ntitle = "Select Configuration"\n`;
+      for (const it of state.items) {
+        out += `\n[[pages.items]]\nid = ${q(it.id)}\ntitle = ${q(it.title)}\nsubtitle = ${q(it.subtitle)}\n`;
+        if (it.badge) out += `badge = ${q(it.badge)}\n`;
+        out += `selected = ${!!it.selected}\n`;
+        if (it.radio_group) out += `radio_group = ${q(it.radio_group)}\n`;
+        if (it.prop_override) out += `prop_override = ${q(it.prop_override)}\n`;
+      }
+      return out;
+    }
+
+    function buildJson() {
+      const devs = state.allowed_devices.split(",").map((s) => s.trim()).filter(Boolean);
+      const obj = {
+        schema_version: 2,
+        id: state.id,
+        name: state.name,
+        version: state.version,
+        author: state.author,
+        description: state.description,
+        package_kind: state.package_kind,
+        default_theme: state.default_theme,
+        compat: {
+          min_api: Number(state.min_api) || 30,
+          allowed_abis: ["arm64-v8a"],
+          allowed_devices: devs,
+          requires_root: state.package_kind !== "custom-rom",
+          requires_recovery: state.package_kind === "custom-rom",
+        },
+        pages: [{
+          id: "options",
+          kind: "checklist",
+          title: "Select Configuration",
+          items: state.items.map((it) => ({
+            id: it.id,
+            title: it.title,
+            subtitle: it.subtitle,
+            ...(it.badge ? { badge: it.badge } : {}),
+            selected: !!it.selected,
+            ...(it.radio_group ? { radio_group: it.radio_group } : {}),
+            ...(it.prop_override ? { prop_override: it.prop_override } : {}),
+          })),
+        }],
+      };
+      return JSON.stringify(obj, null, 2);
+    }
+
+    function renderAll() {
+      // Option list
+      const list = $("itemsList");
+      list.innerHTML = "";
+      state.items.forEach((it, idx) => {
+        const div = document.createElement("div");
+        div.className = "item-row" + (idx === selIdx ? " active" : "");
+        div.innerHTML = `<span>${escHtml(it.title || "(untitled)")}</span><small>${it.radio_group ? "RADIO:" + escHtml(it.radio_group) : "CHECK"}</small>`;
+        div.onclick = () => { selIdx = idx; syncInputs(); renderAll(); };
+        list.appendChild(div);
+      });
+
+      // Live IBM Carbon Phone Preview
+      const pal = PALETTES[state.default_theme] || PALETTES.gray100;
+      $("prevThemeBadge").textContent = state.default_theme.toUpperCase();
+      const shell = $("deviceShell");
+      shell.style.background = pal.bg;
+      shell.style.color = pal.fg;
+      const badge = state.package_kind === "custom-rom" ? "ROM" : state.package_kind === "system-mod" ? "MOD PACK" : "MODULE";
+
+      let optsHtml = "";
+      state.items.forEach((it, idx) => {
+        const isRadio = !!it.radio_group;
+        optsHtml += `
+          <div class="aura-prev-opt" data-toggle-idx="${idx}" style="background:${it.selected ? pal.sel : pal.card};border-left-color:${it.selected ? "#0f62fe" : "transparent"};border-bottom:1px solid ${pal.border};">
+            <div class="aura-prev-ctl ${isRadio ? "radio" : ""}" style="border-color:${it.selected ? "#0f62fe" : pal.sub};background:${it.selected && !isRadio ? "#0f62fe" : "transparent"};color:#fff;">
+              ${it.selected ? (isRadio ? "●" : "✓") : ""}
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+                <strong style="font-size:0.82rem;font-weight:500;">${escHtml(it.title)}</strong>
+                ${it.badge ? `<span class="mono" style="font-size:0.62rem;padding:2px 6px;background:${pal.bg};color:${pal.sub};">${escHtml(it.badge)}</span>` : ""}
+              </div>
+              <div class="mono" style="font-size:0.68rem;color:${pal.sub};margin-top:2px;">${escHtml(it.prop_override || it.subtitle)}</div>
+            </div>
+          </div>`;
+      });
+
+      shell.innerHTML = `
+        <div class="aura-prev-top">
+          <span><span style="opacity:0.65;">DEV-ICE</span> <strong>AURA</strong></span>
+          <span class="mono" style="font-size:0.7rem;color:#78a9ff;">120HZ</span>
+        </div>
+        <div class="aura-prev-steps">
+          <div class="aura-prev-step" style="background:${pal.card};border-top-color:#42be65;color:${pal.fg};">1 PREFLIGHT</div>
+          <div class="aura-prev-step" style="background:${pal.sel};border-top-color:#0f62fe;color:${pal.fg};">2 OPTIONS</div>
+          <div class="aura-prev-step" style="background:${pal.card};border-top-color:${pal.border};color:${pal.sub};">3 REVIEW</div>
+          <div class="aura-prev-step" style="background:${pal.card};border-top-color:${pal.border};color:${pal.sub};">4 INSTALL</div>
+        </div>
+        <div class="aura-prev-body">
+          <div class="aura-prev-card" style="background:${pal.card};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong style="font-size:0.92rem;">${escHtml(state.name)}</strong>
+              <span class="mono" style="font-size:0.64rem;padding:2px 7px;background:#0f62fe;color:#fff;">${badge}</span>
+            </div>
+            <div class="mono" style="font-size:0.68rem;color:#78a9ff;margin-top:4px;">v${escHtml(state.version)} · ${escHtml(state.id)}</div>
+          </div>
+          ${optsHtml}
+        </div>
+        <div class="aura-prev-foot" style="background:${pal.bg};">
+          <div style="padding:10px 12px;background:#393939;color:#fff;font-size:0.78rem;">Back</div>
+          <div style="padding:10px 12px;background:#0f62fe;color:#fff;font-size:0.78rem;display:flex;justify-content:space-between;"><span>Review</span><span>&rarr;</span></div>
+        </div>`;
+
+      shell.querySelectorAll("[data-toggle-idx]").forEach((el) => {
+        el.onclick = () => {
+          const i = Number(el.dataset.toggleIdx);
+          const item = state.items[i];
+          if (item.radio_group) {
+            state.items.forEach((o, j) => { if (o.radio_group === item.radio_group) o.selected = j === i; });
+          } else {
+            item.selected = !item.selected;
+          }
+          renderAll();
+        };
+      });
+
+      $("codeOut").textContent = outFmt === "toml" ? buildToml() : buildJson();
+      $("btnDownloadManifest").textContent = outFmt === "toml" ? "Download aura-manifest.toml ↓" : "Download aura-manifest.json ↓";
+    }
+
+    ["fName", "fId", "fVer", "fKind", "fTheme", "fMinApi", "fDevices"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        state.name = $("fName").value;
+        state.id = $("fId").value;
+        state.version = $("fVer").value;
+        state.package_kind = $("fKind").value;
+        state.default_theme = $("fTheme").value;
+        state.min_api = $("fMinApi").value;
+        state.allowed_devices = $("fDevices").value;
+        renderAll();
+      });
+    });
+
+    ["oTitle", "oSub", "oBadge", "oRadio", "oProp"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        const it = state.items[selIdx];
+        if (!it) return;
+        it.title = $("oTitle").value;
+        it.subtitle = $("oSub").value;
+        it.badge = $("oBadge").value;
+        it.radio_group = $("oRadio").value.trim();
+        it.prop_override = $("oProp").value.trim();
+        renderAll();
+      });
+    });
+
+    $("btnAddCheck").onclick = () => {
+      state.items.push({ id: "opt_" + (state.items.length + 1), title: "New Option", subtitle: "Toggleable package feature", badge: "MOD", selected: false, radio_group: "", prop_override: "" });
+      selIdx = state.items.length - 1;
+      syncInputs(); renderAll();
+    };
+    $("btnAddRadio").onclick = () => {
+      state.items.push({ id: "radio_" + (state.items.length + 1), title: "New Profile Choice", subtitle: "Exclusive radio option", badge: "RADIO", selected: false, radio_group: "profile", prop_override: "" });
+      selIdx = state.items.length - 1;
+      syncInputs(); renderAll();
+    };
+    $("btnDelItem").onclick = () => {
+      if (state.items.length <= 1) return;
+      state.items.splice(selIdx, 1);
+      selIdx = Math.max(0, selIdx - 1);
+      syncInputs(); renderAll();
+    };
+
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        loadPreset(btn.dataset.preset);
+      };
+    });
+
+    document.querySelectorAll("[data-vp]").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll("[data-vp]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const s = $("deviceShell");
+        s.className = "device-shell" + (btn.dataset.vp === "fold" ? " fold" : btn.dataset.vp === "tablet" ? " tablet" : "");
+      };
+    });
+
+    $("fmtToml").onclick = () => { outFmt = "toml"; $("fmtToml").classList.add("active"); $("fmtJson").classList.remove("active"); renderAll(); };
+    $("fmtJson").onclick = () => { outFmt = "json"; $("fmtJson").classList.add("active"); $("fmtToml").classList.remove("active"); renderAll(); };
+
+    $("btnCopyManifest").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($("codeOut").textContent);
+        $("btnCopyManifest").textContent = "Copied!";
+        setTimeout(() => { $("btnCopyManifest").textContent = "Copy Manifest"; }, 1400);
+      } catch (_) {}
+    };
+
+    $("btnDownloadManifest").onclick = () => {
+      const ext = outFmt === "toml" ? "toml" : "json";
+      const blob = new Blob([$("codeOut").textContent], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `aura-manifest.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    };
+
+    const qPreset = new URLSearchParams(location.search).get("preset");
+    if (qPreset && PRESETS[qPreset]) {
+      document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("active", b.dataset.preset === qPreset));
+      loadPreset(qPreset);
+    } else {
+      loadPreset("module");
+    }
+  </script>
+</body>
+</html>

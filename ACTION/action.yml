@@ -1,0 +1,189 @@
+name: 'AURA Universal Action & Online Hub Packager'
+description: 'Automatically fetch the latest SHA-256-verified AURA ARM64 runtime, wrap any module/mod/ROM into a dual-mode flashable ZIP, sign with SHA-256/Ed25519, and optionally publish to the AURA Online Hub.'
+author: 'DEV-ICE SOFTWARE TECHNOLOGIES'
+branding:
+  icon: 'package'
+  color: 'blue'
+
+inputs:
+  source_dir:
+    description: 'Directory containing your module, mod, kernel, or Custom ROM files (supports aura-manifest.toml/.json or automatic module.prop wrapping).'
+    required: false
+    default: '.'
+  manifest:
+    description: 'Relative path inside source_dir to aura-manifest.toml or aura-manifest.json.'
+    required: false
+    default: 'aura-manifest.toml'
+  template:
+    description: 'Base AURA template to merge: module | mod | rom | kernel | system-tool | none'
+    required: false
+    default: 'module'
+  aura_version:
+    description: 'AURA release tag to download (e.g. V261213 or latest).'
+    required: false
+    default: 'latest'
+  output_zip:
+    description: 'Output path for the generated dual-mode flashable ZIP archive.'
+    required: false
+    default: 'dist/aura-package.zip'
+  normalize_lf:
+    description: 'Normalize line endings to LF on shell scripts, manifests, and .prop files.'
+    required: false
+    default: 'true'
+  validate_manifest:
+    description: 'Validate aura-manifest.toml / aura-manifest.json (or auto-wrap module.prop) and run Zip-Slip lint.'
+    required: false
+    default: 'true'
+  universal_root_bridge:
+    description: 'Auto-inject dual-mode Magisk/KernelSU/APatch (SKIPUNZIP=1 customize.sh + module.prop) & Recovery (update-binary) bridge.'
+    required: false
+    default: 'true'
+  ed25519_private_key:
+    description: 'Optional 64-char hex Ed25519 private seed (store as GitHub Secret) to sign the packaged ZIP.'
+    required: false
+    default: ''
+  upload_to_release:
+    description: 'Upload the packaged ZIP, SHA256SUMS.txt, and optional .sig/.pub to the triggering GitHub Release.'
+    required: false
+    default: 'false'
+  publish_to_hub:
+    description: 'Dispatch an Online Hub registration/update event to DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA.'
+    required: false
+    default: 'true'
+  hub_category:
+    description: 'Online Hub category: module | mod | rom | kernel'
+    required: false
+    default: 'module'
+  registry_token:
+    description: 'Optional GitHub PAT with repo dispatch scope for instant Online Hub listing.'
+    required: false
+    default: ''
+  exclude:
+    description: 'Optional newline-separated glob patterns to exclude from source_dir.'
+    required: false
+    default: ''
+  github_token:
+    description: 'Optional GitHub token to avoid API rate limits and enable release uploads.'
+    required: false
+    default: ''
+
+outputs:
+  zip_path:
+    description: 'Absolute path to the generated dual-mode flashable ZIP.'
+    value: ${{ steps.package.outputs.zip_path }}
+  zip_size:
+    description: 'Size of the generated ZIP in bytes.'
+    value: ${{ steps.package.outputs.zip_size }}
+  aura_release:
+    description: 'Resolved AURA release tag used.'
+    value: ${{ steps.package.outputs.aura_release }}
+  sha256:
+    description: 'SHA-256 hex digest of the generated flashable ZIP.'
+    value: ${{ steps.package.outputs.sha256 }}
+  ed25519_pubkey:
+    description: 'Hex Ed25519 public key (empty when unsigned).'
+    value: ${{ steps.sign.outputs.ed25519_pubkey }}
+  ed25519_sig:
+    description: 'Hex Ed25519 detached signature over the ZIP (empty when unsigned).'
+    value: ${{ steps.sign.outputs.ed25519_sig }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Package dual-mode AURA ZIP (Android 120 Hz + Recovery DRM/KMS)
+      id: package
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        REPO_ROOT="$(cd "${{ github.action_path }}/.." && pwd)"
+        python3 "${REPO_ROOT}/SCRIPTS/aura_package.py" \
+          --action-root "${REPO_ROOT}" \
+          --source-dir "${{ inputs.source_dir }}" \
+          --manifest "${{ inputs.manifest }}" \
+          --template "${{ inputs.template }}" \
+          --aura-version "${{ inputs.aura_version }}" \
+          --output-zip "${{ inputs.output_zip }}" \
+          --normalize-lf "${{ inputs.normalize_lf }}" \
+          --validate-manifest "${{ inputs.validate_manifest }}" \
+          --universal-root-bridge "${{ inputs.universal_root_bridge }}"
+
+    - name: Emit SHA-256 checksum & optional Ed25519 signature
+      id: sign
+      shell: bash
+      env:
+        ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+        ZIP_SHA256: ${{ steps.package.outputs.sha256 }}
+        AURA_ED25519_SECRET_HEX: ${{ inputs.ed25519_private_key }}
+      run: |
+        set -euo pipefail
+        ZIP_DIR="$(dirname "${ZIP_PATH}")"
+        ZIP_BASE="$(basename "${ZIP_PATH}")"
+        printf '%s  %s\n' "${ZIP_SHA256}" "${ZIP_BASE}" > "${ZIP_DIR}/SHA256SUMS.txt"
+
+        PUBKEY=""
+        SIG=""
+        if [ -n "${AURA_ED25519_SECRET_HEX}" ]; then
+          if command -v aura >/dev/null 2>&1; then
+            REPORT="$(aura pack "${{ inputs.source_dir }}" --ci --lint-only --json || true)"
+            echo "[aura-action] aura lint: ${REPORT}"
+          fi
+          python3 - <<'PY' > "${ZIP_DIR}/.ed25519_out"
+        import os, sys
+        seed_hex = os.environ["AURA_ED25519_SECRET_HEX"].strip()
+        if len(seed_hex) != 64:
+            sys.exit("ed25519_private_key must be exactly 64 hex chars (32-byte seed)")
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        except ImportError as exc:
+            sys.exit(f"Ed25519 signing requires the Python 'cryptography' package: {exc}")
+        sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+        pk = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        with open(os.environ["ZIP_PATH"], "rb") as f:
+            sig = sk.sign(f.read()).hex()
+        print(pk)
+        print(sig)
+        PY
+          PUBKEY="$(sed -n '1p' "${ZIP_DIR}/.ed25519_out")"
+          SIG="$(sed -n '2p' "${ZIP_DIR}/.ed25519_out")"
+          rm -f "${ZIP_DIR}/.ed25519_out"
+          if [ -n "${PUBKEY}" ] && [ -n "${SIG}" ]; then
+            printf '%s\n' "${PUBKEY}" > "${ZIP_PATH}.pub"
+            printf '%s\n' "${SIG}" > "${ZIP_PATH}.sig"
+          fi
+        fi
+        echo "ed25519_pubkey=${PUBKEY}" >> "${GITHUB_OUTPUT}"
+        echo "ed25519_sig=${SIG}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload packaged artifacts to GitHub Release (optional)
+      if: inputs.upload_to_release == 'true' && github.event_name == 'release'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+      run: |
+        set -euo pipefail
+        ZIP_DIR="$(dirname "${ZIP_PATH}")"
+        ASSETS=("${ZIP_PATH}" "${ZIP_DIR}/SHA256SUMS.txt")
+        [ -f "${ZIP_PATH}.sig" ] && ASSETS+=("${ZIP_PATH}.sig")
+        [ -f "${ZIP_PATH}.pub" ] && ASSETS+=("${ZIP_PATH}.pub")
+        gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
+
+    - name: Publish to AURA Online Hub Registry (optional instant dispatch)
+      if: inputs.publish_to_hub == 'true' && inputs.registry_token != '' && github.event_name != 'pull_request'
+      shell: bash
+      env:
+        REG_TOKEN: ${{ inputs.registry_token }}
+        CALLER_REPO: ${{ github.repository }}
+        HUB_CAT: ${{ inputs.hub_category }}
+        ZIP_SHA256: ${{ steps.package.outputs.sha256 }}
+        PUBKEY: ${{ steps.sign.outputs.ed25519_pubkey }}
+        TAG_NAME: ${{ github.ref_name }}
+      run: |
+        curl -fsSL -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${REG_TOKEN}" \
+          -d "{\"event_type\":\"aura-register\",\"client_payload\":{\"repo\":\"${CALLER_REPO}\",\"category\":\"${HUB_CAT}\",\"tag\":\"${TAG_NAME}\",\"sha256\":\"${ZIP_SHA256}\",\"ed25519_pubkey\":\"${PUBKEY}\"}}" \
+          "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/dispatches" >/dev/null 2>&1 || true

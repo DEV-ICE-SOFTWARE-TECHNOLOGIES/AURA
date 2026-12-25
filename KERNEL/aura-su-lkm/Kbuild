@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += aura_su.o
+
+aura_su-y := \
+	src/genl_main.o \
+	src/ed25519.o \
+	src/vfs_rcu.o \
+	src/grants.o \
+	src/hooks.o
+
+ccflags-y := -I$(src)/include -I$(src)/src -Wall -Wextra -Wno-unused-parameter
+
+ifneq ($(wildcard $(srctree)/security/selinux/ss/services.h),)
+ccflags-y += -I$(objtree)/security/selinux -I$(srctree)/security/selinux/include -I$(srctree)/security/selinux/ss -DAURA_SU_HAS_SELINUX_HEADERS=1
+endif

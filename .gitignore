@@ -1,0 +1,12 @@
+/target/
+**/*.rs.bk
+*.png
+!SITE/media/*.png
+*.zip
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+/PACKAGING/flashable-zip/system/app/AuraTrigger/
+/PACKAGING/flashable-zip/aura-assets/AuraTrigger/
+.aura-local/

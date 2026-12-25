@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live WebAssembly Simulator — DEV-ICE AURA</title>
+  <meta name="description" content="Run the real 100% Pure-Rust AURA engine directly in your browser via WebAssembly (wasm32). Test all 4 IBM Carbon themes, Expressive Motion modes, monochrome OLED burn-in-safe Screensaver, Cloud Backup demo, and 4-Step Installer Templates." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=4" />
+  <style>
+    .sim-wrap { padding: 48px 0 56px; min-height: calc(100vh - 48px); }
+    .sim-top {
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+      gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .sim-top h1 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); font-weight: 300; margin: 4px 0 0; }
+    .sim-grid {
+      display: grid;
+      grid-template-columns: minmax(300px, 360px) 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    @media (max-width: 960px) { .sim-grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--surface-card); border: 1px solid var(--border); }
+    .panel__hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2);
+    }
+    .panel__body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label {
+      font-size: 0.74rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .field select {
+      background: var(--bg); color: var(--text-1); border: 1px solid var(--border);
+      border-bottom: 2px solid var(--border-strong); padding: 9px 11px; font-size: 0.88rem;
+    }
+    .preset-stack { display: flex; flex-direction: column; gap: 8px; }
+    .preset-btn {
+      display: flex; flex-direction: column; gap: 2px; text-align: left;
+      padding: 11px 12px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border); border-left: 3px solid transparent; cursor: pointer;
+    }
+    .preset-btn.active { border-left-color: var(--accent); background: var(--layer-2); }
+    .preset-btn:hover { border-color: var(--accent); }
+    .preset-btn strong { font-size: 0.88rem; font-weight: 500; }
+    .preset-btn span { font-size: 0.74rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; }
+
+    .key-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .key-btn {
+      padding: 9px 10px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border-strong); font-family: "IBM Plex Mono", monospace;
+      font-size: 0.76rem; cursor: pointer;
+    }
+    .key-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+    .stage-panel {
+      display: flex; flex-direction: column; align-items: center;
+      padding: 20px; gap: 14px; background: rgba(12, 12, 12, 0.86); border: 1px solid var(--border);
+    }
+    .status-strip {
+      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem;
+      color: var(--text-2); padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .status-pill { display: inline-flex; align-items: center; gap: 7px; color: #f4f4f4; }
+    .status-dot { width: 8px; height: 8px; background: #42be65; box-shadow: 0 0 8px #42be65; }
+    .status-dot.loading { background: #f1c21b; box-shadow: 0 0 8px #f1c21b; }
+    .status-dot.err { background: #da1e28; box-shadow: 0 0 8px #da1e28; }
+
+    .canvas-frame {
+      position: relative;
+      border: 2px solid var(--border-strong);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      background: #161616;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    #auraCanvas {
+      display: block; background: #161616; cursor: pointer; touch-action: none;
+      max-width: 100%; height: auto;
+    }
+    .log-box {
+      width: 100%; background: #080808; border: 1px solid var(--border);
+      padding: 10px 12px; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem;
+      color: #a8b3cf; max-height: 150px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .native-box {
+      padding: 12px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 0.78rem; color: var(--text-2); line-height: 1.5;
+    }
+    .native-box .cli-cmd {
+      display: block; margin-top: 8px; padding: 8px 10px; background: #0a0a0a;
+      border: 1px solid var(--border); color: #78a9ff; font-family: "IBM Plex Mono", monospace;
+      font-size: 0.72rem; overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#security">Security</a>
+      <a href="index.html#capabilities">Capabilities</a>
+      <a href="index.html#downloads">Downloads</a>
+      <a href="hub.html">Online Hub</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html" class="is-active">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <main class="sim-wrap">
+    <div class="container">
+      <div class="sim-top">
+        <div>
+          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">PURE RUST ENGINE · WEBASSEMBLY (WASM32) · ZERO EMSCRIPTEN</span>
+          <h1>Live Browser Simulator</h1>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="cds-btn cds-btn--secondary" type="button" id="btnSessionProfileToolbar">Session: Permanent Root</button>
+          <button class="cds-btn cds-btn--secondary" type="button" id="btnReplaySplash">Replay IBM Splash &#8635;</button>
+          <button class="cds-btn cds-btn--primary" type="button" id="btnShot">Save PNG Screenshot &darr;</button>
+        </div>
+      </div>
+
+      <div class="sim-grid">
+        <aside class="panel">
+          <div class="panel__hdr">
+            <span>01 / Templates &amp; Form-Factor</span>
+            <span class="mono">WASM32</span>
+          </div>
+          <div class="panel__body">
+            <div class="field">
+              <label>Quick-Launch Installer Templates</label>
+              <div class="preset-stack">
+                <button class="preset-btn active" type="button" data-tpl="overview">
+                  <strong>AURA Runtime Overview (Default)</strong>
+                  <span>IBM Splash · 12 Grouped Routes · Waves 1–7 Live</span>
+                </button>
+                <button class="preset-btn" type="button" data-tpl="0">
+                  <strong>Systemless Module Template</strong>
+                  <span>Magisk / KSU / APatch · Checkboxes + system.prop</span>
+                </button>
+                <button class="preset-btn" type="button" data-tpl="1">
+                  <strong>System Mod Pack Template</strong>
+                  <span>Tuning Radio Profiles + Selective Overlays</span>
+                </button>
+                <button class="preset-btn" type="button" data-tpl="2">
+                  <strong>Custom ROM / OTA Template</strong>
+                  <span>A/B Inactive Slot Guard + Suite Selection</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="resSelect">Responsive Form-Factor Viewport</label>
+              <select id="resSelect">
+                <option value="540x1170" selected>Phone Portrait (540&times;1170 — Crisp &amp; Fast)</option>
+                <option value="720x1560">Phone HD+ Portrait (720&times;1560)</option>
+                <option value="1170x540">Phone Landscape (1170&times;540 — Compact Rail)</option>
+                <option value="920x768">Foldable Inner (920&times;768 — Split Detail)</option>
+                <option value="1120x700">Tablet Landscape (1120&times;700 — SideNav)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>IBM Carbon Theme (Inside Simulator)</label>
+              <div class="key-grid">
+                <button class="key-btn" type="button" data-sim-theme="0">Gray 100</button>
+                <button class="key-btn" type="button" data-sim-theme="1">Gray 90</button>
+                <button class="key-btn" type="button" data-sim-theme="2">Gray 10</button>
+                <button class="key-btn" type="button" data-sim-theme="3">White</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Live 12-Route Workspace Switcher</label>
+              <div class="key-grid" id="routeGrid">
+                <button class="key-btn" type="button" data-sim-tab="0">Overview</button>
+                <button class="key-btn" type="button" data-sim-tab="1">Installer</button>
+                <button class="key-btn" type="button" data-sim-tab="2">Root &amp; Ghost</button>
+                <button class="key-btn" type="button" data-sim-tab="3">Modules &amp; ITTK</button>
+                <button class="key-btn" type="button" data-sim-tab="4">Terminal</button>
+                <button class="key-btn" type="button" data-sim-tab="5">Linux</button>
+                <button class="key-btn" type="button" data-sim-tab="6">Files &amp; Cloud Backup</button>
+                <button class="key-btn" type="button" data-sim-tab="7">Desk Instrument</button>
+                <button class="key-btn" type="button" data-sim-tab="8">Slots &amp; DNA</button>
+                <button class="key-btn" type="button" data-sim-tab="9">Recovery &amp; BBX</button>
+                <button class="key-btn" type="button" data-sim-tab="10">Security &amp; HW</button>
+                <button class="key-btn" type="button" data-sim-tab="11">System</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>SideNav, Motion &amp; Seamless Controls</label>
+              <div class="key-grid">
+                <button class="key-btn" type="button" id="btnToggleSideNav">Toggle SideNav</button>
+                <button class="key-btn" type="button" id="btnCycleNavAnim">Motion: Flight</button>
+                <button class="key-btn" type="button" id="btnOpenCloudBackup">Cloud Backup</button>
+                <button class="key-btn" type="button" id="btnOpenRootGrants">Root &middot; Grants</button>
+                <button class="key-btn" type="button" id="btnOpenRootTune">Root &middot; AURA Tune</button>
+                <button class="key-btn" type="button" id="btnRotateSim">Rotate 90&deg;</button>
+                <button class="key-btn" type="button" id="btnStrictMode">Strict Mode: OFF</button>
+                <button class="key-btn" type="button" id="btnTempRoot">Temp Root (Locked BL): OFF</button>
+                <button class="key-btn" type="button" id="btnCurtain">Kinetic Curtain</button>
+                <button class="key-btn" type="button" id="btnCmdPalette">&#8984;K Command Palette</button>
+                <button class="key-btn" type="button" id="btnOnboarding">First-Run Onboarding</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Hardware Keys</label>
+              <div class="key-grid">
+                <button class="key-btn" type="button" data-key="116">Power (Screensaver)</button>
+                <button class="key-btn" type="button" data-key="158">Back (Esc)</button>
+                <button class="key-btn" type="button" data-key="115">Volume +</button>
+                <button class="key-btn" type="button" data-key="114">Volume -</button>
+              </div>
+            </div>
+
+            <div class="native-box">
+              <strong style="color:var(--text-1);">Local Desktop CLI Renderer</strong><br />
+              Render deterministic PNGs or pack ZIPs locally with Rust:
+              <code class="cli-cmd">cargo run --release -p aura-cli -- render --out preview.png --theme g100</code>
+            </div>
+          </div>
+        </aside>
+
+        <section class="stage-panel">
+          <div class="status-strip">
+            <span class="status-pill">
+              <span class="status-dot loading" id="statusDot"></span>
+              <span id="statusText">Loading Pure-Rust aura_wasm.wasm...</span>
+            </span>
+            <span id="activePkgLabel">aura-wasm · 540&times;1170</span>
+          </div>
+
+          <div class="canvas-frame">
+            <canvas id="auraCanvas" width="540" height="1170"></canvas>
+          </div>
+
+          <div class="log-box" id="simLog">[aura-wasm] Initializing pure-Rust WebAssembly runtime (zero Emscripten)...</div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("auraCanvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    let wasm = null;
+    let currentW = 540, currentH = 1170;
+    let lastTs = performance.now();
+    let ptrDown = false;
+
+    function logLine(msg) {
+      const box = $("simLog");
+      box.textContent += "\n" + msg;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function setStatus(kind, text) {
+      $("statusDot").className = "status-dot" + (kind === "loading" ? " loading" : kind === "err" ? " err" : "");
+      $("statusText").textContent = text;
+    }
+
+    function sizeCanvas(w, h) {
+      currentW = w; currentH = h;
+      canvas.width = w; canvas.height = h;
+      const isLand = w > h;
+      const maxW = isLand ? 820 : 410;
+      const maxH = isLand ? 560 : 740;
+      const scale = Math.min(maxW / w, maxH / h, 1);
+      canvas.style.width = Math.round(w * scale) + "px";
+      canvas.style.height = Math.round(h * scale) + "px";
+      $("activePkgLabel").textContent = `aura-wasm · ${w}×${h}`;
+    }
+
+    function blitFrame() {
+      if (!wasm) return;
+      const ptr = wasm.aura_wasm_frame_ptr();
+      const len = wasm.aura_wasm_frame_len();
+      const fw = wasm.aura_wasm_width();
+      const fh = wasm.aura_wasm_height();
+      if (!ptr || len !== fw * fh * 4) return;
+      if (canvas.width !== fw || canvas.height !== fh) sizeCanvas(fw, fh);
+      const bytes = new Uint8ClampedArray(wasm.memory.buffer, ptr, len);
+      ctx.putImageData(new ImageData(bytes, fw, fh), 0, 0);
+    }
+
+    function loop(now) {
+      const dt = Math.min(50, Math.max(1, Math.round(now - lastTs)));
+      lastTs = now;
+      if (wasm && wasm.aura_wasm_tick(dt) === 1) {
+        blitFrame();
+      }
+      requestAnimationFrame(loop);
+    }
+
+    function toCoords(e) {
+      const r = canvas.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(canvas.width - 1, Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * canvas.width))),
+        Math.max(0, Math.min(canvas.height - 1, Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * canvas.height))),
+      ];
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (!wasm) return;
+      e.preventDefault();
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      ptrDown = true;
+      const [x, y] = toCoords(e);
+      if (wasm.aura_wasm_pointer(x, y, 1) === 1) blitFrame();
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!ptrDown || !wasm) return;
+      e.preventDefault();
+      const [x, y] = toCoords(e);
+      if (wasm.aura_wasm_pointer(x, y, 2) === 1) blitFrame();
+    });
+    const endPtr = (e) => {
+      if (!ptrDown || !wasm) return;
+      e.preventDefault();
+      ptrDown = false;
+      const [x, y] = toCoords(e);
+      if (wasm.aura_wasm_pointer(x, y, 0) === 1) blitFrame();
+    };
+    canvas.addEventListener("pointerup", endPtr);
+    canvas.addEventListener("pointercancel", endPtr);
+    canvas.addEventListener("wheel", (e) => {
+      if (!wasm || !wasm.aura_wasm_scroll) return;
+      e.preventDefault();
+      if (wasm.aura_wasm_scroll(Math.round(-e.deltaY * 0.9)) === 1) blitFrame();
+    }, { passive: false });
+
+    async function bootWasm() {
+      sizeCanvas(currentW, currentH);
+      setStatus("loading", "Fetching wasm/aura_wasm.wasm...");
+      try {
+        const resp = await fetch("wasm/aura_wasm.wasm");
+        if (!resp.ok) throw new Error("HTTP " + resp.status + " (build wasm32 or deploy via GitHub Pages)");
+        const bytes = await resp.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(bytes, {});
+        wasm = instance.exports;
+        wasm.aura_wasm_init(currentW, currentH);
+        blitFrame();
+        setStatus("ok", "Pure-Rust AURA Engine Live (Click / Drag = Touch)");
+        logLine(`[aura-wasm] Loaded ${(bytes.byteLength / 1024).toFixed(1)} KB pure-Rust WASM · ${currentW}x${currentH}`);
+        requestAnimationFrame(loop);
+      } catch (err) {
+        setStatus("err", "WASM unavailable locally: " + err.message);
+        logLine("[info] " + err.message);
+        logLine("[tip] Build locally with: cargo build --release -p aura-wasm --target wasm32-unknown-unknown");
+      }
+    }
+
+    $("resSelect").onchange = (e) => {
+      const [w, h] = e.target.value.split("x").map(Number);
+      sizeCanvas(w, h);
+      if (wasm) {
+        wasm.aura_wasm_init(w, h);
+        blitFrame();
+        logLine(`[aura-wasm] Resized viewport -> ${w}x${h}`);
+      }
+    };
+
+    $("btnReplaySplash").onclick = () => {
+      if (wasm && wasm.aura_wasm_replay_splash) {
+        wasm.aura_wasm_replay_splash();
+        blitFrame();
+      }
+    };
+
+    $("btnShot").onclick = () => {
+      const a = document.createElement("a");
+      a.href = canvas.toDataURL("image/png");
+      a.download = `aura-sim-${currentW}x${currentH}.png`;
+      a.click();
+      logLine(`[aura-wasm] Exported PNG screenshot (${currentW}x${currentH})`);
+    };
+
+    document.querySelectorAll("[data-key]").forEach((btn) => {
+      btn.onclick = () => {
+        if (wasm && wasm.aura_wasm_key(Number(btn.dataset.key)) === 1) blitFrame();
+      };
+    });
+
+    document.querySelectorAll("[data-sim-theme]").forEach((btn) => {
+      btn.onclick = () => {
+        if (wasm && wasm.aura_wasm_set_theme) {
+          wasm.aura_wasm_set_theme(Number(btn.dataset.simTheme));
+          blitFrame();
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-sim-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        if (wasm && wasm.aura_wasm_select_tab) {
+          wasm.aura_wasm_select_tab(Number(btn.dataset.simTab));
+          blitFrame();
+          logLine(`[aura-wasm] Route -> ${btn.textContent}`);
+        }
+      };
+    });
+
+    const navAnims = ["Kinetic Flight", "Carbon Pulse", "Deck Swing", "Instant"];
+    let navAnimIdx = 0;
+    let strictOn = false;
+
+    $("btnToggleSideNav").onclick = () => {
+      if (wasm && wasm.aura_wasm_toggle_sidenav) {
+        const open = wasm.aura_wasm_toggle_sidenav();
+        blitFrame();
+        logLine(`[aura-wasm] SideNav drawer -> ${open ? "OPEN" : "CLOSED"}`);
+      }
+    };
+    $("btnCycleNavAnim").onclick = () => {
+      navAnimIdx = (navAnimIdx + 1) % navAnims.length;
+      $("btnCycleNavAnim").textContent = `Motion: ${navAnims[navAnimIdx].split(" ")[0]}`;
+      if (wasm && wasm.aura_wasm_set_nav_animation) {
+        wasm.aura_wasm_set_nav_animation(navAnimIdx);
+        blitFrame();
+        logLine(`[aura-wasm] Nav animation -> ${navAnims[navAnimIdx]}`);
+      }
+    };
+    if ($("btnOpenCloudBackup")) {
+      $("btnOpenCloudBackup").onclick = () => {
+        if (wasm && wasm.aura_wasm_select_tab) {
+          wasm.aura_wasm_select_tab(6);
+          if (wasm.aura_wasm_set_files_subtab) {
+            wasm.aura_wasm_set_files_subtab(1);
+          }
+          blitFrame();
+          logLine("[aura-wasm] Opened Files -> Cloud Backup");
+        }
+      };
+    }
+    if ($("btnOpenRootGrants")) {
+      $("btnOpenRootGrants").onclick = () => {
+        if (wasm && wasm.aura_wasm_select_tab) {
+          wasm.aura_wasm_select_tab(2);
+          if (wasm.aura_wasm_set_root_subtab) {
+            wasm.aura_wasm_set_root_subtab(1);
+          }
+          blitFrame();
+          logLine("[aura-wasm] Opened Root -> AURA-SU Grants");
+        }
+      };
+    }
+    if ($("btnOpenRootTune")) {
+      $("btnOpenRootTune").onclick = () => {
+        if (wasm && wasm.aura_wasm_select_tab) {
+          wasm.aura_wasm_select_tab(2);
+          if (wasm.aura_wasm_set_root_subtab) {
+            wasm.aura_wasm_set_root_subtab(2);
+          }
+          blitFrame();
+          logLine("[aura-wasm] Opened Root -> AURA Tune");
+        }
+      };
+    }
+    if ($("btnRotateSim")) {
+      $("btnRotateSim").onclick = () => {
+        if (wasm && wasm.aura_wasm_init) {
+          const nw = currentH, nh = currentW;
+          sizeCanvas(nw, nh);
+          wasm.aura_wasm_init(nw, nh);
+          blitFrame();
+          logLine(`[aura-wasm] Rotated viewport -> ${nw}×${nh}`);
+        }
+      };
+    }
+    $("btnStrictMode").onclick = () => {
+      strictOn = !strictOn;
+      $("btnStrictMode").textContent = `Strict Mode: ${strictOn ? "ON" : "OFF"}`;
+      if (wasm && wasm.aura_wasm_set_strict_mode) {
+        wasm.aura_wasm_set_strict_mode(strictOn ? 1 : 0);
+        blitFrame();
+        logLine(`[aura-wasm] Strict Mode -> ${strictOn ? "ON (Path B blocked)" : "OFF"}`);
+      }
+    };
+    let tempRootOn = false;
+    function setSessionProfile(enabled) {
+      tempRootOn = !!enabled;
+      const toolbarBtn = $("btnSessionProfileToolbar");
+      if (toolbarBtn) {
+        toolbarBtn.textContent = tempRootOn
+          ? "Session: Temp Root · Locked BL"
+          : "Session: Permanent Root";
+        toolbarBtn.classList.toggle("cds-btn--primary", tempRootOn);
+        toolbarBtn.classList.toggle("cds-btn--secondary", !tempRootOn);
+      }
+      const sideBtn = $("btnTempRoot");
+      if (sideBtn) {
+        sideBtn.textContent = `Temp Root (Locked BL): ${tempRootOn ? "ON" : "OFF"}`;
+      }
+      if (wasm) {
+        if (wasm.aura_wasm_set_session_profile) {
+          wasm.aura_wasm_set_session_profile(tempRootOn ? 1 : 0);
+        } else if (wasm.aura_wasm_set_temp_root_preset) {
+          wasm.aura_wasm_set_temp_root_preset(tempRootOn ? 1 : 0);
+        }
+        blitFrame();
+        logLine(`[aura-wasm] Session profile -> ${tempRootOn ? "Temp Root · Locked BL (WRITE-GUARD)" : "Permanent Root"}`);
+      }
+    }
+    if ($("btnSessionProfileToolbar")) {
+      $("btnSessionProfileToolbar").onclick = () => setSessionProfile(!tempRootOn);
+    }
+    $("btnTempRoot").onclick = () => setSessionProfile(!tempRootOn);
+    $("btnCurtain").onclick = () => {
+      if (wasm && wasm.aura_wasm_preview_kinetic_curtain) {
+        const eff = wasm.aura_wasm_preview_kinetic_curtain(1);
+        blitFrame();
+        logLine(`[aura-wasm] Kinetic Curtain preview -> effective tier ${eff}`);
+      }
+    };
+    $("btnCmdPalette").onclick = () => {
+      if (wasm && wasm.aura_wasm_toggle_command_palette) {
+        const open = wasm.aura_wasm_toggle_command_palette();
+        blitFrame();
+        logLine(`[aura-wasm] Command Palette -> ${open ? "OPEN" : "CLOSED"}`);
+      }
+    };
+    $("btnOnboarding").onclick = () => {
+      if (wasm && wasm.aura_wasm_open_onboarding) {
+        wasm.aura_wasm_open_onboarding();
+        blitFrame();
+        logLine("[aura-wasm] First-Run Onboarding -> OPEN");
+      }
+    };
+
+    let simPaletteOpen = false;
+    let simPaletteQuery = "";
+    function pushPaletteQuery(q) {
+      if (!wasm || !wasm.aura_wasm_palette_set_query) return;
+      const enc = new TextEncoder().encode(q);
+      const ptr = wasm.aura_wasm_alloc(Math.max(1, enc.length));
+      if (enc.length > 0) new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
+      wasm.aura_wasm_palette_set_query(ptr, enc.length);
+      wasm.aura_wasm_dealloc(ptr, Math.max(1, enc.length));
+      blitFrame();
+    }
+    window.addEventListener("keydown", (e) => {
+      if (!wasm) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (wasm.aura_wasm_toggle_command_palette) {
+          simPaletteOpen = wasm.aura_wasm_toggle_command_palette() === 1;
+          simPaletteQuery = "";
+          blitFrame();
+        }
+        return;
+      }
+      if (!simPaletteOpen) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        simPaletteOpen = false;
+        wasm.aura_wasm_toggle_command_palette();
+        blitFrame();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        simPaletteOpen = false;
+        wasm.aura_wasm_palette_confirm();
+        blitFrame();
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        simPaletteQuery = simPaletteQuery.slice(0, -1);
+        pushPaletteQuery(simPaletteQuery);
+      } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        simPaletteQuery += e.key;
+        pushPaletteQuery(simPaletteQuery);
+      }
+    });
+
+    document.querySelectorAll(".preset-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        if (!wasm) return;
+        if (btn.dataset.tpl === "overview") {
+          wasm.aura_wasm_init(currentW, currentH);
+        } else {
+          wasm.aura_wasm_open_template(Number(btn.dataset.tpl));
+        }
+        blitFrame();
+      };
+    });
+
+    window.addEventListener("load", bootWasm);
+  </script>
+</body>
+</html>

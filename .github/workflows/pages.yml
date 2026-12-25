@@ -1,0 +1,116 @@
+name: Deploy AURA IBM Carbon Website to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'SITE/**'
+      - 'DOCS/**'
+      - 'REGISTRY/**'
+      - 'CRATES/**'
+      - 'ANDROID/**'
+      - 'PACKAGING/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain (wasm32 + aarch64-musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Pure-Rust WebAssembly Simulator (aura_wasm.wasm)
+        run: |
+          mkdir -p _site/wasm
+          cargo build --release -p aura-wasm --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/aura_wasm.wasm _site/wasm/aura_wasm.wasm
+          ls -lh _site/wasm/aura_wasm.wasm
+
+      - name: Build & Stage CORS-Free ARM64 Binary & Flashable ZIP for WebUSB
+        run: |
+          mkdir -p _site/releases
+          bash ANDROID/bridge/build_dex.sh
+          bash ANDROID/trigger/build_trigger_apk.sh
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+          AURA_REQUIRE_EMBEDDED_DEX=1 \
+            cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-arm64
+          grep -a -q "Ldev/ice/aura/AuraBridge;" _site/releases/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from _site/releases/aura-arm64!" && exit 1)
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --release -p aura-cli --no-default-features --features installer-lite --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-installer-lite-arm64
+          python3 - << 'PY'
+          import zipfile
+          from pathlib import Path
+          stage = Path("PACKAGING/flashable-zip")
+          out_zip = Path("_site/releases/AURA-ONLINE-SETUP.zip")
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "aura"}
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(stage.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = p.relative_to(stage).as_posix()
+                  data = p.read_bytes()
+                  if p.name in lf_names:
+                      data = data.replace(b"\r\n", b"\n")
+                  zi = zipfile.ZipInfo(rel)
+                  zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
+                  ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, data, compress_type=ctype)
+              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
+              zi_src.external_attr = 0o644 << 16
+              zf.writestr(zi_src, Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n"), compress_type=zipfile.ZIP_DEFLATED)
+              zi = zipfile.ZipInfo("system/bin/aura")
+              zi.external_attr = 0o755 << 16
+              zf.writestr(zi, Path("_site/releases/aura-arm64").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+          print(f"[OK] Staged {out_zip} ({out_zip.stat().st_size:,} bytes)")
+          PY
+          ls -lh _site/releases/
+
+      - name: Stage static site, Online Hub Registry & Developer Wiki
+        run: |
+          mkdir -p _site/docs _site/registry/automations
+          cp -r SITE/* _site/
+          cp DOCS/WIKI.md DOCS/AURA-ROOT-AIO-PACKAGING.md _site/docs/
+          cp REGISTRY/registry.json REGISTRY/registry.tsv REGISTRY/REGISTRY.md REGISTRY/sources.json REGISTRY/linux-profiles.json REGISTRY/starter-catalog.json REGISTRY/device-quirks.toml _site/registry/
+          cp REGISTRY/automations/*.toml _site/registry/automations/
+          touch _site/.nojekyll
+          chmod -R a+rX _site
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+        with:
+          error_count: 15
+          reporting_interval: 5000

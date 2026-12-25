@@ -1,0 +1,16 @@
+[package]
+name = "aura-tune"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "KMI-safe Stage 1 kernel tuning (ZSTD-ZRAM, MGLRU, BBR, I/O, EAS/uclamp) and gated Stage 2 Adreno DTBO GPU tuner for AURA"
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-pkg = { path = "../aura-pkg", default-features = false }
+aura-su = { path = "../aura-su", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true

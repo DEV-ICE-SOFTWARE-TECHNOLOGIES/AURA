@@ -1,0 +1,11 @@
+[package]
+name = "aura-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OS-free pure-Rust VT/ANSI terminal emulator, dirty-row RLE encoder, privilege profiles, Rich-Blocks, and Carbon OSK for AURA"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

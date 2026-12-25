@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "width": 540,
+  "height": 960,
+  "entries": {
+    "command_palette_g100_de": {
+      "sha256": "f70a0ad337096530d9a35d5d048a72b147793d2e8eeabe6016006dcd9c674ebe",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        38.239845,
+        38.9714,
+        40.375153,
+        255.0
+      ]
+    },
+    "command_palette_g100_en": {
+      "sha256": "52c5fa27c9d7e858a1ccc6a1fedbef9b9307e7946f3704134b5769cf877a9a07",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        38.219128,
+        38.950684,
+        40.354435,
+        255.0
+      ]
+    },
+    "command_palette_white_de": {
+      "sha256": "3c3be8a16c7f034b792fd143029868b8c9fc4e0b5c9ce151a18314347c303180",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        165.12912,
+        165.87251,
+        167.3016,
+        255.0
+      ]
+    },
+    "command_palette_white_en": {
+      "sha256": "9c3ba8c7e35a1891cc08842435c551ea0e7af2bf89166ae2d96dfdd8bd295723",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        165.15309,
+        165.89648,
+        167.32558,
+        255.0
+      ]
+    },
+    "desk_instrument_g100_de": {
+      "sha256": "08373ef212fcb7f4b16a46b91a7729e667bc699fe1cd2b33045fb38c42fc8377",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        39.12934,
+        40.442112,
+        41.157135,
+        255.0
+      ]
+    },
+    "desk_instrument_g100_en": {
+      "sha256": "08373ef212fcb7f4b16a46b91a7729e667bc699fe1cd2b33045fb38c42fc8377",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        39.12934,
+        40.442112,
+        41.157135,
+        255.0
+      ]
+    },
+    "desk_instrument_white_de": {
+      "sha256": "66d3e998f4627243d2d77e66f9c7eacd004549998a480031a4fb8c88413419c9",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        218.71628,
+        220.10553,
+        221.30017,
+        255.0
+      ]
+    },
+    "desk_instrument_white_en": {
+      "sha256": "66d3e998f4627243d2d77e66f9c7eacd004549998a480031a4fb8c88413419c9",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        218.71628,
+        220.10553,
+        221.30017,
+        255.0
+      ]
+    },
+    "files_g100_de": {
+      "sha256": "320eaf371ed27ede6936d1ddf87c9491c4adbc3235dec608e84e0b1b7407add2",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        37.90286,
+        38.4386,
+        39.405445,
+        255.0
+      ]
+    },
+    "files_g100_en": {
+      "sha256": "74b95686e85828fa796f905f10863a9f48f1bebf6641d49cabe7f1a08e1cf4ad",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        37.778946,
+        38.314682,
+        39.281532,
+        255.0
+      ]
+    },
+    "files_white_de": {
+      "sha256": "7f0b99c157723eec5d3fed7ef39203e38cbbd0c739e005dfca547e4288ab0ec2",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        221.83092,
+        222.5959,
+        224.0343,
+        255.0
+      ]
+    },
+    "files_white_en": {
+      "sha256": "85ee3e8226edb4fa3ffc89c48dba7f6113597aacc186ca7edde09324dc710a58",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        221.96085,
+        222.72583,
+        224.16423,
+        255.0
+      ]
+    },
+    "overview_g100_de": {
+      "sha256": "7c78b1484efce058a31621f49bc7877b7a16e8579fd44dc6d9351e9cc9aa478b",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        38.814907,
+        39.965385,
+        42.06484,
+        255.0
+      ]
+    },
+    "overview_g100_en": {
+      "sha256": "647a5c7df1513a62e3e257947de2fb502a471d918b4f9b72039ab2a985db7352",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        38.81342,
+        39.9639,
+        42.063354,
+        255.0
+      ]
+    },
+    "overview_white_de": {
+      "sha256": "5e8cbfa41ac3f9f71590fc3dceab140bf9b22291e77730782511cc392bc0a2a0",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        218.1622,
+        219.57791,
+        222.2391,
+        255.0
+      ]
+    },
+    "overview_white_en": {
+      "sha256": "96e74a430bf500423f90b899b9d07fae1bd3819e610a2cb78540126a41f45510",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        218.16516,
+        219.58087,
+        222.24207,
+        255.0
+      ]
+    },
+    "root_g100_de": {
+      "sha256": "c0a2e97df6acfa76f2be2ec6901d007fc0b7c8a9046fd2632aebd8783e36e79e",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        39.125694,
+        41.553238,
+        44.368023,
+        255.0
+      ]
+    },
+    "root_g100_en": {
+      "sha256": "5d8d48581f3c777de86b3c95d3a08d268429c1fa75bff13fac2ee039c0df8804",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        39.7867,
+        42.228977,
+        45.071445,
+        255.0
+      ]
+    },
+    "root_white_de": {
+      "sha256": "5c246c40fbd12967b3828c0985c41ec3f7015bb43c746f7a96c3ffe55145e4eb",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        217.65721,
+        220.12402,
+        223.33968,
+        255.0
+      ]
+    },
+    "root_white_en": {
+      "sha256": "09b7d130e5cd048ce960652c9e67a37c60ccd92fefaafc91bcefab2d44905ae6",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        217.05771,
+        219.53925,
+        222.78258,
+        255.0
+      ]
+    },
+    "sidenav_open_g100_de": {
+      "sha256": "24a80867797eff659fd86200354f40b8512f9bbdc6cd8e606d10df1226a57799",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        35.8379,
+        36.26029,
+        37.11901,
+        255.0
+      ]
+    },
+    "sidenav_open_g100_en": {
+      "sha256": "ed4be8b0a1c36a7b03ea8266382480854e666712a3b9043a12d172f6c45d7ace",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        35.845486,
+        36.267876,
+        37.126595,
+        255.0
+      ]
+    },
+    "sidenav_open_white_de": {
+      "sha256": "8793c18f1bc9ba296287e558398dc4b6f3b3a576f983d78e01507885dae0d6cc",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        173.51166,
+        174.01604,
+        175.02386,
+        255.0
+      ]
+    },
+    "sidenav_open_white_en": {
+      "sha256": "848f9ae89132e8ae7ef53e1864316a7670ad523592cd6ea97c42c0c693530ddb",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        173.50528,
+        174.00966,
+        175.01749,
+        255.0
+      ]
+    },
+    "terminal_g100_de": {
+      "sha256": "09a68c65ff4778926ded9991cdc101d80811fde2c3c849eb1a57f7c2f48c694a",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        30.823923,
+        32.004337,
+        33.19415,
+        255.0
+      ]
+    },
+    "terminal_g100_en": {
+      "sha256": "09a68c65ff4778926ded9991cdc101d80811fde2c3c849eb1a57f7c2f48c694a",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        30.823923,
+        32.004337,
+        33.19415,
+        255.0
+      ]
+    },
+    "terminal_white_de": {
+      "sha256": "653a55f50fe94de19a56ae3228ed233f686a7f3c55ed32aa12aadf72b120e644",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        165.26009,
+        166.56636,
+        168.0282,
+        255.0
+      ]
+    },
+    "terminal_white_en": {
+      "sha256": "653a55f50fe94de19a56ae3228ed233f686a7f3c55ed32aa12aadf72b120e644",
+      "width": 540,
+      "height": 960,
+      "mean_rgba": [
+        165.26009,
+        166.56636,
+        168.0282,
+        255.0
+      ]
+    }
+  }
+}

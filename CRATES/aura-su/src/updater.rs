@@ -1,0 +1,765 @@
+//! AURA Self-Updater with Pure-Rust `rustls` HTTPS transport, mandatory SHA-256
+//! (+ optional Ed25519) verification, and atomic 6-phase takeover execution with
+//! automatic snapshot rollback.
+
+use std::path::{Path, PathBuf};
+
+use aura_core::AuraOptions;
+use aura_pkg::{PackageArchive, verify_ed25519, verify_sha256};
+use serde::{Deserialize, Serialize};
+
+use crate::sys::{FsOps, SysEnv};
+use crate::takeover::{TakeoverConfig, TakeoverDaemonControl, TakeoverReport, run_takeover};
+
+pub const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest";
+pub const GITHUB_RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases?per_page=10";
+
+/// GitHub release channel selector (`stable` vs `prerelease`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Prerelease,
+}
+
+impl UpdateChannel {
+    pub fn from_slug(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "prerelease" | "pre" | "beta" | "canary" => Self::Prerelease,
+            _ => Self::Stable,
+        }
+    }
+
+    pub fn api_url(self) -> &'static str {
+        match self {
+            Self::Stable => GITHUB_LATEST_RELEASE_API,
+            Self::Prerelease => GITHUB_RELEASES_LIST_API,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAssetInfo {
+    pub version: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub sha256sums_url: String,
+    #[serde(default)]
+    pub ed25519_sig_hex: Option<String>,
+    #[serde(default)]
+    pub attestation_url: Option<String>,
+    #[serde(default)]
+    pub release_notes: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub asset: Option<ReleaseAssetInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateApplyRequest {
+    pub current_version: String,
+    pub expected_pubkey_hex: Option<String>,
+    pub staging_dir: PathBuf,
+    pub takeover_config: TakeoverConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateApplyReport {
+    pub version: String,
+    pub verified_sha256: String,
+    pub ed25519_verified: bool,
+    pub takeover: TakeoverReport,
+}
+
+/// Pluggable release transport (Pure-Rust `rustls` HTTPS in production, `MockUpdateSource` in tests).
+pub trait UpdateSource {
+    fn fetch_latest_release(&self) -> Result<ReleaseAssetInfo, String>;
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String>;
+}
+
+/// Production release source backed by GitHub Releases REST API using Pure-Rust `rustls`
+/// (Android CA-store + `webpki-roots` fallback; zero `curl` / zero C-TLS dependency).
+#[derive(Debug, Clone)]
+pub struct GithubReleaseSource {
+    pub api_url: String,
+    pub channel: UpdateChannel,
+}
+
+impl Default for GithubReleaseSource {
+    fn default() -> Self {
+        Self {
+            api_url: GITHUB_LATEST_RELEASE_API.to_string(),
+            channel: UpdateChannel::Stable,
+        }
+    }
+}
+
+impl GithubReleaseSource {
+    pub fn for_channel(channel: UpdateChannel) -> Self {
+        Self {
+            api_url: channel.api_url().to_string(),
+            channel,
+        }
+    }
+}
+
+fn parse_release_object(val: &serde_json::Value) -> Result<ReleaseAssetInfo, String> {
+    let tag = val
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("release JSON missing tag_name")?
+        .to_string();
+    let assets = val
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("release JSON missing assets array")?;
+    let zip_asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|n| {
+                    let low = n.to_ascii_lowercase();
+                    low.starts_with("aura-") && low.ends_with(".zip")
+                })
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".zip"))
+            })
+        })
+        .ok_or("release contains no .zip artifact")?;
+    let sums_asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|n| n.to_ascii_lowercase().contains("sha256"))
+        })
+        .ok_or("release contains no SHA256SUMS.txt asset")?;
+
+    let asset_name = zip_asset
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let download_url = zip_asset
+        .get("browser_download_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let sha256sums_url = sums_asset
+        .get("browser_download_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let attestation_url = val
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let release_notes = val
+        .get("body")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let published_at = val
+        .get("published_at")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+
+    Ok(ReleaseAssetInfo {
+        version: tag,
+        asset_name,
+        download_url,
+        sha256sums_url,
+        ed25519_sig_hex: None,
+        attestation_url,
+        release_notes,
+        published_at,
+    })
+}
+
+impl UpdateSource for GithubReleaseSource {
+    fn fetch_latest_release(&self) -> Result<ReleaseAssetInfo, String> {
+        let raw = self.fetch_bytes(&self.api_url)?;
+        let val: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| format!("parse GitHub release JSON: {e}"))?;
+        if let Some(arr) = val.as_array() {
+            let candidate = arr
+                .iter()
+                .find(|item| {
+                    let is_draft = item
+                        .get("draft")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let is_pre = item
+                        .get("prerelease")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    !is_draft && (self.channel == UpdateChannel::Prerelease || !is_pre)
+                })
+                .ok_or("no matching GitHub release found for selected channel")?;
+            return parse_release_object(candidate);
+        }
+        parse_release_object(&val)
+    }
+
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("https://") {
+            return Err(format!("refusing non-HTTPS update URL: {url}"));
+        }
+        #[cfg(feature = "https-ota")]
+        {
+            let headers = [("Accept", "application/vnd.github+json")];
+            crate::tls_http::https_get_bytes(url, &headers, 60)
+        }
+        #[cfg(not(feature = "https-ota"))]
+        {
+            Err(
+                "HTTPS OTA updates are disabled in this build (compile with feature `https-ota`)"
+                    .into(),
+            )
+        }
+    }
+}
+
+/// Detects the installed AURA version in priority order:
+/// 1. `/data/adb/modules/aura/module.prop` (`version=...`)
+/// 2. `/data/adb/aura/state.json` (`"version": "..."`)
+/// 3. Compile-time `AURA_RELEASE_TAG` env var (set by `.github/workflows/release.yml`)
+/// 4. `fallback` (`CARGO_PKG_VERSION`)
+pub fn detect_installed_aura_version(sys: &dyn FsOps, fallback: &str) -> String {
+    if let Ok(prop) = sys.read_to_string(Path::new("/data/adb/modules/aura/module.prop")) {
+        for line in prop.lines() {
+            if let Some(v) = line.trim().strip_prefix("version=") {
+                let clean = v.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+    }
+    if let Ok(state_raw) = sys.read_to_string(Path::new(crate::ipc::AURAD_STATE_PATH))
+        && let Ok(state) = serde_json::from_str::<crate::takeover::TakeoverState>(&state_raw)
+        && !state.version.trim().is_empty()
+    {
+        return state.version;
+    }
+    if let Some(tag) = option_env!("AURA_RELEASE_TAG") {
+        let clean = tag.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+/// Extract expected 64-char SHA-256 hex digest for `asset_name` from `SHA256SUMS.txt`.
+pub fn parse_sha256sums(sums_text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim();
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        let name = raw_name.trim_start_matches('*');
+        if (name == target || name.ends_with(&format!("/{target}")))
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn parse_version_nums(raw: &str) -> Vec<u64> {
+    raw.trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['.', '-', '_'])
+        .filter_map(|seg| {
+            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                None
+            } else {
+                digits.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` when `latest` represents a newer release tag than `current`.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    let cur = current.trim().trim_start_matches(['v', 'V']);
+    let lat = latest.trim().trim_start_matches(['v', 'V']);
+    if cur.eq_ignore_ascii_case(lat) {
+        return false;
+    }
+    let cnums = parse_version_nums(cur);
+    let lnums = parse_version_nums(lat);
+    if !cnums.is_empty() && !lnums.is_empty() {
+        if cnums.len() == 1 && lnums.len() == 1 {
+            return lnums[0] > cnums[0];
+        }
+        if lnums != cnums {
+            return lnums > cnums;
+        }
+    }
+    lat > cur
+}
+
+/// Query `source` and report whether a newer AURA release is available.
+pub fn check_for_update(
+    current_version: &str,
+    source: &dyn UpdateSource,
+) -> Result<UpdateCheckResult, String> {
+    let asset = source.fetch_latest_release()?;
+    let update_available = is_newer_version(current_version, &asset.version);
+    Ok(UpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: asset.version.clone(),
+        update_available,
+        asset: Some(asset),
+    })
+}
+
+/// Download, cryptographically verify (`SHA-256` mandatory, `Ed25519` optional/pinned),
+/// safely extract into `staging_dir`, and execute the atomic 6-phase takeover with rollback.
+pub fn apply_self_update(
+    sys: &dyn SysEnv,
+    daemon: &dyn TakeoverDaemonControl,
+    source: &dyn UpdateSource,
+    req: &UpdateApplyRequest,
+) -> Result<UpdateApplyReport, String> {
+    let asset = source.fetch_latest_release()?;
+    if !asset.download_url.starts_with("https://") || !asset.sha256sums_url.starts_with("https://")
+    {
+        return Err("update aborted: release URLs must use https://".into());
+    }
+
+    let sums_bytes = source.fetch_bytes(&asset.sha256sums_url)?;
+    let sums_text = std::str::from_utf8(&sums_bytes)
+        .map_err(|_| "update aborted: SHA256SUMS.txt is not valid UTF-8".to_string())?;
+    let expected_sha = parse_sha256sums(sums_text, &asset.asset_name).ok_or_else(|| {
+        format!(
+            "update aborted: '{}' missing from SHA256SUMS.txt",
+            asset.asset_name
+        )
+    })?;
+
+    let zip_bytes = source.fetch_bytes(&asset.download_url)?;
+    verify_sha256(&zip_bytes, &expected_sha)
+        .map_err(|e| format!("update aborted (SHA-256 verification failed): {e}"))?;
+
+    let mut ed25519_verified = false;
+    if let Some(pk_hex) = &req.expected_pubkey_hex {
+        let sig_hex = asset.ed25519_sig_hex.as_deref().ok_or(
+            "update aborted: pinned Ed25519 public key supplied but release has no signature",
+        )?;
+        verify_ed25519(&zip_bytes, pk_hex, sig_hex)
+            .map_err(|e| format!("update aborted (Ed25519 signature invalid): {e}"))?;
+        ed25519_verified = true;
+    }
+
+    // Clean any stale staging files and extract safely (Zip-Slip guarded by PackageArchive::from_bytes).
+    let _ = sys.remove_dir_all(&req.staging_dir);
+    let _ = sys.create_dir_all(&req.staging_dir);
+    let archive =
+        PackageArchive::from_bytes(zip_bytes).map_err(|e| format!("invalid update ZIP: {e}"))?;
+    let entries = archive
+        .list_entries()
+        .map_err(|e| format!("list update ZIP: {e}"))?;
+    for rel in entries {
+        if rel.ends_with('/') {
+            continue;
+        }
+        let data = archive
+            .read_entry(&rel)
+            .map_err(|e| format!("read '{rel}' from update ZIP: {e}"))?;
+        let dst = req.staging_dir.join(&rel);
+        sys.write_bytes(&dst, &data)
+            .map_err(|e| format!("stage '{}': {e}", dst.display()))?;
+    }
+
+    let mut cfg = req.takeover_config.clone();
+    cfg.source_dir = req.staging_dir.clone();
+    cfg.version = asset.version.clone();
+    if cfg.pinned_trigger_cert_sha256.is_none() {
+        for rel in [
+            crate::takeover::AURA_TRIGGER_ASSET_CERT_REL,
+            crate::takeover::AURA_TRIGGER_CERT_REL,
+        ] {
+            if let Ok(raw) = sys.read_to_string(&req.staging_dir.join(rel)) {
+                let clean = raw.trim();
+                if clean.len() == 64 {
+                    cfg.pinned_trigger_cert_sha256 = Some(clean.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    let existing_options = sys
+        .read_to_string(Path::new(crate::options_store::AURA_OPTIONS_PATH))
+        .ok();
+    // Preserve Sole-Manager mode across OTA updates when bootloader is unlocked.
+    if !cfg.remove_legacy_managers
+        && !cfg.write_guard_active
+        && let Ok(state_raw) = sys.read_to_string(Path::new(crate::ipc::AURAD_STATE_PATH))
+        && let Ok(prev_state) = serde_json::from_str::<crate::takeover::TakeoverState>(&state_raw)
+        && prev_state.sole_manager
+    {
+        cfg.remove_legacy_managers = true;
+    }
+    let takeover = run_takeover(sys, &cfg, daemon)
+        .map_err(|e| format!("atomic takeover failed (rollback executed if needed): {e}"))?;
+    let _ = sys.remove_dir_all(&req.staging_dir);
+    // Ensure persistent options remain untouched across OTA updates.
+    if let Some(prev_opts_raw) = existing_options
+        && sys
+            .read_to_string(Path::new(crate::options_store::AURA_OPTIONS_PATH))
+            .is_err()
+        && let Ok(opts) = AuraOptions::from_toml_lenient(&prev_opts_raw)
+    {
+        let _ = crate::options_store::save_options_atomic(
+            sys,
+            Path::new(crate::options_store::AURA_OPTIONS_PATH),
+            &opts,
+        );
+    }
+
+    Ok(UpdateApplyReport {
+        version: asset.version,
+        verified_sha256: expected_sha,
+        ed25519_verified,
+        takeover,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::path::Path;
+
+    use aura_core::ExecutionContext;
+    use aura_pkg::{sha256_hex, sign_ed25519};
+    use zip::write::SimpleFileOptions;
+
+    use crate::error::RootError;
+    use crate::ipc::{TriggerAuthConfig, build_test_v2_signed_apk};
+    use crate::sys::{CommandOutput, FsOps, MockSys};
+
+    struct MockUpdateSource {
+        asset: ReleaseAssetInfo,
+        files: BTreeMap<String, Vec<u8>>,
+    }
+
+    impl UpdateSource for MockUpdateSource {
+        fn fetch_latest_release(&self) -> Result<ReleaseAssetInfo, String> {
+            Ok(self.asset.clone())
+        }
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+            self.files
+                .get(url)
+                .cloned()
+                .ok_or_else(|| format!("mock 404: {url}"))
+        }
+    }
+
+    struct MockDaemon {
+        gate1_ok: bool,
+    }
+
+    impl TakeoverDaemonControl for MockDaemon {
+        fn restart_and_wait_daemon(
+            &self,
+            _sys: &dyn SysEnv,
+            _binary_path: &Path,
+        ) -> crate::error::RootResult<()> {
+            Ok(())
+        }
+        fn ping_daemon_euid(&self, _sys: &dyn SysEnv) -> crate::error::RootResult<u32> {
+            if self.gate1_ok {
+                Ok(0)
+            } else {
+                Err(RootError::Ipc("gate 1 simulated failure".into()))
+            }
+        }
+        fn verify_socket_auth(
+            &self,
+            _sys: &dyn SysEnv,
+            _auth: &TriggerAuthConfig,
+        ) -> crate::error::RootResult<()> {
+            Ok(())
+        }
+    }
+
+    fn build_update_zip(apk_bytes: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            for (name, data) in [
+                (
+                    "module.prop",
+                    b"id=aura\nname=AURA\nversion=V261299\nversionCode=261299\nauthor=DEV-ICE\ndescription=AURA\n".as_slice(),
+                ),
+                ("system/bin/aura", b"\x7fELF_AURA_NEW".as_slice()),
+                ("system/app/AuraTrigger/AuraTrigger.apk", apk_bytes),
+                ("service.sh", b"#!/system/bin/sh\nexit 0\n".as_slice()),
+                ("post-fs-data.sh", b"#!/system/bin/sh\nexit 0\n".as_slice()),
+                ("action.sh", b"#!/system/bin/sh\nexit 0\n".as_slice()),
+            ] {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf
+    }
+
+    fn setup_sys_and_source(
+        tamper_sha: bool,
+        tamper_sig: bool,
+    ) -> (MockSys, MockUpdateSource, String, String) {
+        let cert_der = b"\x30\x82\x01\x00UPDATER_CERT";
+        let cert_pin = sha256_hex(cert_der);
+        let apk_bytes = build_test_v2_signed_apk(cert_der);
+        let zip_bytes = build_update_zip(&apk_bytes);
+        let real_sha = sha256_hex(&zip_bytes);
+
+        let seed = [42u8; 32];
+        let (pk_hex, real_sig) = sign_ed25519(&zip_bytes, &hex::encode(seed)).unwrap();
+        let sig_hex = if tamper_sig {
+            "00".repeat(64)
+        } else {
+            real_sig
+        };
+
+        let dl_url = "https://example.invalid/AURA-V261299.zip".to_string();
+        let sums_url = "https://example.invalid/SHA256SUMS.txt".to_string();
+        let sums_body = if tamper_sha {
+            format!("{}  AURA-V261299.zip\n", "ff".repeat(32))
+        } else {
+            format!("{real_sha}  AURA-V261299.zip\n")
+        };
+
+        let mut files = BTreeMap::new();
+        files.insert(dl_url.clone(), zip_bytes);
+        files.insert(sums_url.clone(), sums_body.into_bytes());
+
+        let source = MockUpdateSource {
+            asset: ReleaseAssetInfo {
+                version: "V261299".into(),
+                asset_name: "AURA-V261299.zip".into(),
+                download_url: dl_url,
+                sha256sums_url: sums_url,
+                ed25519_sig_hex: Some(sig_hex),
+                attestation_url: None,
+                release_notes: Some("Test release notes".into()),
+                published_at: Some("2026-12-20T00:00:00Z".into()),
+            },
+            files,
+        };
+
+        let sys = MockSys::new()
+            .with_dir("/data/adb/modules")
+            .with_file(
+                "/data/adb/modules/aura/module.prop",
+                "id=aura\nname=AURA\nversion=V261222\nversionCode=261222\nauthor=DEV-ICE\ndescription=OLD\n",
+            )
+            .with_file("/data/adb/modules/aura/system/bin/aura", b"\x7fELF_AURA_OLD")
+            .with_file("/data/adb/modules/aura/service.sh", "#!/system/bin/sh\nexit 0\n")
+            .with_file("/data/adb/modules/aura/post-fs-data.sh", "#!/system/bin/sh\nexit 0\n")
+            .with_file("/data/adb/modules/aura/action.sh", "#!/system/bin/sh\nexit 0\n")
+            .with_command("magisk", &["-v"], CommandOutput::ok("28.1:MAGISK"))
+            .with_command("magisk", &["-V"], CommandOutput::ok("28100"))
+            .with_command("magisk", &["--sqlite", "SELECT value FROM settings WHERE key='zygisk'"], CommandOutput::ok("value=1\n"))
+            .with_command("magisk", &["--sqlite", "SELECT value FROM settings WHERE key='denylist'"], CommandOutput::ok("value=1\n"))
+            .with_command("magisk", &["--sqlite", "SELECT value FROM settings WHERE key='mnt_ns'"], CommandOutput::ok("value=0\n"))
+            .with_command("magisk", &["--sqlite", "SELECT value FROM settings WHERE key='multiuser_mode'"], CommandOutput::ok("value=0\n"))
+            .with_command("magisk", &["--denylist", "ls"], CommandOutput::ok(""))
+            .with_command("getprop", &["ro.boot.slot_suffix"], CommandOutput::ok("_a"))
+            .with_command("sh", &["-n", "/data/adb/modules/aura/service.sh"], CommandOutput::ok(""))
+            .with_command("sh", &["-n", "/data/adb/modules/aura/post-fs-data.sh"], CommandOutput::ok(""))
+            .with_command("sh", &["-n", "/data/adb/modules/aura/action.sh"], CommandOutput::ok(""))
+            .with_file("/proc/version", "Linux version 6.1.75-android14-11-g123");
+
+        (sys, source, cert_pin, pk_hex)
+    }
+
+    #[test]
+    fn self_updater_happy_path_verifies_sha256_ed25519_and_runs_atomic_takeover() {
+        let (sys, source, cert_pin, pk_hex) = setup_sys_and_source(false, false);
+        let check = check_for_update("V261222", &source).unwrap();
+        assert!(check.update_available);
+        assert_eq!(check.latest_version, "V261299");
+
+        let req = UpdateApplyRequest {
+            current_version: "V261222".into(),
+            expected_pubkey_hex: Some(pk_hex),
+            staging_dir: PathBuf::from("/tmp/aura-update-stage"),
+            takeover_config: TakeoverConfig {
+                dry_run: false,
+                source_dir: PathBuf::from("/tmp/aura-update-stage"),
+                current_euid: 0,
+                pid: 99,
+                now_epoch_s: 1_766_220_000,
+                version: "V261299".into(),
+                pinned_trigger_cert_sha256: Some(cert_pin),
+                context: ExecutionContext::BootedAndroid,
+                remove_legacy_managers: false,
+                write_guard_active: false,
+            },
+        };
+        let report =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: true }, &source, &req).unwrap();
+        assert!(report.ed25519_verified);
+        assert!(report.takeover.self_test.as_ref().unwrap().passed);
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/modules/aura/system/bin/aura")).unwrap(),
+            b"\x7fELF_AURA_NEW"
+        );
+    }
+
+    #[test]
+    fn self_updater_aborts_hard_on_sha256_mismatch_without_touching_module_dir() {
+        let (sys, source, cert_pin, pk_hex) = setup_sys_and_source(true, false);
+        let req = UpdateApplyRequest {
+            current_version: "V261222".into(),
+            expected_pubkey_hex: Some(pk_hex),
+            staging_dir: PathBuf::from("/tmp/aura-update-stage"),
+            takeover_config: TakeoverConfig {
+                pinned_trigger_cert_sha256: Some(cert_pin),
+                ..TakeoverConfig::default()
+            },
+        };
+        let err =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: true }, &source, &req).unwrap_err();
+        assert!(err.contains("SHA-256"), "unexpected error: {err}");
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/modules/aura/system/bin/aura")).unwrap(),
+            b"\x7fELF_AURA_OLD"
+        );
+    }
+
+    #[test]
+    fn self_updater_aborts_hard_on_ed25519_signature_mismatch() {
+        let (sys, source, cert_pin, pk_hex) = setup_sys_and_source(false, true);
+        let req = UpdateApplyRequest {
+            current_version: "V261222".into(),
+            expected_pubkey_hex: Some(pk_hex),
+            staging_dir: PathBuf::from("/tmp/aura-update-stage"),
+            takeover_config: TakeoverConfig {
+                pinned_trigger_cert_sha256: Some(cert_pin),
+                ..TakeoverConfig::default()
+            },
+        };
+        let err =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: true }, &source, &req).unwrap_err();
+        assert!(err.contains("Ed25519"), "unexpected error: {err}");
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/modules/aura/system/bin/aura")).unwrap(),
+            b"\x7fELF_AURA_OLD"
+        );
+    }
+
+    #[test]
+    fn self_updater_rolls_back_atomically_when_takeover_gate_fails() {
+        let (sys, source, cert_pin, pk_hex) = setup_sys_and_source(false, false);
+        let req = UpdateApplyRequest {
+            current_version: "V261222".into(),
+            expected_pubkey_hex: Some(pk_hex),
+            staging_dir: PathBuf::from("/tmp/aura-update-stage"),
+            takeover_config: TakeoverConfig {
+                dry_run: false,
+                source_dir: PathBuf::from("/tmp/aura-update-stage"),
+                current_euid: 0,
+                pid: 99,
+                now_epoch_s: 1_766_220_001,
+                version: "V261299".into(),
+                pinned_trigger_cert_sha256: Some(cert_pin),
+                context: ExecutionContext::BootedAndroid,
+                remove_legacy_managers: false,
+                write_guard_active: false,
+            },
+        };
+        let report =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: false }, &source, &req).unwrap();
+        assert!(!report.takeover.succeeded);
+        assert!(report.takeover.rolled_back);
+        assert!(!report.takeover.self_test.as_ref().unwrap().passed);
+        // Old binary must be restored cleanly after rollback.
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/modules/aura/system/bin/aura")).unwrap(),
+            b"\x7fELF_AURA_OLD"
+        );
+    }
+
+    #[test]
+    fn self_updater_preserves_options_toml_across_update() {
+        let (sys, source, cert_pin, pk_hex) = setup_sys_and_source(false, false);
+        let opt_path = Path::new(crate::options_store::AURA_OPTIONS_PATH);
+        let opts = AuraOptions {
+            theme: aura_core::ThemeId::White,
+            language: aura_core::Language::De,
+            ..Default::default()
+        };
+        crate::options_store::save_options_atomic(&sys, opt_path, &opts).unwrap();
+
+        let req = UpdateApplyRequest {
+            current_version: "V261222".into(),
+            expected_pubkey_hex: Some(pk_hex),
+            staging_dir: PathBuf::from("/tmp/aura-update-stage"),
+            takeover_config: TakeoverConfig {
+                dry_run: false,
+                source_dir: PathBuf::from("/tmp/aura-update-stage"),
+                current_euid: 0,
+                pid: 99,
+                now_epoch_s: 1_766_220_000,
+                version: "V261299".into(),
+                pinned_trigger_cert_sha256: Some(cert_pin),
+                context: ExecutionContext::BootedAndroid,
+                remove_legacy_managers: false,
+                write_guard_active: false,
+            },
+        };
+        apply_self_update(&sys, &MockDaemon { gate1_ok: true }, &source, &req).unwrap();
+        let after = crate::options_store::load_options(&sys, opt_path);
+        assert_eq!(after.theme, aura_core::ThemeId::White);
+        assert_eq!(after.language, aura_core::Language::De);
+        assert_eq!(detect_installed_aura_version(&sys, "fallback"), "V261299");
+    }
+
+    #[test]
+    fn version_compare_and_sha256sums_parser_work() {
+        assert!(is_newer_version("V261222", "V261225"));
+        assert!(!is_newer_version("V261222", "V261222"));
+        assert!(!is_newer_version("V261222", "V261219"));
+        let sample = format!("{} *AURA-V261299.zip\n", "ab".repeat(32));
+        assert_eq!(
+            parse_sha256sums(&sample, "AURA-V261299.zip").as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+    }
+}

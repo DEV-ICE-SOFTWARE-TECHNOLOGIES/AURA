@@ -1,0 +1,226 @@
+# AURA GApps — Zero-Blob Starter Manifest (Schema v2 Kiosk Installer)
+# Built for Android 14–17 (API 34–37, arm64-v8a). Contains ZERO proprietary binaries.
+
+schema_version = 2
+id = "dev.ice.aura.gapps"
+name = "AURA GApps"
+version = "2026.12.20"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+description = "Modular, brick-safe OpenGApps AROMA successor with MicroG, Pixel Exclusives, Smart-Placement & addon.d-v2."
+package_kind = "system-mod"
+default_theme = "g100"
+ui_mode = "installer-only"
+audio_default = "muted"
+delivery_mode = "hybrid"
+
+[catalog]
+catalog_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps/releases/latest/download/catalog-api35.toml"
+ed25519_pubkey = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+fallback_mirrors = []
+
+[compat]
+min_api = 34
+max_api = 37
+allowed_abis = ["arm64-v8a"]
+requires_root = false
+requires_recovery = false
+check_first_boot_gms = true
+check_signature_spoofing = true
+partition_space_guard = { product_min_mb = 64, system_ext_min_mb = 32, data_min_mb = 256 }
+
+[[pages]]
+id = "core_tier"
+kind = "checklist"
+title = "1 · Core Framework"
+subtitle = "Select Google Mobile Services or FOSS MicroG (mutually exclusive)."
+
+[[pages.items]]
+id = "tier_core"
+title = "Google Core (GMS + Play Store)"
+subtitle = "GMS Core, GSF, Phonesky, ConfigUpdater & sliced core permissions"
+badge = "CORE"
+selected = true
+radio_group = "core_tier"
+size_mb = 180
+download_kb = 84000
+conflicts = ["tier_microg"]
+partition = "product"
+chunk_id = "core_gms"
+
+[[pages.items]]
+id = "tier_microg"
+title = "MicroG FOSS Core + Companion"
+subtitle = "Open-source GMS layer (requires ROM signature spoofing)"
+badge = "FOSS"
+selected = false
+radio_group = "core_tier"
+size_mb = 42
+download_kb = 21500
+conflicts = ["tier_core"]
+requires_signature_spoofing = true
+partition = "product"
+chunk_id = "core_microg"
+
+[[pages]]
+id = "pixel_exclusives"
+kind = "checklist"
+title = "2 · Pixel Exclusives"
+subtitle = "Wallpapers & Sounds work with BOTH GMS and MicroG."
+
+[[pages.items]]
+id = "pixel_launcher"
+title = "Pixel Launcher"
+subtitle = "NexusLauncherRelease replacing AOSP Launcher3/Trebuchet"
+badge = "PIXEL"
+selected = true
+size_mb = 38
+download_kb = 19200
+depends = ["tier_core"]
+requires_gms = true
+replaces_aosp = [
+  "/product/priv-app/Launcher3QuickStep",
+  "/product/priv-app/Trebuchet",
+  "/product/app/Launcher3",
+]
+install_target = "system"
+partition = "product"
+chunk_id = "pixel_launcher"
+
+[[pages.items]]
+id = "pixel_wallpapers"
+title = "Pixel Wallpapers, Themes & Emoji Workshop"
+subtitle = "Works on GMS AND MicroG (no Play Services dependency)"
+badge = "FOSS OK"
+selected = true
+size_mb = 64
+download_kb = 32000
+requires_gms = false
+replaces_aosp = [
+  "/product/priv-app/ThemePicker",
+  "/product/app/WallpaperPicker2",
+]
+install_target = "system"
+partition = "product"
+chunk_id = "pixel_wallpapers"
+
+[[pages.items]]
+id = "pixel_sounds"
+title = "Pixel Sounds & Media"
+subtitle = "SoundPicker + curated Pixel ringtones, alarms & notifications"
+badge = "FOSS OK"
+selected = false
+size_mb = 28
+download_kb = 18500
+requires_gms = false
+replaces_aosp = ["/product/priv-app/SoundPicker"]
+install_target = "system"
+partition = "product"
+chunk_id = "pixel_sounds"
+
+[[pages.items]]
+id = "pixel_intelligence"
+title = "Pixel Intelligence (ASI)"
+subtitle = "DevicePersonalizationPrebuilt + libhwinfo & minimal feature XML"
+badge = "PIXEL"
+selected = false
+size_mb = 72
+download_kb = 41000
+depends = ["tier_core"]
+requires_gms = true
+replaces_aosp = [
+  "/system_ext/priv-app/StorageManager",
+  "/system_ext/priv-app/SettingsIntelligence",
+]
+install_target = "system"
+partition = "system_ext"
+chunk_id = "pixel_intelligence"
+
+[[pages]]
+id = "google_system"
+kind = "checklist"
+title = "3 · Google System Replacements"
+subtitle = "Clean AOSP replacements with exact net-delta accounting."
+
+[[pages.items]]
+id = "google_dialer"
+title = "Google Dialer"
+subtitle = "Includes dialer support JAR & call-recording feature XML"
+badge = "SYS"
+selected = false
+size_mb = 48
+download_kb = 26400
+depends = ["tier_core"]
+requires_gms = true
+replaces_aosp = ["/product/priv-app/Dialer"]
+install_target = "system"
+partition = "product"
+chunk_id = "google_dialer"
+
+[[pages.items]]
+id = "gboard"
+title = "Gboard + Offline Dictionaries"
+subtitle = "LatinIMEGooglePrebuilt with d3_lms language models"
+badge = "SYS"
+selected = true
+size_mb = 62
+download_kb = 36800
+requires_gms = false
+replaces_aosp = ["/product/app/LatinIME"]
+install_target = "system"
+partition = "product"
+chunk_id = "gboard"
+
+[[pages]]
+id = "google_apps"
+kind = "checklist"
+title = "4 · Optional Google Apps (Smart-Placement)"
+subtitle = "Automatically offloadable to /data/app when /product space is tight."
+
+[[pages.items]]
+id = "google_photos"
+title = "Google Photos"
+subtitle = "Replaces Gallery2 (Smart-Split eligible)"
+badge = "APP"
+selected = false
+size_mb = 118
+download_kb = 58000
+replaces_aosp = ["/product/app/Gallery2"]
+install_target = "data_preferred"
+partition = "product"
+chunk_id = "google_photos"
+
+[[pages.items]]
+id = "google_calendar"
+title = "Google Calendar"
+subtitle = "Replaces Calendar / Etar (Smart-Split eligible)"
+badge = "APP"
+selected = false
+size_mb = 34
+download_kb = 19000
+replaces_aosp = ["/product/app/Calendar", "/product/app/Etar"]
+install_target = "data_preferred"
+partition = "product"
+chunk_id = "google_calendar"
+
+[[pages.items]]
+id = "safe_props"
+title = "Curated ROM-Safe GApps Props"
+subtitle = "Only GApps/Gboard/SetupWizard flags — zero display/modem/vendor props"
+badge = "PROP"
+selected = true
+size_mb = 0
+prop_override = "ro.com.google.clientidbase=android-google"
+
+[[pages]]
+id = "install"
+kind = "install"
+title = "Deploying AURA GApps"
+subtitle = "Verifying Ed25519 catalog & SHA-256 chunks before extraction..."
+phases = [
+  "Pre-Flight ABI, Slot, Filesystem & Space Budget",
+  "Verify Ed25519 Catalog & SHA-256 Chunk Hashes",
+  "Stream Chunks (Zero-Scratch Pure-Rust Tar)",
+  "Remove/Whiteout Replaced AOSP Paths & Sync SELinux",
+  "Generate A/B-Compatible addon.d-v2 Survival Script",
+]
+primary_action = "Finish"

@@ -1,0 +1,26 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+SPDX-License-Identifier: GPL-2.0-only
+
+Copyright (C) 2026 DEV-ICE SOFTWARE TECHNOLOGIES
+
+Scope Notice (AURA Monorepo License Boundary):
+This directory (`KERNEL/aura-su-lkm/`) contains the minimal ARM64 GKI 2.0 Linux
+Kernel Module (`aura_su.ko`) licensed strictly under the GNU General Public
+License, version 2 ONLY (GPL-2.0-only), as required by the Linux kernel module
+ABI.
+
+All Rust userspace crates under `CRATES/*` remain strictly clean-room
+`MIT OR Apache-2.0` and communicate with `aura_su.ko` exclusively over the
+stable Linux Generic Netlink UAPI (`"aura_su_v1"`). No GPLv2 code may be mixed
+into `CRATES/*`, and no compiled `.ko` binaries may be committed to Git.
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; version 2 of the License ONLY.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License v2.0 for full terms:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html

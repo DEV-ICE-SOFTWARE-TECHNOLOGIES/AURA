@@ -1,0 +1,60 @@
+[package]
+name = "aura-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aura-core = { path = "../CRATES/aura-core" }
+aura-pkg = { path = "../CRATES/aura-pkg" }
+aura-su = { path = "../CRATES/aura-su" }
+aura-super = { path = "../CRATES/aura-super" }
+aura-term = { path = "../CRATES/aura-term" }
+
+[[bin]]
+name = "fuzz_liblp_super"
+path = "fuzz_targets/fuzz_liblp_super.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_boot_img_cpio"
+path = "fuzz_targets/fuzz_boot_img_cpio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ota_payload_range"
+path = "fuzz_targets/fuzz_ota_payload_range.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ipc_frame"
+path = "fuzz_targets/fuzz_ipc_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_vt_terminal"
+path = "fuzz_targets/fuzz_vt_terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pkg_manifest"
+path = "fuzz_targets/fuzz_pkg_manifest.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA Online Hub — Ecosystem Registry &amp; GitHub Action</title>
+  <meta name="description" content="Browse AURA-powered Android modules, Custom ROMs &amp; recovery tools, and package your own project with DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=4" />
+  <style>
+    .hub-wrap { max-width: 1280px; margin: 0 auto; padding: 84px 24px 64px; position: relative; z-index: 2; }
+    .hub-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin: 24px 0 18px; }
+    .hub-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+    .hub-filter-btn { background: var(--surface-card); color: var(--text-2); border: 1px solid var(--border); padding: 8px 14px; font-family: "IBM Plex Mono", monospace; font-size: 12px; cursor: pointer; }
+    .hub-filter-btn.active, .hub-filter-btn:hover { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+    .hub-search { background: var(--surface-card); color: var(--text-1); border: 1px solid var(--border-strong); padding: 9px 14px; font-family: "IBM Plex Mono", monospace; font-size: 13px; min-width: 240px; flex: 1; max-width: 420px; }
+    .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-bottom: 48px; }
+    .hub-card { background: var(--surface-card); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 20px; display: flex; flex-direction: column; gap: 10px; backdrop-filter: blur(8px); }
+    .hub-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .hub-card h3 { margin: 0; font-size: 18px; font-weight: 600; color: var(--text-1); }
+    .hub-repo { font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--interactive-light); text-decoration: none; }
+    .hub-desc { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text-2); flex: 1; }
+    .hub-meta { display: flex; flex-wrap: wrap; gap: 10px; font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--text-muted); }
+    .hub-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .hub-badge { font-family: "IBM Plex Mono", monospace; font-size: 11px; padding: 3px 8px; background: var(--layer-2); color: var(--text-1); border: 1px solid var(--border); text-transform: uppercase; white-space: nowrap; flex-shrink: 0; }
+    .hub-repo { font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--interactive-light); text-decoration: none; overflow-wrap: anywhere; }
+    .hub-code { background: var(--code-bg); border: 1px solid var(--border); padding: 20px; overflow-x: auto; font-family: "IBM Plex Mono", monospace; font-size: 12.5px; line-height: 1.55; color: var(--text-1); }
+  </style>
+</head>
+<body id="top">
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud" aria-label="Kinetic Canvas Showcase Controls">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span>
+      <strong data-aura-chapter>ORBITAL BONDS</strong>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button">
+      <span>Return to AURA</span>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#security">Security</a>
+      <a href="index.html#capabilities">Capabilities</a>
+      <a href="index.html#downloads">Downloads</a>
+      <a href="hub.html" class="is-active">Online Hub</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <main class="hub-wrap">
+    <div class="eyebrow"><span class="dot"></span><span class="mono">ECOSYSTEM REGISTRY · AUTO-SYNCED</span></div>
+    <h1 class="hero__title" style="margin-top:8px;">AURA Online Hub</h1>
+    <p class="hero__lead" style="max-width:740px;">
+      Every public Android module, Custom ROM, ITTK automation &amp; recovery tool packaged with
+      <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main</code> is automatically indexed here and inside AURA's on-device Online Hub.
+    </p>
+
+    <div class="hub-toolbar">
+      <div class="hub-filters" id="hubFilters">
+        <button type="button" class="hub-filter-btn active" data-filter="all">ALL</button>
+        <button type="button" class="hub-filter-btn" data-filter="runtime">RUNTIME</button>
+        <button type="button" class="hub-filter-btn" data-filter="module">MODULE</button>
+        <button type="button" class="hub-filter-btn" data-filter="rom">ROM</button>
+        <button type="button" class="hub-filter-btn" data-filter="system-tool">SYSTEM-TOOL</button>
+      </div>
+      <input type="search" id="hubSearch" class="hub-search" placeholder="Search projects, repos, topics..." aria-label="Search Online Hub" />
+    </div>
+
+    <div id="hubStatus" class="hub-meta" style="margin-bottom:14px;">Loading AURA Online Hub registry...</div>
+    <div id="hubGrid" class="hub-grid"></div>
+
+    <div class="eyebrow"><span class="mono">CURATED STARTER CATALOG · TEMPLATES, ITTK AUTOMATIONS &amp; LINUX PROFILES</span></div>
+    <h2 style="margin:8px 0 12px; font-weight:400;">Ready-to-Use Starters &amp; Automation Recipes</h2>
+    <p style="max-width:760px; color:var(--text-2); margin-bottom:16px;">
+      Zero-overhead declarative starters validated in CI — open templates straight in <strong>AURA Wizard Studio</strong> or inspect sandboxed ITTK TOML rules and signed ARM64 Linux profiles.
+    </p>
+    <div id="starterGrid" class="hub-grid"></div>
+
+    <div class="eyebrow"><span class="mono">GITHUB ACTION · ZERO-CONFIG PACKAGING &amp; ED25519 SIGNING</span></div>
+    <h2 style="margin:8px 0 12px; font-weight:400;">Package &amp; Register Your AURA Project</h2>
+    <p style="max-width:760px; color:var(--text-2); margin-bottom:16px;">
+      Add topic <code>aura-installer</code> to your public GitHub repository and drop this step into your release workflow.
+      AURA automatically bundles the latest ARM64 runtime, validates your Schema v2 <code>aura-manifest.toml</code> (or auto-wraps <code>module.prop</code>), signs with SHA-256 / Ed25519, and indexes your release in the Online Hub.
+    </p>
+    <pre class="hub-code" id="actionSnippet">- name: Package with AURA Universal Action
+  uses: DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main
+  with:
+    source_dir: .
+    hub_category: module          # module | mod | rom | kernel
+    aura_version: latest          # or pinned tag e.g. V261222
+    output_zip: dist/my-project-aura.zip
+    upload_to_release: 'true'
+    publish_to_hub: 'true'
+    github_token: ${{ secrets.GITHUB_TOKEN }}
+    ed25519_private_key: ${{ secrets.AURA_ED25519_KEY }} # optional</pre>
+  </main>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script>
+    (function () {
+      const grid = document.getElementById("hubGrid");
+      const status = document.getElementById("hubStatus");
+      const searchEl = document.getElementById("hubSearch");
+      const filterBtns = Array.from(document.querySelectorAll(".hub-filter-btn"));
+      let allProjects = [];
+      let activeFilter = "all";
+
+      function esc(s) {
+        return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      }
+
+      function isExcludedLegacy(p) {
+        const hay = [p.repo, p.name, p.zip_name, ...(p.topics || [])].join(" ").toLowerCase();
+        if (hay.includes("aroma")) return true;
+        return hay.split(/[^a-z0-9_-]+/).some((t) => t === "ani" || t.startsWith("ani-") || t.startsWith("ani_"));
+      }
+
+      function render() {
+        const q = (searchEl.value || "").trim().toLowerCase();
+        const auraOnly = allProjects.filter((p) => !isExcludedLegacy(p));
+        const filtered = auraOnly.filter((p) => {
+          if (activeFilter !== "all" && (p.template || "").toLowerCase() !== activeFilter) return false;
+          if (!q) return true;
+          return [p.name, p.repo, p.description, p.template, (p.topics || []).join(" ")]
+            .join(" ")
+            .toLowerCase()
+            .includes(q);
+        });
+        status.textContent = `Showing ${filtered.length} of ${auraOnly.length} registered AURA project(s)`;
+        if (!filtered.length) {
+          grid.innerHTML = `<div class="hub-card"><h3>No matching projects</h3><p class="hub-desc">Try another filter or register your repo with <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main</code>.</p></div>`;
+          return;
+        }
+        grid.innerHTML = filtered.map((p) => `
+          <article class="hub-card">
+            <div class="hub-card-top">
+              <div>
+                <h3>${esc(p.name)}</h3>
+                <a class="hub-repo" href="https://github.com/${esc(p.repo)}" target="_blank" rel="noopener">${esc(p.repo)}</a>
+              </div>
+              <span class="hub-badge">${esc(p.template || "module")}</span>
+            </div>
+            <p class="hub-desc">${esc(p.description)}</p>
+            <div class="hub-meta">
+              <span>TAG: ${esc(p.tag)}</span>
+              <span>SIZE: ${esc(p.size_mb)} MB</span>
+              <span>★ ${esc(p.stars ?? 0)}</span>
+            </div>
+            <div class="hub-actions">
+              <a class="cds-btn cds-btn--primary" href="${esc(p.download_url)}" target="_blank" rel="noopener">Download ZIP</a>
+              ${p.sha256_url ? `<a class="cds-btn cds-btn--secondary" href="${esc(p.sha256_url)}" target="_blank" rel="noopener">SHA-256</a>` : ""}
+            </div>
+          </article>
+        `).join("");
+      }
+
+      filterBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeFilter = btn.dataset.filter || "all";
+          filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+          render();
+        });
+      });
+      searchEl.addEventListener("input", render);
+
+      fetch("registry/registry.json")
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))))
+        .catch(() =>
+          fetch("https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/REGISTRY/registry.json")
+            .then((r) => r.json())
+        )
+        .then((data) => {
+          allProjects = Array.isArray(data.projects) ? data.projects : [];
+          render();
+        })
+        .catch((err) => {
+          status.textContent = "Registry unavailable (" + err.message + ")";
+        });
+
+      const starterGrid = document.getElementById("starterGrid");
+      if (starterGrid) {
+        fetch("registry/starter-catalog.json")
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))))
+          .catch(() =>
+            fetch("https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/REGISTRY/starter-catalog.json")
+              .then((r) => r.json())
+          )
+          .then((doc) => {
+            const starters = Array.isArray(doc.starters) ? doc.starters : [];
+            starterGrid.innerHTML = starters.map((s) => `
+              <article class="hub-card" style="border-left-color:var(--accent-green);">
+                <div class="hub-card-top">
+                  <h3>${esc(s.name)}</h3>
+                  <span class="hub-badge">${esc(s.kind)}</span>
+                </div>
+                <p class="hub-desc">${esc(s.summary)}</p>
+                <div class="hub-meta"><span>${esc(s.repo_path)}</span></div>
+                <div class="hub-actions">
+                  ${s.studio_preset ? `<a class="cds-btn cds-btn--primary" href="studio.html?preset=${esc(s.studio_preset)}">Open in Studio &rarr;</a>` : `<a class="cds-btn cds-btn--secondary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/${esc(s.repo_path)}" target="_blank" rel="noopener">Inspect Recipe &#8599;</a>`}
+                </div>
+              </article>
+            `).join("");
+          })
+          .catch(() => {});
+      }
+    })();
+  </script>
+</body>
+</html>

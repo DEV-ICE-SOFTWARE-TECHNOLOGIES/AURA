@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "methods": [
+    {
+      "id": "magisk",
+      "kind": "magisk_apk",
+      "family": "magisk",
+      "variant": "magisk_official",
+      "repo": "topjohnwu/Magisk",
+      "fallback_sources": [],
+      "required": true,
+      "prerelease": false,
+      "asset_pattern": "Magisk-v*.apk"
+    },
+    {
+      "id": "kitsune",
+      "kind": "magisk_apk",
+      "family": "magisk",
+      "variant": "kitsune_mask",
+      "repo": "Jordan231111/KitsuneMagisk",
+      "fallback_sources": [
+        "AndnixSH/KitsuneMagisk"
+      ],
+      "required": false,
+      "prerelease": false,
+      "asset_pattern": "*.apk"
+    },
+    {
+      "id": "magisk_alpha",
+      "kind": "magisk_apk",
+      "family": "magisk",
+      "variant": "magisk_alpha",
+      "repo": "topjohnwu/Magisk",
+      "fallback_sources": [],
+      "required": false,
+      "prerelease": true,
+      "channel_json_url": "https://topjohnwu.github.io/magisk-files/canary.json",
+      "env_override": "MAGISK_ALPHA_URL",
+      "asset_pattern": "*.apk"
+    },
+    {
+      "id": "ksu",
+      "kind": "ksu_lkm",
+      "family": "kernel_su",
+      "variant": "kernel_su_official",
+      "repo": "tiann/KernelSU",
+      "fallback_sources": [],
+      "required": true,
+      "prerelease": false,
+      "ksud_pattern": "ksud-aarch64-linux-android",
+      "lkm_pattern": "(?:lkm-)?aarch64[-_](android[0-9]+-[0-9]+\\.[0-9]+)_kernelsu\\.ko"
+    },
+    {
+      "id": "ksu_next",
+      "kind": "ksu_lkm",
+      "family": "kernel_su",
+      "variant": "kernel_su_next",
+      "repo": "KernelSU-Next/KernelSU-Next",
+      "fallback_sources": [],
+      "required": false,
+      "prerelease": false,
+      "ksud_pattern": "ksud-aarch64-linux-android",
+      "lkm_pattern": "(?:lkm-)?aarch64[-_](android[0-9]+-[0-9]+\\.[0-9]+)_kernelsu\\.ko"
+    },
+    {
+      "id": "sukisu",
+      "kind": "ksu_lkm",
+      "family": "kernel_su",
+      "variant": "suki_su_ultra",
+      "repo": "SukiSU-Ultra/SukiSU-Ultra",
+      "fallback_sources": [
+        "ShirkNeko/SukiSU-Ultra"
+      ],
+      "required": false,
+      "prerelease": false,
+      "ksud_pattern": "ksud-aarch64-linux-android",
+      "lkm_pattern": "(?:lkm-)?aarch64[-_](android[0-9]+-[0-9]+\\.[0-9]+)_kernelsu\\.ko"
+    },
+    {
+      "id": "apatch",
+      "kind": "apatch_kp",
+      "family": "a_patch",
+      "variant": "a_patch",
+      "repo": "bmax121/KernelPatch",
+      "info_repo": "bmax121/APatch",
+      "fallback_sources": [],
+      "required": true,
+      "prerelease": false,
+      "asset_names": [
+        "kptools-android",
+        "kpimg-android"
+      ]
+    }
+  ]
+}

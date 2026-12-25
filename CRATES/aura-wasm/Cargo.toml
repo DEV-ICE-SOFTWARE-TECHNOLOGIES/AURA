@@ -1,0 +1,18 @@
+[package]
+name = "aura-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust WebAssembly simulator backend for AURA (zero Emscripten shims)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-files = { path = "../aura-files", default-features = false }
+aura-pkg = { path = "../aura-pkg", default-features = false }
+aura-su = { path = "../aura-su", default-features = false }
+serde.workspace = true
+serde_json.workspace = true

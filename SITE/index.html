@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA-SU — Zero-Touch Root &amp; Pure-Rust Runtime for Android</title>
+  <meta name="description" content="AURA-SU: 100% Clean-Room Pure-Rust Android runtime &amp; Zero-Touch GKI 2.0 root solution (aura_su.ko over Generic Netlink aura_su_v1), global SELinux Enforcing, Systemless Modules 2.0 (EROFS), randomized Launcher Icon, and 120 Hz IBM Carbon v11 UI." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=5" />
+</head>
+<body>
+  <!-- AURA 9-Chapter Procedural IBM Kinetic Canvas -->
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <!-- Fullscreen Kinetic Showcase / Screensaver HUD -->
+  <div class="aura-showcase-hud" aria-label="Kinetic Canvas Showcase Controls">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button" title="Click to advance to the next generative IBM chapter">
+      <span>IBM KINETIC ·</span>
+      <strong data-aura-chapter>ORBITAL BONDS</strong>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button">
+      <span>Return to AURA</span>
+      <span aria-hidden="true">&rarr;</span>
+    </button>
+  </div>
+
+  <!-- IBM Carbon UI Shell Header (48px) -->
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="#top">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">AURA-SU</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="#install">Install AURA-SU</a>
+      <a href="#modes">Trust Modes</a>
+      <a href="#security">Proof &amp; Security</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Simulator</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button" title="Toggle AURA 9-Chapter IBM Kinetic Canvas background">
+        <span class="mono">KINETIC: ON</span>
+      </button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button" title="Fullscreen IBM Kinetic Canvas / Screensaver preview">
+        <span class="mono">SCREENSAVER</span>
+      </button>
+      <button id="themeToggle" class="cds-header__btn" type="button" title="Cycle official IBM Carbon themes (Gray 100 / Gray 90 / Gray 10 / White)">
+        <span class="mono" id="themeLabel">G100</span>
+      </button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        GitHub <span aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Leadspace -->
+    <section class="hero">
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <div class="eyebrow">
+            <span class="dot"></span>
+            <span class="mono" id="releaseBadge">AURA-SU NATIVE · 13 PURE-RUST CRATES · ZERO-TOUCH ROOT · MIT / APACHE-2.0</span>
+          </div>
+          <h1 class="hero__title">
+            AURA-SU —<br />Zero-Touch Root<br />for Android.
+          </h1>
+          <p class="hero__lead">
+            Replaces fragile root-hiding stacks and custom kernel forks with a clean-room <strong>Pure-Rust</strong> daemon
+            (<code>aurad</code>) and one minimal GKI 2.0 kernel module (<code>aura_su.ko</code>) over Generic Netlink
+            <code>"aura_su_v1"</code> — keeping your stock kernel untouched, global SELinux <strong>Enforcing</strong>,
+            and <strong>zero global <code>/system/bin/su</code> on disk</strong>.
+          </p>
+          <div class="hero__cta">
+            <a class="cds-btn cds-btn--primary" href="#install">
+              <span>&#8595; Install AURA-SU</span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
+            <a class="cds-btn cds-btn--secondary" href="simulator.html">
+              <span>&#9654; Live WASM Simulator</span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
+            <a class="cds-btn cds-btn--ghost" href="webflash.html">
+              <span>Web Installer</span>
+              <span class="arrow" aria-hidden="true">&#8599;</span>
+            </a>
+          </div>
+          <div class="hero__trust-line mono" aria-label="Core Trust Highlights">
+            <span><b class="t-ok">&#9679;</b> SELinux Enforcing</span>
+            <span><b class="t-ok">&#9679;</b> No /system/bin/su</span>
+            <span><b class="t-ok">&#9679;</b> Ed25519 Pinning</span>
+            <span><b class="t-ok">&#9679;</b> Pixel 7 Pro · Android 17 Live</span>
+            <span><b class="t-ok">&#9679;</b> 0 JS WASM Imports</span>
+          </div>
+          <div class="hero__chapter mono">
+            <span>LIVE CHAPTER: <strong data-aura-chapter style="color:var(--text-primary);">ORBITAL BONDS</strong></span>
+            <button type="button" id="nextChapterBtn">NEXT CHAPTER &rarr;</button>
+          </div>
+        </div>
+
+        <!-- Compact Spec Strip -->
+        <aside class="hero__specs" aria-label="AURA-SU Specifications">
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">NATIVE ENGINE</span>
+            <span class="spec-cell__v">aura_su.ko + aurad</span>
+            <span class="spec-cell__s">Generic Netlink <code>aura_su_v1</code> · GKI 2.0 (6.1 / 6.6 / 6.12+)</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">ZERO-TOUCH DEFAULT</span>
+            <span class="spec-cell__v">Per-UID Grants Only</span>
+            <span class="spec-cell__s">No global su · no hardcoded throne_uid · no Zygote injection</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">LAUNCHER &amp; UI</span>
+            <span class="spec-cell__v">120 Hz + Stealth Icon</span>
+            <span class="spec-cell__s">Pure-Rust V2-signed Launcher Stub · Recovery DRM/KMS ~70 FPS</span>
+          </div>
+          <div class="spec-cell">
+            <span class="spec-cell__k mono">LIVE VERIFIED</span>
+            <span class="spec-cell__v">Pixel 7 Pro · Android 17</span>
+            <span class="spec-cell__s">Launcher Icon → 120 Hz (<code>88.9 FPS</code>, 0 denials), AdAway 6.1.4 &amp; AURA Tune 21/21</span>
+          </div>
+          <div class="spec-cell spec-cell--wide">
+            <span class="spec-cell__k mono">OFFICIAL IBM CARBON V11 THEMES</span>
+            <div class="tag-row">
+              <button class="cds-tag cds-tag--blue" type="button" data-set-theme="g100">Gray 100</button>
+              <button class="cds-tag" type="button" data-set-theme="g90">Gray 90</button>
+              <button class="cds-tag" type="button" data-set-theme="g10">Gray 10</button>
+              <button class="cds-tag" type="button" data-set-theme="white">White</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 01 / Clear 3-Path AURA-SU Installation -->
+    <section id="install" class="section section--layer">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">01 / INSTALL AURA-SU</span>
+          <h2 class="section__title">Three clean ways to install AURA-SU — choose what fits your device.</h2>
+        </div>
+
+        <div class="install-grid">
+          <!-- Method 1: Native GKI 2.0 init_boot Patch (Live Today) -->
+          <article class="install-card install-card--featured">
+            <div class="install-card__top">
+              <span class="mono" style="font-size:0.72rem;color:var(--interactive-light);">METHOD 01 · NATIVE AURA-SU</span>
+              <span class="cds-tag cds-tag--blue">LIVE TODAY</span>
+            </div>
+            <h3>Native GKI 2.0 <code>init_boot</code> + Fastboot</h3>
+            <p class="install-card__desc">
+              Pure-Rust <code>AVB0</code>/<code>AVBf</code> patching with zero <code>avbtool</code> and zero third-party root managers. Keeps your stock GKI 2.0 kernel (6.1 / 6.6 / 6.12+) untouched with global SELinux <code>Enforcing</code>.
+            </p>
+            <ol class="install-steps">
+              <li><span class="step-idx">01</span><span>Build ephemeral <code>aura_su.ko</code> matching your exact kernel KMI, CRCs &amp; 10/10 KCFI:</span></li>
+            </ol>
+            <div class="install-cmd">
+              <code class="mono" id="cmdBuildLkm">bash SCRIPTS/build-aura-su-lkm.sh --kmi android14-6.1 ...</code>
+              <button class="install-cmd__copy mono" type="button" data-copy-target="cmdBuildLkm">Copy</button>
+            </div>
+            <ol class="install-steps">
+              <li><span class="step-idx">02</span><span>Patch stock <code>init_boot.img</code> in Pure Rust &amp; flash inactive slot:</span></li>
+            </ol>
+            <div class="install-cmd">
+              <code class="mono" id="cmdPatchFlash">aura root patch-init-boot --input init_boot.img --output out.img --lkm aura_su.ko --init aura-init --pubkey &lt;64hex&gt; --kmi android14-6.1</code>
+              <button class="install-cmd__copy mono" type="button" data-copy-target="cmdPatchFlash">Copy</button>
+            </div>
+            <ol class="install-steps">
+              <li><span class="step-idx">03</span><span>Sign per-UID grants &amp; provision the randomized Launcher Icon:</span></li>
+            </ol>
+            <div class="install-cmd">
+              <code class="mono" id="cmdTriggerInstall">su -c "/data/adb/aura/bin/aura trigger install --template /data/local/tmp/AuraTrigger.apk"</code>
+              <button class="install-cmd__copy mono" type="button" data-copy-target="cmdTriggerInstall">Copy</button>
+            </div>
+            <div class="install-card__actions">
+              <a class="cds-btn cds-btn--primary" href="#quickstart">
+                <span>Full Commands &rarr;</span>
+              </a>
+              <a class="cds-btn cds-btn--ghost" href="wiki.html">
+                <span>Developer Wiki &#8599;</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- Method 2: Setup ZIP / Web Installer (Existing Root or Recovery) -->
+          <article class="install-card">
+            <div class="install-card__top">
+              <span class="mono" style="font-size:0.72rem;color:var(--text-secondary);">METHOD 02 · EXISTING ROOT / RECOVERY</span>
+              <span class="cds-tag">SETUP ZIP</span>
+            </div>
+            <h3>Setup ZIP or Web Installer</h3>
+            <p class="install-card__desc">
+              Guided 4-Step Kiosk Wizard (<code>aura setup</code>) for Android 10–17 &amp; Custom Recovery. Online ZIP fetches the single matching <code>aura_su.ko</code> via Pure-Rust <code>rustls</code>; Offline ZIP bundles CI-built GKI 2.0 pools (<code>android14-6.1</code> / <code>android15-6.6</code> / <code>android16-6.12</code>) with lazy extraction &amp; 120 Hz Grants / AURA Tune UI.
+            </p>
+            <ol class="install-steps">
+              <li><span class="step-idx">01</span><span>Download <strong>AURA-ONLINE-SETUP.zip</strong> (~5 MB) or <strong>AURA-OFFLINE-SETUP.zip</strong> below.</span></li>
+              <li><span class="step-idx">02</span><span>Flash in Recovery <em>or</em> open <strong>Web Installer</strong> via Chrome/Edge over USB-C.</span></li>
+              <li><span class="step-idx">03</span><span>Complete the 4-Gate Self-Test &amp; reboot.</span></li>
+              <li><span class="step-idx">04</span><span>Open AURA directly from your randomized <strong>Launcher Icon</strong>.</span></li>
+            </ol>
+            <div class="install-card__actions">
+              <a class="cds-btn cds-btn--secondary" href="releases/AURA-ONLINE-SETUP.zip">
+                <span>&#8595; Online Setup ZIP</span>
+              </a>
+              <a class="cds-btn cds-btn--ghost" href="webflash.html">
+                <span>Web Installer &rarr;</span>
+              </a>
+            </div>
+          </article>
+
+          <!-- Method 3: Try First in Browser -->
+          <article class="install-card">
+            <div class="install-card__top">
+              <span class="mono" style="font-size:0.72rem;color:var(--text-secondary);">METHOD 03 · TRY FIRST</span>
+              <span class="cds-tag">ZERO ROOT</span>
+            </div>
+            <h3>Browser Simulator &amp; Studio</h3>
+            <p class="install-card__desc">
+              Explore the full AURA-SU interface, Trust Modes, Systemless Modules 2.0 (Schema v3), and <code>MockKernelUapi</code> sandbox offline in RAM — zero downloads, zero JS imports.
+            </p>
+            <ol class="install-steps">
+              <li><span class="step-idx">01</span><span>Open the <strong>WASM Simulator</strong> to inspect every route &amp; Trust Mode badge.</span></li>
+              <li><span class="step-idx">02</span><span>Use <strong>Wizard Studio</strong> to author &amp; export declarative Schema v3 modules.</span></li>
+              <li><span class="step-idx">03</span><span>Review the honest <strong>Live vs. Roadmap Matrix</strong> in the Developer Wiki.</span></li>
+            </ol>
+            <div class="install-card__actions">
+              <a class="cds-btn cds-btn--secondary" href="simulator.html">
+                <span>&#9654; Launch Simulator</span>
+              </a>
+              <a class="cds-btn cds-btn--ghost" href="wiki.html#honest-implementation-and-maturity-matrix">
+                <span>Status Matrix &rarr;</span>
+              </a>
+            </div>
+          </article>
+        </div>
+
+        <!-- Direct Downloads Strip -->
+        <div class="dl-strip" aria-label="Direct Release Downloads">
+          <a class="dl-tile" href="releases/AURA-ONLINE-SETUP.zip">
+            <span class="dl-tile__k mono">SLIM SETUP ZIP (~5 MB)</span>
+            <span class="dl-tile__v mono">AURA-ONLINE-SETUP.zip</span>
+            <span class="dl-tile__a mono">Download &darr;</span>
+          </a>
+          <a class="dl-tile" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest" target="_blank" rel="noopener">
+            <span class="dl-tile__k mono">FULL OFFLINE BUNDLE</span>
+            <span class="dl-tile__v mono">AURA-OFFLINE-SETUP.zip</span>
+            <span class="dl-tile__a mono">GitHub Releases &#8599;</span>
+          </a>
+          <a class="dl-tile" href="releases/aura-arm64">
+            <span class="dl-tile__k mono">STATIC MUSL BINARY</span>
+            <span class="dl-tile__v mono">aura-arm64</span>
+            <span class="dl-tile__a mono">Download &darr;</span>
+          </a>
+          <a class="dl-tile" href="hub.html">
+            <span class="dl-tile__k mono">TEMPLATES &amp; MODULES</span>
+            <span class="dl-tile__v mono">Online Hub &amp; GApps</span>
+            <span class="dl-tile__a mono">Browse Hub &rarr;</span>
+          </a>
+        </div>
+
+        <!-- One-Line Verification Box -->
+        <div class="verify-box" aria-label="One-line Release Verification">
+          <div class="verify-box__hdr mono">
+            <span>VERIFY EVERY DOWNLOAD · SLSA ATTESTATION &amp; SHA-256</span>
+            <div class="verify-box__actions">
+              <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/SECURITY.md" target="_blank" rel="noopener" style="color:var(--interactive-light);">SECURITY.md &#8599;</a>
+              <button class="verify-box__copy mono" id="copyVerifyBtn" type="button">Copy</button>
+            </div>
+          </div>
+          <pre class="verify-box__code" id="verifyCodeBlock"><code class="mono">gh attestation verify AURA-ONLINE-SETUP-VXXXXXX.zip --owner DEV-ICE-SOFTWARE-TECHNOLOGIES
+sha256sum -c SHA256SUMS.txt</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 / 3 Trust Modes & Core AURA-SU Pillars -->
+    <section id="modes" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">02 / 3 TRUST MODES &amp; CORE ARCHITECTURE</span>
+          <h2 class="section__title">One unified root architecture across locked and unlocked bootloaders.</h2>
+        </div>
+
+        <div class="modes-grid">
+          <article class="mode-card mode-card--green">
+            <span class="mode-card__badge mono">MODE 1 · LOCKED BL GREEN · ROADMAP</span>
+            <h3>AURA Ghost-Session</h3>
+            <p>RAM-only session keeping real OEM hardware attestation. <code>LockedBootloaderGuard</code> (<code>WritePermit</code>) is live today; automated RAM exploit loading is on the roadmap.</p>
+          </article>
+          <article class="mode-card mode-card--yellow">
+            <span class="mode-card__badge mono">MODE 2 · LOCKED BL YELLOW · ROADMAP</span>
+            <h3>AURA Vault</h3>
+            <p>Custom <code>avb_custom_key</code> root of trust with <code>dm-verity</code> &amp; kernel <strong>FRP-Write-Guard</strong> (live in <code>aura_su.ko</code>). On-device AVB Yellow OTA re-signer (<code>aura-avb</code>) is on the roadmap.</p>
+          </article>
+          <article class="mode-card mode-card--blue">
+            <span class="mode-card__badge mono">MODE 3 · UNLOCKED BL ORANGE · LIVE VERIFIED</span>
+            <h3>AURA Full</h3>
+            <p>Live-verified today on Pixel 7 Pro Android 17: full native <code>aura_su.ko</code> root, randomized Launcher Icon, Systemless Modules 2.0, AURA Tune Stage 1 &amp; <code>aura_core</code> anchor planner.</p>
+          </article>
+        </div>
+
+        <div class="pillar-grid">
+          <article class="pillar-card">
+            <div class="pillar-card__head">
+              <span class="pillar-card__eyebrow mono">
+                <svg class="pillar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3.5v5.5c0 4.5-3.2 8-8 9.5-4.8-1.5-8-5-8-9.5V6.5L12 3z"/><path d="M9 12l2 2 4-4"/></svg>
+                ZERO-TOUCH ROOT
+              </span>
+            </div>
+            <h3>Per-UID Grants — Zero Hiding Stack</h3>
+            <p class="pillar-card__lead">Global SELinux stays <strong>Enforcing</strong>. Zero <code>/system/bin/su</code> on disk, zero Zygote injection, zero <code>/dev</code> or <code>/proc</code> UAPI nodes. Classic root apps (like AdAway 6.1.4) receive a kernel-redirected shim only when explicitly granted via Ed25519-signed manifests.</p>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-card__head">
+              <span class="pillar-card__eyebrow mono">
+                <svg class="pillar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><path d="M13 17h8M17 13v8"/></svg>
+                SYSTEMLESS MODULES 2.0
+              </span>
+            </div>
+            <h3>EROFS VFS Redirect &amp; Schema v3</h3>
+            <p class="pillar-card__lead">RCU double-buffered VFS rules scope edits cleanly across <code>Zero-Touch</code>, <code>System-Scoped</code>, <code>App-Scoped</code>, and <code>Slot-Aware</code> modes. Automatic Magisk/KSU ZIP conversion flags shell scripts honestly as <code>LEGACY-SCRIPT</code> under 3-Fail Bootloop-Guard.</p>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-card__head">
+              <span class="pillar-card__eyebrow mono">
+                <svg class="pillar-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16"/><path d="M6 10l3 2.5L6 15M11 15h6"/></svg>
+                KMI-SAFE AURA TUNE
+              </span>
+            </div>
+            <h3>Stock Kernel Untouched — No Fragile Forks</h3>
+            <p class="pillar-card__lead">Stage 1 tuning (ZSTD-ZRAM, MGLRU, TCP BBR, I/O schedulers, EAS/<code>uclamp</code>) is live-verified on 21/21 real Android 17 nodes without breaking GKI or monthly OTAs. Stage 2 Adreno DTBO safety gates + FDT verifier are in code (binary OPP rewriter &amp; feature LKM CI on roadmap).</p>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-card__head">
+              <span class="pillar-card__eyebrow mono">
+                <svg class="pillar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5L12 21l9-4.5"/></svg>
+                LAUNCHER ICON &amp; COMPATIBILITY
+              </span>
+            </div>
+            <h3>Zero-UI Stealth Trigger &amp; Legacy Adapters</h3>
+            <p class="pillar-card__lead">On-device Pure-Rust AXML repacking + ECDSA-P256 V2 signing turns the frozen <code>a.a.A</code> stub into a randomized Launcher Icon (<code>OpenGui</code>-only, auto-provisioned &amp; hot-reloaded by <code>aurad</code>, tap → 120 Hz UI with 0 denials). Secondary preview tools stay tucked under <em>More</em>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 / Live Hardware Proof & Verifiable Security -->
+    <section id="security" class="section section--layer">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">03 / LIVE HARDWARE PROOF &amp; SECURITY</span>
+          <h2 class="section__title">Live-verified on Pixel 7 Pro (Stock Android 17) — zero hidden blobs.</h2>
+        </div>
+
+        <div class="proof-strip" aria-label="Pixel 7 Pro Live Verification">
+          <div class="proof-cell">
+            <span class="proof-cell__k mono">SELINUX &amp; KERNEL</span>
+            <span class="proof-cell__v">Enforcing · 10/10 KCFI</span>
+            <span class="proof-cell__s"><code>aura_su</code> on <code>6.1.172-android14-11</code> · <code>52 domain(s)</code> policy</span>
+          </div>
+          <div class="proof-cell">
+            <span class="proof-cell__k mono">ZERO-TOUCH SU &amp; APP</span>
+            <span class="proof-cell__v">27.0:AURA-SU · AdAway</span>
+            <span class="proof-cell__s">No <code>/system/bin/su</code> · blocked before grant → elevated after</span>
+          </div>
+          <div class="proof-cell">
+            <span class="proof-cell__k mono">LAUNCHER ICON → 120 HZ</span>
+            <span class="proof-cell__v">88.9 FPS · 0 Denials</span>
+            <span class="proof-cell__s"><code>com.sutvuebg.msdnrt/a.a.A</code> tap → <code>1080×2340 @ 120Hz</code> (<code>1.0 KB</code>)</span>
+          </div>
+          <div class="proof-cell">
+            <span class="proof-cell__k mono">AURA TUNE (STAGE 1)</span>
+            <span class="proof-cell__v">21 / 21 Nodes Matched</span>
+            <span class="proof-cell__s"><code>skipped_missing: []</code> on untouched Stock Android 17</span>
+          </div>
+        </div>
+
+        <div class="trust-grid trust-grid--four">
+          <article class="trust-card">
+            <div class="trust-card__top">
+              <span class="trust-dot" aria-hidden="true"></span>
+              <span class="mono trust-card__k">SAST</span>
+            </div>
+            <h3>GitHub CodeQL</h3>
+            <p>Continuous semantic static analysis on <code>main</code>.</p>
+            <div class="trust-card__foot">
+              <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/security/code-scanning" target="_blank" rel="noopener">
+                <img src="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/actions/workflows/github-code-scanning/codeql/badge.svg" alt="CodeQL SAST badge" loading="lazy" />
+              </a>
+            </div>
+          </article>
+
+          <article class="trust-card">
+            <div class="trust-card__top">
+              <span class="trust-dot" aria-hidden="true"></span>
+              <span class="mono trust-card__k">RUSTSEC</span>
+            </div>
+            <h3><code>cargo-audit</code> Gate</h3>
+            <p>Audits <code>Cargo.lock</code> on every push, PR &amp; weekly cron.</p>
+            <div class="trust-card__foot">
+              <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/actions/workflows/security.yml" target="_blank" rel="noopener">
+                <img src="https://img.shields.io/github/actions/workflow/status/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/security.yml?branch=main&amp;style=flat-square&amp;label=RustSec%20Audit&amp;labelColor=161616" alt="RustSec Audit badge" loading="lazy" />
+              </a>
+            </div>
+          </article>
+
+          <article class="trust-card">
+            <div class="trust-card__top">
+              <span class="trust-dot" aria-hidden="true"></span>
+              <span class="mono trust-card__k">LICENSE BOUNDARY</span>
+            </div>
+            <h3>Zero Blobs &amp; Split ABI</h3>
+            <p><code>CRATES/*</code> Pure Rust MIT/Apache-2.0; <code>KERNEL/aura-su-lkm/</code> GPLv2-only. Zero <code>.ko</code>/<code>.apk</code> in Git.</p>
+            <div class="trust-card__foot">
+              <img src="https://img.shields.io/badge/Binary%20Blobs-0%20In%20Git-24a148?style=flat-square&amp;labelColor=161616" alt="Zero binary blobs badge" loading="lazy" />
+            </div>
+          </article>
+
+          <article class="trust-card">
+            <div class="trust-card__top">
+              <span class="trust-dot" aria-hidden="true"></span>
+              <span class="mono trust-card__k">WASM SANDBOX</span>
+            </div>
+            <h3>0 JS Imports</h3>
+            <p>CI verifies <code>WebAssembly.Module.imports === []</code> for offline RAM simulation.</p>
+            <div class="trust-card__foot">
+              <a class="table-link mono" href="simulator.html">Try Live &rarr;</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 / Interactive Quick Start Tabs -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">04 / AURA-SU COMMAND QUICK START</span>
+          <h2 class="section__title">Copy, run, verify — zero hidden scripts.</h2>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-tabs" role="tablist" aria-label="Quick Start Examples">
+            <button class="code-tab is-active" type="button" role="tab" data-tab="install">Install AURA-SU</button>
+            <button class="code-tab" type="button" role="tab" data-tab="module">Module (Schema v3)</button>
+            <button class="code-tab" type="button" role="tab" data-tab="launcher">Launcher &amp; Tune</button>
+            <button class="code-tab" type="button" role="tab" data-tab="build">Build &amp; Verify</button>
+            <button class="code-copy mono" id="copyCodeBtn" type="button">Copy</button>
+          </div>
+
+          <pre class="code-block is-active" id="code-install"><code class="mono"># 1. Build ephemeral GKI 2.0 aura_su.ko (outside repo, verifies ABI + CRCs + 10/10 KCFI)
+bash SCRIPTS/build-aura-su-lkm.sh \
+  --build-id 16614533 --kmi android14-6.1 \
+  --uname 6.1.172-android14-11-g685790ab5382-ab16614533 \
+  --config config.gz --out /tmp/aura_su.ko --boot-img boot.img
+
+# 2. Patch stock init_boot.img in Pure Rust (zero avbtool) &amp; flash via fastboot
+aura root patch-init-boot \
+  --input init_boot.img --output out.img \
+  --lkm /tmp/aura_su.ko --init aura-init \
+  --pubkey &lt;64hex&gt; --kmi android14-6.1 --slot _b --trust-mode aura_full
+fastboot flash init_boot_b out.img &amp;&amp; fastboot reboot
+
+# 3. Sign &amp; push per-UID grants (Zero-Touch: ungranted apps see NO root)
+aura root sign-grants --key su.key --input grants.toml --output grants.sig
+adb push grants.toml /data/local/tmp/aura_grants.toml
+adb push grants.sig  /data/local/tmp/aura_grants.sig
+
+# 4. Verify live status &amp; stock rollback
+su -v &amp;&amp; su -c "id" &amp;&amp; su -c "/data/adb/aura/bin/aura root uapi-status"
+# Rollback: fastboot flash init_boot_b stock-init_boot.img &amp;&amp; fastboot reboot</code></pre>
+
+          <pre class="code-block" id="code-module"><code class="mono">schema_version = 3
+id = "dev.ice.aura.audio_tuning"
+name = "AURA Audio &amp; Systemless Module 2.0"
+version = "1.0.0"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+package_kind = "systemless-module"
+slot_scope = "shared"
+
+[compat]
+min_api = 30
+allowed_abis = ["arm64-v8a"]
+min_kmi = "android14-6.1"
+
+[[vfs.rules]]
+op = "replace"
+scope = "app"
+target = "/vendor/etc/mixer_paths.xml"
+source = "files/mixer_paths.xml"
+target_packages = ["com.android.settings"]
+preserve_xattr = true
+
+[tuning]
+profile = "balanced"
+zram_ratio_pct = 65</code></pre>
+
+          <pre class="code-block" id="code-launcher"><code class="mono"># Provision, inspect, rotate or remove the Zero-UI randomized AURA Launcher Icon
+su -c "/data/adb/aura/bin/aura trigger install --template /data/local/tmp/AuraTrigger.apk"
+su -c "/data/adb/aura/bin/aura trigger status"
+su -c "/data/adb/aura/bin/aura trigger rerandomize --label 'System Helper'"
+
+# KMI-safe Stage 1 AURA Tune (ZSTD-ZRAM, MGLRU, TCP BBR, I/O, EAS/uclamp)
+su -c "/data/adb/aura/bin/aura tune plan --profile balanced --ram-mb 12288"
+su -c "/data/adb/aura/bin/aura tune apply --profile balanced --ram-mb 12288 --dry-run"
+
+# Complete 1-tap uninstallation (/data/adb/aura/, hooks, symlinks &amp; Launcher Icon)
+su -c "/data/adb/aura/bin/aura uninstall --yes"</code></pre>
+
+          <pre class="code-block" id="code-build"><code class="mono"># Run Pure-Rust formatting, strict clippy &amp; workspace tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Run host C11 unit tests for KERNEL/aura-su-lkm/ (GPLv2-only)
+make -C KERNEL/aura-su-lkm test
+
+# Build &amp; verify zero-import Pure-Rust WASM simulator
+cargo build --release -p aura-wasm --target wasm32-unknown-unknown</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 / Curated 6-Shot Gallery -->
+    <section id="gallery" class="section section--layer">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">05 / HARDWARE CAPTURES &amp; ENGINE PREVIEWS</span>
+          <h2 class="section__title">Verified on Pixel 7 Pro (Android 17 @ 120 Hz), Recovery DRM/KMS &amp; WASM.</h2>
+        </div>
+
+        <div class="gallery-grid gallery-grid--six">
+          <figure class="shot-card" data-src="media/01-overview-android17.png" data-caption="Runtime Overview (Pixel 7 Pro · Android 17 · 120 Hz GPU DisplayList)">
+            <img src="media/01-overview-android17.png" alt="AURA Runtime Overview on Pixel 7 Pro Android 17" loading="lazy" />
+            <figcaption><span class="mono">01</span> Overview (Android 17 · 120 Hz)</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/13-root-ghost.png" data-caption="AURA-SU Root Manager &amp; AURA Ghost — Dynamic SettingSchema + Read-Only Stealth Auditor">
+            <img src="media/13-root-ghost.png" alt="AURA-SU Root Manager and Ghost Auditor" loading="lazy" />
+            <figcaption><span class="mono">02</span> AURA-SU Root &amp; Ghost Audit</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/06-recovery-drm-preflight.png" data-caption="OrangeFox Recovery Live Capture — Pure-Rust DRM/KMS Atomic (~70 FPS)">
+            <img src="media/06-recovery-drm-preflight.png" alt="AURA Running Live in OrangeFox Recovery via DRM/KMS" loading="lazy" />
+            <figcaption><span class="mono">03</span> Recovery DRM/KMS (~70 FPS)</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/03-wizard-options.png" data-caption="4-Step IBM Carbon Setup &amp; Module Wizard — Declarative Checkboxes &amp; Radio Profiles">
+            <img src="media/03-wizard-options.png" alt="AURA 4-Step Setup Wizard Options" loading="lazy" />
+            <figcaption><span class="mono">04</span> 4-Step Setup Wizard</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/09-security-sentinel.png" data-caption="AURA Sentinel — Bypass Charging, Zero-VPN Early-Boot Firewall &amp; USB Lockdown">
+            <img src="media/09-security-sentinel.png" alt="AURA Sentinel Security and Hardware" loading="lazy" />
+            <figcaption><span class="mono">05</span> Sentinel &amp; Hardware Guards</figcaption>
+          </figure>
+          <figure class="shot-card" data-src="media/15-wasm-simulator-live.png" data-caption="Live Browser Simulator (aura-wasm) — Zero-Import WebAssembly Sandbox">
+            <img src="media/15-wasm-simulator-live.png" alt="AURA WASM Simulator Live Preview" loading="lazy" />
+            <figcaption><span class="mono">06</span> Live WASM Simulator</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06 / Clean Monorepo Architecture -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section__head">
+          <span class="section__num mono">06 / MONOREPO ARCHITECTURE &amp; DOCS</span>
+          <h2 class="section__title">Clean UAPI boundary: Pure Rust userspace, minimal GPLv2-only LKM.</h2>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-tree">
+            <pre class="mono">AURA/
+├── CRATES/                 # 13 Pure-Rust crates (MIT OR Apache-2.0)
+│   ├── aura-su/            # aura_su_v1 client, Ed25519 auth, aura-init, AVB0/AVBf &amp; trigger install
+│   ├── aura-tune/          # Stage 1 ZRAM/MGLRU/BBR/uclamp &amp; gated Adreno DTBO tuner
+│   ├── aura-pkg/           # Schema v2/v3 EROFS modules, ZIP engine &amp; Pure-Rust V2 APK signer
+│   ├── aura-core/          # IBM Carbon v11 UI (12 routes), EN/DE i18n &amp; Trust Bar
+│   ├── aura-platform/      # Android 10–17 AuraBridge.dex (disk fallback) &amp; DRM/KMS Recovery
+│   ├── aura-cli/           # `aura`, `aurad` (auto-trigger/hot-reload) &amp; multi-call `su` shim
+│   ├── aura-super/         # Pure-Rust liblp, aura_core anchor, RO2RW &amp; DFE
+│   ├── aura-files/         # 5-world VFS, EROFS Virtual-RW &amp; E2EE Cloud Backup
+│   └── aura-{recovery,term,linux,webui,wasm}/
+├── KERNEL/aura-su-lkm/     # Isolated GPLv2-only GKI 2.0 LKM (aura_su.ko; zero .ko in Git)
+├── ANDROID/
+│   ├── bridge/             # AuraBridge.dex (120 Hz HWUI DisplayList + AudioTrack)
+│   └── trigger/            # Frozen Zero-UI Stub (a.a.A, Theme.NoDisplay, OpenGui-only)
+├── SCRIPTS/                # Ephemeral build-aura-su-lkm.sh (ABI, CRC &amp; 10/10 KCFI checks)
+├── PACKAGING/              # AURA-ONLINE-SETUP &amp; AURA-OFFLINE-SETUP ZIP templates
+├── REGISTRY/               # Online Hub (registry.*) &amp; optional legacy sources.json
+└── DOCS/                   # WIKI.md &amp; AURA-ROOT-AIO-PACKAGING.md</pre>
+          </div>
+          <div class="arch-links">
+            <a class="link-tile" href="wiki.html">
+              <span class="mono">DOCS</span>
+              <strong>Complete Developer Wiki</strong>
+              <span>AURA-SU UAPI, SELinux Hooks, Launcher Icon &amp; AURA Tune &rarr;</span>
+            </a>
+            <a class="link-tile" href="wiki.html#honest-implementation-and-maturity-matrix">
+              <span class="mono">TRANSPARENCY</span>
+              <strong>Live vs. Roadmap Matrix</strong>
+              <span>Exact breakdown of live-verified features vs. active roadmap &rarr;</span>
+            </a>
+            <a class="link-tile" href="wiki.html?doc=packaging">
+              <span class="mono">PACKAGING SPEC</span>
+              <strong>Dual Setup ZIPs &amp; KMI Pools</strong>
+              <span>AURA-ONLINE-SETUP, AURA-OFFLINE-SETUP &amp; lazy extraction &rarr;</span>
+            </a>
+            <a class="link-tile" href="hub.html">
+              <span class="mono">REGISTRY</span>
+              <strong>Online Hub &amp; Templates</strong>
+              <span>Browse verified modules, ROM starters &amp; GApps Builder &rarr;</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox__inner">
+      <div class="lightbox__bar">
+        <span class="mono" id="lightboxCaption"></span>
+        <button class="cds-header__btn" id="lightboxClose" type="button">Close &times;</button>
+      </div>
+      <img id="lightboxImg" src="" alt="" />
+    </div>
+  </div>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <div>
+        <strong class="mono">DEV-ICE AURA-SU</strong>
+        <span class="muted"> · Pure Rust (MIT / Apache-2.0) + Isolated GKI LKM (GPLv2-only) · IBM Carbon v11</span>
+      </div>
+      <div class="footer__links mono">
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA">Repository</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases">Releases</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/LICENSE-MIT">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

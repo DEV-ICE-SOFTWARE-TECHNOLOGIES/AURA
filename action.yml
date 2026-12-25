@@ -1,0 +1,104 @@
+name: 'AURA Universal Installer Packager'
+description: 'Automatically fetch the latest AURA ARM64 runtime & IBM Carbon touch GUI and package a dual-mode Magisk/KSU/APatch & Recovery flashable ZIP.'
+author: 'DEV-ICE SOFTWARE TECHNOLOGIES'
+branding:
+  icon: 'package'
+  color: 'blue'
+
+inputs:
+  source_dir:
+    description: 'Directory containing your AURA module, Custom ROM, or system tool files (including aura-manifest.toml or aura-manifest.json).'
+    required: false
+    default: '.'
+  manifest:
+    description: 'Relative path inside source_dir to the AURA Schema v2 manifest (aura-manifest.toml or aura-manifest.json).'
+    required: false
+    default: 'aura-manifest.toml'
+  template:
+    description: 'AURA base template to merge: module | rom | system-tool | none'
+    required: false
+    default: 'module'
+  aura_version:
+    description: 'AURA release tag to download (e.g. V261201 or latest).'
+    required: false
+    default: 'latest'
+  output_zip:
+    description: 'Output path for the packaged flashable ZIP archive.'
+    required: false
+    default: 'dist/aura-package.zip'
+  normalize_lf:
+    description: 'Normalize line endings to LF on shell scripts, manifests, and .prop files.'
+    required: false
+    default: 'true'
+  validate_manifest:
+    description: 'Validate aura-manifest.toml / aura-manifest.json schema v2 syntax and required fields before packaging.'
+    required: false
+    default: 'true'
+  universal_root_bridge:
+    description: 'Auto-inject dual-mode Magisk/KernelSU/APatch (SKIPUNZIP=1 customize.sh + module.prop) & Recovery (update-binary) bridge.'
+    required: false
+    default: 'true'
+  register:
+    description: 'Allow public repository to be indexed in the DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA Online Hub registry.'
+    required: false
+    default: 'true'
+  registry_token:
+    description: 'Optional GitHub PAT to trigger an instant Online Hub registry refresh (public repos are also discovered automatically weekly).'
+    required: false
+    default: ''
+  exclude:
+    description: 'Optional newline-separated glob patterns to exclude from source_dir.'
+    required: false
+    default: ''
+  github_token:
+    description: 'Optional GitHub token to avoid unauthenticated API rate limits when fetching AURA releases.'
+    required: false
+    default: ''
+
+outputs:
+  zip_path:
+    description: 'Absolute path to the generated flashable ZIP.'
+    value: ${{ steps.package.outputs.zip_path }}
+  zip_size:
+    description: 'Size of the generated ZIP in bytes.'
+    value: ${{ steps.package.outputs.zip_size }}
+  aura_release:
+    description: 'Resolved AURA release tag used.'
+    value: ${{ steps.package.outputs.aura_release }}
+  sha256:
+    description: 'SHA-256 hex digest of the generated flashable ZIP.'
+    value: ${{ steps.package.outputs.sha256 }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Package with AURA Universal Runtime
+      id: package
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        python3 "${{ github.action_path }}/SCRIPTS/aura_package.py" \
+          --action-root "${{ github.action_path }}" \
+          --source-dir "${{ inputs.source_dir }}" \
+          --manifest "${{ inputs.manifest }}" \
+          --template "${{ inputs.template }}" \
+          --aura-version "${{ inputs.aura_version }}" \
+          --output-zip "${{ inputs.output_zip }}" \
+          --normalize-lf "${{ inputs.normalize_lf }}" \
+          --validate-manifest "${{ inputs.validate_manifest }}" \
+          --universal-root-bridge "${{ inputs.universal_root_bridge }}"
+
+    - name: Notify AURA Online Hub Registry (optional instant ping)
+      if: inputs.register == 'true' && inputs.registry_token != '' && github.event_name != 'pull_request'
+      shell: bash
+      env:
+        REG_TOKEN: ${{ inputs.registry_token }}
+        CALLER_REPO: ${{ github.repository }}
+      run: |
+        curl -fsSL -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${REG_TOKEN}" \
+          -d "{\"event_type\":\"aura-register\",\"client_payload\":{\"repo\":\"${CALLER_REPO}\"}}" \
+          "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/dispatches" >/dev/null 2>&1 || true

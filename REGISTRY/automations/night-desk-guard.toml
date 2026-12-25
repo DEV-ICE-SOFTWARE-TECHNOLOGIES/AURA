@@ -1,0 +1,17 @@
+# Declarative "If This Then Kernel" Recipe: Night Desk Instrument Guard
+# Launches OLED-shifted Desk Instrument and strict firewall when docked on charger.
+
+[[rules]]
+id = "night_desk_guard"
+enabled = true
+cooldown_secs = 30
+
+[rules.trigger]
+kind = "charger_connected"
+
+[[rules.actions]]
+kind = "desk_instrument_start"
+
+[[rules.actions]]
+kind = "firewall_profile"
+name = "strict_lockdown"

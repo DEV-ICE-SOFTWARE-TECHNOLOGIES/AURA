@@ -1,0 +1,1029 @@
+//! Dedicated IBM Carbon v11 renderers for `Root` sub-views:
+//! - `Grants`: Direct Per-UID AURA-SU Grant Management + Physical `evdev` Hardware-Gate modal
+//! - `AURA Tune`: Stage 1 Kernel Tuning Profiles, live node counter & Per-App Auto-Switch
+//!
+//! Strictly OS-free (`#![forbid(unsafe_code)]`) and reuses the exact Carbon v11 tokens
+//! (`0px` corners, `1px` hairlines, `3px` left accent bar, IBM Plex Sans/Mono, EN/DE i18n).
+
+#![forbid(unsafe_code)]
+
+use crate::app::{AuraApp, UiAction};
+use crate::capability::{CapabilityAvailability, CapabilityId};
+use crate::display_list::DisplayList;
+use crate::grants_ui::{
+    GRANT_ROLE_FULL_ROOT, GRANT_ROLE_NETWORK_GUARD, GRANT_ROLE_ONE_SHOT, GRANT_ROLE_SYSFS_HARDWARE,
+    GrantFilterMode, RootSubtab,
+};
+use crate::i18n::Language;
+use crate::icons::CarbonIcon;
+use crate::layout::Rect;
+use crate::renderer::{
+    alpha_scale, badge_colors, clip_rect, draw_carbon_button, draw_carbon_tag, draw_inline_notice,
+    draw_text_wrapped_dl, is_visible,
+};
+use crate::settings::BadgeTone;
+use crate::theme::{Palette, Rgba};
+use crate::tune_ui::TuneProfileUi;
+use crate::typography::{FontFace, measure_text, truncate_to_width};
+
+/// Draws the crisp IBM Carbon 3-tab sub-bar inside `NavTab::Root` (`Controls | Grants | AURA Tune`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_root_subtab_bar(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    x0: f32,
+    y: f32,
+    cw: f32,
+    dp: f32,
+    clip: (f32, f32),
+    ss_alpha: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let s = app.strings();
+    let tabs = [
+        (s.root_subtab_controls, RootSubtab::Controls),
+        (s.root_subtab_grants, RootSubtab::Grants),
+        (s.root_subtab_tune, RootSubtab::Tune),
+    ];
+    let gap = (2.0 * dp).round();
+    let st_w = ((cw - gap * 2.0) / 3.0).floor();
+    let st_h = (34.0 * dp).round();
+
+    for (idx, (label, target)) in tabs.iter().enumerate() {
+        let tr = Rect::new(x0 + idx as f32 * (st_w + gap), y, st_w, st_h);
+        if ss_alpha > 0.01 && is_visible(tr, clip) {
+            let active = app.root_subtab == *target;
+            dl.fill_rect(
+                tr,
+                alpha_scale(if active { pal.layer_02 } else { pal.layer_01 }, ss_alpha),
+            );
+            if active {
+                dl.fill_rect(
+                    Rect::new(
+                        tr.x,
+                        tr.y + tr.h - (2.0 * dp).max(2.0),
+                        tr.w,
+                        (2.0 * dp).max(2.0),
+                    ),
+                    alpha_scale(pal.link_primary, ss_alpha),
+                );
+            }
+            let font_sz = (11.5 * dp).round();
+            let fit = truncate_to_width(label, FontFace::PlexSansMedium, font_sz, tr.w - 12.0 * dp);
+            dl.draw_text(
+                &fit,
+                tr.x + 10.0 * dp,
+                tr.y + ((st_h - font_sz * 1.25) * 0.5).round(),
+                FontFace::PlexSansMedium,
+                font_sz,
+                alpha_scale(
+                    if active {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    },
+                    ss_alpha,
+                ),
+            );
+            hits.push((clip_rect(tr, clip), UiAction::SetRootSubtab(*target)));
+        }
+    }
+    y + st_h + 12.0 * dp
+}
+
+/// Renders the `Root -> Grants` sub-view with filter chips, app cards, inline role toggles,
+/// per-UID `su` shim switch, and honest capability gating.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_root_grants(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    x0: f32,
+    mut y: f32,
+    cw: f32,
+    scroll_y: f32,
+    vp_y: f32,
+    card_bg: Rgba,
+    dp: f32,
+    clip: (f32, f32),
+    ss_alpha: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let s = app.strings();
+    let st = &app.grants_ui;
+    let is_de = app.language == Language::De;
+
+    if let Some(msg) = &app.status_banner
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 10.0 * dp;
+    }
+
+    // Honest UAPI / Capability status strip
+    let cap_av = app.capability_availability(CapabilityId::KernelAppProfiles);
+    let strip_h = (40.0 * dp).round();
+    let strip = Rect::new(x0, y, cw, strip_h);
+    if ss_alpha > 0.01 && is_visible(strip, clip) {
+        let connected = st.uapi_connected || app.runtime_state.uapi_connected;
+        let tone = if connected {
+            BadgeTone::Success
+        } else {
+            BadgeTone::Warning
+        };
+        let (tbg, tfg) = badge_colors(tone, pal);
+        dl.fill_rect(strip, alpha_scale(card_bg, ss_alpha));
+        dl.stroke_rect(
+            strip,
+            (1.0 * dp).max(1.0),
+            alpha_scale(pal.border_subtle, ss_alpha),
+        );
+        let badge_txt = if connected {
+            s.uapi_connected_label
+        } else {
+            s.uapi_offline_label
+        };
+        let bw = measure_text(badge_txt, FontFace::PlexMonoRegular, (9.5 * dp).round()) + 16.0 * dp;
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                strip.x + 10.0 * dp,
+                strip.y + (strip_h - (20.0 * dp).round()) * 0.5,
+                bw,
+                (20.0 * dp).round(),
+            ),
+            badge_txt,
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+        let summary = if let Some(b) = cap_av.badge() {
+            format!("{} · {} active", b.label(), st.active_grant_count())
+        } else {
+            format!(
+                "{} · {} / {} {}",
+                s.uapi_engine_label,
+                st.active_grant_count(),
+                st.entries.len(),
+                if is_de { "Apps" } else { "apps" }
+            )
+        };
+        let sx = strip.x + 18.0 * dp + bw;
+        dl.draw_text(
+            &truncate_to_width(
+                &summary,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                (strip.x + strip.w - sx - 10.0 * dp).max(40.0),
+            ),
+            sx,
+            strip.y + (strip_h - (11.5 * dp).round()) * 0.5,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+    }
+    y += strip_h + 10.0 * dp;
+
+    if let CapabilityAvailability::Unavailable { .. } = cap_av
+        && let Some(notice) = cap_av.inline_notice(s.root_subtab_grants, app.language)
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            &notice,
+            pal.support_warning,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 10.0 * dp;
+    }
+
+    // Filter chip bar + Refresh button
+    let row_h = (32.0 * dp).round();
+    let refresh_w = (88.0 * dp).round();
+    let chips_w = (cw - refresh_w - 6.0 * dp).max(120.0);
+    let chip_w = ((chips_w - 8.0 * dp) / 3.0).floor();
+    let filters = [
+        (if is_de { "Alle" } else { "All" }, GrantFilterMode::All),
+        (
+            if is_de { "Aktiv" } else { "Granted" },
+            GrantFilterMode::GrantedOnly,
+        ),
+        (
+            if is_de { "Nutzer" } else { "User" },
+            GrantFilterMode::UserApps,
+        ),
+    ];
+    for (idx, (lbl, mode)) in filters.iter().enumerate() {
+        let cr = Rect::new(x0 + idx as f32 * (chip_w + 4.0 * dp), y, chip_w, row_h);
+        if ss_alpha > 0.01 && is_visible(cr, clip) {
+            let active = st.filter == *mode;
+            dl.fill_rect(
+                cr,
+                alpha_scale(
+                    if active {
+                        pal.interactive
+                    } else {
+                        pal.layer_02
+                    },
+                    ss_alpha,
+                ),
+            );
+            draw_carbon_tag(
+                dl,
+                cr,
+                lbl,
+                alpha_scale(
+                    if active {
+                        pal.interactive
+                    } else {
+                        pal.layer_02
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(
+                    if active {
+                        pal.text_on_color
+                    } else {
+                        pal.text_secondary
+                    },
+                    ss_alpha,
+                ),
+                dp,
+            );
+            hits.push((clip_rect(cr, clip), UiAction::GrantsSetFilter(*mode)));
+        }
+    }
+    let rr = Rect::new(x0 + cw - refresh_w, y, refresh_w, row_h);
+    if ss_alpha > 0.01 && is_visible(rr, clip) {
+        draw_carbon_button(
+            dl,
+            app,
+            rr,
+            if is_de { "Neu" } else { "Sync" },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_01, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::GrantsRefresh,
+        );
+    }
+    y += row_h + 10.0 * dp;
+
+    let filtered = st.filtered_entries();
+    if filtered.is_empty() {
+        let msg = if is_de {
+            "Keine passenden Apps geladen. Tippe auf Neu oder verbinde aurad."
+        } else {
+            "No matching apps loaded. Tap Sync or connect aurad."
+        };
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.support_info,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        return (y + 18.0 * dp + scroll_y) - vp_y;
+    }
+
+    let interactive = cap_av.is_available();
+    for entry in filtered.iter().take(48) {
+        let expanded = st.selected_uid == Some(entry.uid);
+        let base_h = (56.0 * dp).round();
+        let card_h = if expanded {
+            base_h + (108.0 * dp).round()
+        } else {
+            base_h
+        };
+        let card = Rect::new(x0, y, cw, card_h);
+        if ss_alpha > 0.01 && is_visible(card, clip) {
+            let accent = if entry.granted {
+                if (entry.roles_mask & GRANT_ROLE_FULL_ROOT) != 0 {
+                    pal.support_warning
+                } else {
+                    pal.support_success
+                }
+            } else {
+                pal.border_subtle
+            };
+            dl.fill_rect(card, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(
+                card,
+                (1.0 * dp).max(1.0),
+                alpha_scale(pal.border_subtle, ss_alpha),
+            );
+            dl.fill_rect(
+                Rect::new(card.x, card.y, (3.0 * dp).round(), card.h),
+                alpha_scale(accent, ss_alpha),
+            );
+
+            // Header row (tap to expand/collapse)
+            let hdr_hit = Rect::new(card.x, card.y, card.w, base_h);
+            let badge_txt = entry.badge_label();
+            let bw =
+                measure_text(badge_txt, FontFace::PlexMonoRegular, (9.5 * dp).round()) + 14.0 * dp;
+            let (bbg, bfg) = badge_colors(
+                if !entry.granted {
+                    BadgeTone::Neutral
+                } else if (entry.roles_mask & GRANT_ROLE_FULL_ROOT) != 0 {
+                    BadgeTone::Warning
+                } else {
+                    BadgeTone::Success
+                },
+                pal,
+            );
+            let max_title_w = (card.w - bw - 34.0 * dp).max(80.0);
+            dl.draw_text(
+                &truncate_to_width(
+                    &entry.label,
+                    FontFace::PlexSansMedium,
+                    (13.0 * dp).round(),
+                    max_title_w,
+                ),
+                card.x + 12.0 * dp,
+                card.y + 10.0 * dp,
+                FontFace::PlexSansMedium,
+                (13.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            let sub_txt = format!("UID {} · {}", entry.uid, entry.package_name);
+            dl.draw_text(
+                &truncate_to_width(
+                    &sub_txt,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    max_title_w,
+                ),
+                card.x + 12.0 * dp,
+                card.y + 31.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    card.x + card.w - bw - 10.0 * dp,
+                    card.y + 17.0 * dp,
+                    bw,
+                    (20.0 * dp).round(),
+                ),
+                badge_txt,
+                alpha_scale(bbg, ss_alpha),
+                alpha_scale(bfg, ss_alpha),
+                dp,
+            );
+            hits.push((
+                clip_rect(hdr_hit, clip),
+                UiAction::GrantsSelectUid(entry.uid),
+            ));
+
+            // Expanded inline role controls
+            if expanded {
+                let mut iy = card.y + base_h + 2.0 * dp;
+                dl.fill_rect(
+                    Rect::new(card.x + 10.0 * dp, iy, card.w - 20.0 * dp, 1.0),
+                    alpha_scale(pal.border_subtle, ss_alpha),
+                );
+                iy += 8.0 * dp;
+
+                // 4 role buttons
+                let roles = [
+                    ("SYSFS", GRANT_ROLE_SYSFS_HARDWARE),
+                    ("NET", GRANT_ROLE_NETWORK_GUARD),
+                    ("1-SHOT 5m", GRANT_ROLE_ONE_SHOT),
+                    ("FULL ROOT", GRANT_ROLE_FULL_ROOT),
+                ];
+                let rgap = (4.0 * dp).round();
+                let rw = ((card.w - 24.0 * dp - rgap * 3.0) / 4.0).floor();
+                let rh = (34.0 * dp).round();
+                for (r_idx, (r_lbl, r_bit)) in roles.iter().enumerate() {
+                    let br = Rect::new(card.x + 12.0 * dp + r_idx as f32 * (rw + rgap), iy, rw, rh);
+                    let active = entry.has_role(*r_bit);
+                    let bg = if !interactive {
+                        pal.surface_disabled
+                    } else if active {
+                        if *r_bit == GRANT_ROLE_FULL_ROOT {
+                            pal.support_warning
+                        } else {
+                            pal.interactive
+                        }
+                    } else {
+                        pal.layer_02
+                    };
+                    let fg = if !interactive {
+                        pal.text_helper
+                    } else if active {
+                        if *r_bit == GRANT_ROLE_FULL_ROOT {
+                            pal.background
+                        } else {
+                            pal.text_on_color
+                        }
+                    } else {
+                        pal.text_primary
+                    };
+                    draw_carbon_tag(
+                        dl,
+                        br,
+                        r_lbl,
+                        alpha_scale(bg, ss_alpha),
+                        alpha_scale(fg, ss_alpha),
+                        dp,
+                    );
+                    if interactive {
+                        hits.push((
+                            clip_rect(br, clip),
+                            UiAction::GrantsSetRole {
+                                uid: entry.uid,
+                                role_bit: *r_bit,
+                            },
+                        ));
+                    }
+                }
+                iy += rh + 8.0 * dp;
+
+                // Bottom row: Per-UID su Shim toggle + Revoke danger button
+                let revoke_w = (116.0 * dp).round();
+                let shim_w = (card.w - 28.0 * dp - revoke_w).max(100.0);
+                let bh = (36.0 * dp).round();
+                let shim_on = entry.has_su_shim();
+                let shim_lbl = format!(
+                    "{}: {}",
+                    s.grants_su_shim_label,
+                    if shim_on {
+                        if is_de { "AN" } else { "ON" }
+                    } else if is_de {
+                        "AUS"
+                    } else {
+                        "OFF"
+                    }
+                );
+                let sr = Rect::new(card.x + 12.0 * dp, iy, shim_w, bh);
+                let rv = Rect::new(card.x + card.w - revoke_w - 12.0 * dp, iy, revoke_w, bh);
+                if interactive {
+                    draw_carbon_button(
+                        dl,
+                        app,
+                        sr,
+                        &shim_lbl,
+                        CarbonIcon::Terminal,
+                        alpha_scale(if shim_on { pal.layer_01 } else { pal.layer_02 }, ss_alpha),
+                        alpha_scale(pal.layer_01, ss_alpha),
+                        alpha_scale(
+                            if shim_on {
+                                pal.support_success
+                            } else {
+                                pal.text_primary
+                            },
+                            ss_alpha,
+                        ),
+                        dp,
+                        clip,
+                        hits,
+                        UiAction::GrantsToggleSuShim(entry.uid),
+                    );
+                    draw_carbon_button(
+                        dl,
+                        app,
+                        rv,
+                        s.grants_revoke_btn,
+                        CarbonIcon::Exit,
+                        alpha_scale(pal.support_error, ss_alpha),
+                        alpha_scale(pal.support_error, ss_alpha),
+                        alpha_scale(pal.text_on_color, ss_alpha),
+                        dp,
+                        clip,
+                        hits,
+                        UiAction::GrantsRevoke(entry.uid),
+                    );
+                } else {
+                    draw_carbon_tag(
+                        dl,
+                        sr,
+                        &shim_lbl,
+                        alpha_scale(pal.surface_disabled, ss_alpha),
+                        alpha_scale(pal.text_helper, ss_alpha),
+                        dp,
+                    );
+                }
+            }
+        }
+        y += card_h + 6.0 * dp;
+    }
+
+    (y + 18.0 * dp + scroll_y) - vp_y
+}
+
+/// Renders the `Root -> AURA Tune` sub-view with 2x2 profile grid, honest live kernel node
+/// counter, and Per-App Auto-Switch configuration.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_root_tune(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    x0: f32,
+    mut y: f32,
+    cw: f32,
+    scroll_y: f32,
+    vp_y: f32,
+    card_bg: Rgba,
+    dp: f32,
+    clip: (f32, f32),
+    ss_alpha: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    let s = app.strings();
+    let st = &app.tune_ui.status;
+    let is_de = app.language == Language::De;
+
+    if let Some(msg) = &app.status_banner
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 10.0 * dp;
+    }
+
+    // 1. Live Kernel Nodes status card
+    let status_h = (82.0 * dp).round();
+    let scard = Rect::new(x0, y, cw, status_h);
+    if ss_alpha > 0.01 && is_visible(scard, clip) {
+        let tone = if st.live_probed && st.failed_nodes == 0 && st.matched_nodes > 0 {
+            BadgeTone::Success
+        } else if st.failed_nodes > 0 {
+            BadgeTone::Danger
+        } else {
+            BadgeTone::Neutral
+        };
+        let (tbg, tfg) = badge_colors(tone, pal);
+        dl.fill_rect(scard, alpha_scale(card_bg, ss_alpha));
+        dl.stroke_rect(
+            scard,
+            (1.0 * dp).max(1.0),
+            alpha_scale(pal.border_subtle, ss_alpha),
+        );
+        dl.fill_rect(
+            Rect::new(scard.x, scard.y, (3.0 * dp).round(), scard.h),
+            alpha_scale(tfg, ss_alpha),
+        );
+        let badge_txt = if st.live_probed {
+            format!(
+                "{}/{} {}",
+                st.matched_nodes,
+                st.total_nodes,
+                if is_de { "aktiv" } else { "active" }
+            )
+        } else if is_de {
+            "NICHT GEPRÜFT".to_string()
+        } else {
+            "NOT PROBED".to_string()
+        };
+        let bw =
+            measure_text(&badge_txt, FontFace::PlexMonoRegular, (9.5 * dp).round()) + 16.0 * dp;
+        dl.draw_text(
+            s.tune_nodes_label,
+            scard.x + 14.0 * dp,
+            scard.y + 12.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_helper, ss_alpha),
+        );
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                scard.x + scard.w - bw - 12.0 * dp,
+                scard.y + 10.0 * dp,
+                bw,
+                (20.0 * dp).round(),
+            ),
+            &badge_txt,
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+        let meta_line = if st.live_probed {
+            format!(
+                "{}: {} · RAM {} MiB · skip {} · fail {}",
+                s.tune_profile_label,
+                st.active_profile.label(app.language),
+                st.ram_mb,
+                st.skipped_nodes,
+                st.failed_nodes
+            )
+        } else {
+            format!(
+                "{}: {} · {}",
+                s.tune_profile_label,
+                st.active_profile.label(app.language),
+                if is_de {
+                    "Tippe auf Sync für Live-Knotenprüfung"
+                } else {
+                    "Tap Sync to probe live kernel nodes"
+                }
+            )
+        };
+        dl.draw_text(
+            &truncate_to_width(
+                &meta_line,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                scard.w - 28.0 * dp,
+            ),
+            scard.x + 14.0 * dp,
+            scard.y + 38.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        dl.draw_text(
+            "ZSTD-ZRAM · MGLRU · TCP BBR · I/O · EAS uclamp",
+            scard.x + 14.0 * dp,
+            scard.y + 58.0 * dp,
+            FontFace::PlexMonoRegular,
+            (9.5 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+    }
+    y += status_h + 12.0 * dp;
+
+    // 2. 2x2 Profile Selector Grid
+    let gap = (6.0 * dp).round();
+    let tile_w = ((cw - gap) * 0.5).floor();
+    let tile_h = (68.0 * dp).round();
+    for (idx, prof) in TuneProfileUi::ALL.iter().enumerate() {
+        let col = idx % 2;
+        let row = idx / 2;
+        let tr = Rect::new(
+            x0 + col as f32 * (tile_w + gap),
+            y + row as f32 * (tile_h + gap),
+            tile_w,
+            tile_h,
+        );
+        if ss_alpha > 0.01 && is_visible(tr, clip) {
+            let active = st.active_profile == *prof;
+            dl.fill_rect(
+                tr,
+                alpha_scale(if active { pal.layer_02 } else { card_bg }, ss_alpha),
+            );
+            dl.stroke_rect(
+                tr,
+                (1.0 * dp).max(1.0),
+                alpha_scale(
+                    if active {
+                        pal.link_primary
+                    } else {
+                        pal.border_subtle
+                    },
+                    ss_alpha,
+                ),
+            );
+            if active {
+                dl.fill_rect(
+                    Rect::new(tr.x, tr.y, (3.0 * dp).round(), tr.h),
+                    alpha_scale(pal.link_primary, ss_alpha),
+                );
+            }
+            dl.draw_text(
+                prof.label(app.language),
+                tr.x + 12.0 * dp,
+                tr.y + 14.0 * dp,
+                FontFace::PlexSansMedium,
+                (13.5 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    prof.description(app.language),
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    tr.w - 22.0 * dp,
+                ),
+                tr.x + 12.0 * dp,
+                tr.y + 40.0 * dp,
+                FontFace::PlexMonoRegular,
+                (9.5 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+            hits.push((clip_rect(tr, clip), UiAction::TuneSelectProfile(*prof)));
+        }
+    }
+    y += 2.0 * tile_h + gap + 12.0 * dp;
+
+    // 3. Per-App Auto-Switch Card
+    let auto_hdr_h = (92.0 * dp).round();
+    let acard = Rect::new(x0, y, cw, auto_hdr_h);
+    if ss_alpha > 0.01 && is_visible(acard, clip) {
+        dl.fill_rect(acard, alpha_scale(card_bg, ss_alpha));
+        dl.stroke_rect(
+            acard,
+            (1.0 * dp).max(1.0),
+            alpha_scale(pal.border_subtle, ss_alpha),
+        );
+        dl.fill_rect(
+            Rect::new(acard.x, acard.y, (3.0 * dp).round(), acard.h),
+            alpha_scale(
+                if st.auto_switch_enabled {
+                    pal.support_success
+                } else {
+                    pal.border_subtle
+                },
+                ss_alpha,
+            ),
+        );
+        dl.draw_text(
+            s.tune_autoswitch_label,
+            acard.x + 14.0 * dp,
+            acard.y + 12.0 * dp,
+            FontFace::PlexSansMedium,
+            (13.5 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let fg_line = format!(
+            "{}: {} · {}: {}",
+            s.tune_fg_label,
+            st.foreground_package.as_deref().unwrap_or("—"),
+            s.tune_default_label,
+            st.default_profile.label(app.language)
+        );
+        dl.draw_text(
+            &truncate_to_width(
+                &fg_line,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                acard.w - 28.0 * dp,
+            ),
+            acard.x + 14.0 * dp,
+            acard.y + 34.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.0 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+        let toggle_w = ((acard.w - 34.0 * dp) * 0.65).floor();
+        let sync_w = (acard.w - 34.0 * dp - toggle_w).max(76.0);
+        let bh = (32.0 * dp).round();
+        let toggle_lbl = format!(
+            "{}: {}",
+            s.tune_autoswitch_short,
+            if st.auto_switch_enabled {
+                if is_de { "AN" } else { "ON" }
+            } else if is_de {
+                "AUS"
+            } else {
+                "OFF"
+            }
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(acard.x + 14.0 * dp, acard.y + 52.0 * dp, toggle_w, bh),
+            &toggle_lbl,
+            CarbonIcon::Shield,
+            alpha_scale(
+                if st.auto_switch_enabled {
+                    pal.interactive
+                } else {
+                    pal.layer_02
+                },
+                ss_alpha,
+            ),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(
+                if st.auto_switch_enabled {
+                    pal.text_on_color
+                } else {
+                    pal.text_primary
+                },
+                ss_alpha,
+            ),
+            dp,
+            clip,
+            hits,
+            UiAction::TuneToggleAutoSwitch,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(
+                acard.x + 14.0 * dp + toggle_w + 6.0 * dp,
+                acard.y + 52.0 * dp,
+                sync_w,
+                bh,
+            ),
+            if is_de { "Neu" } else { "Sync" },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_01, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::TuneRefresh,
+        );
+    }
+    y += auto_hdr_h + 8.0 * dp;
+
+    // 4. Per-App Assignment List (assigned apps + user apps from Grants list)
+    let mut pkg_rows: Vec<(String, Option<TuneProfileUi>)> = st
+        .app_profiles
+        .iter()
+        .map(|(k, v)| (k.clone(), Some(*v)))
+        .collect();
+    for g in &app.grants_ui.entries {
+        if !g.is_system && !st.app_profiles.contains_key(&g.package_name) {
+            pkg_rows.push((g.package_name.clone(), None));
+        }
+    }
+    for (pkg, prof_opt) in pkg_rows.iter().take(24) {
+        let rh = (44.0 * dp).round();
+        let rr = Rect::new(x0, y, cw, rh);
+        if ss_alpha > 0.01 && is_visible(rr, clip) {
+            dl.fill_rect(rr, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(
+                rr,
+                (1.0 * dp).max(1.0),
+                alpha_scale(pal.border_subtle, ss_alpha),
+            );
+            let tag_lbl = match prof_opt {
+                Some(p) => p.label(app.language).to_uppercase(),
+                None => s.tune_default_label.to_uppercase(),
+            };
+            let (bbg, bfg) = badge_colors(
+                if prof_opt.is_some() {
+                    BadgeTone::Info
+                } else {
+                    BadgeTone::Neutral
+                },
+                pal,
+            );
+            let bw =
+                measure_text(&tag_lbl, FontFace::PlexMonoRegular, (9.5 * dp).round()) + 16.0 * dp;
+            dl.draw_text(
+                &truncate_to_width(
+                    pkg,
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    (rr.w - bw - 30.0 * dp).max(80.0),
+                ),
+                rr.x + 12.0 * dp,
+                rr.y + ((rh - (11.5 * dp).round()) * 0.5).round(),
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    rr.x + rr.w - bw - 10.0 * dp,
+                    rr.y + ((rh - (20.0 * dp).round()) * 0.5).round(),
+                    bw,
+                    (20.0 * dp).round(),
+                ),
+                &tag_lbl,
+                alpha_scale(bbg, ss_alpha),
+                alpha_scale(bfg, ss_alpha),
+                dp,
+            );
+            hits.push((
+                clip_rect(rr, clip),
+                UiAction::TuneCycleAppProfile(pkg.clone()),
+            ));
+        }
+        y += rh + 4.0 * dp;
+    }
+
+    (y + 18.0 * dp + scroll_y) - vp_y
+}
+
+/// Centered IBM Carbon overlay requiring physical Volume-Up confirmation for `ROLE_FULL_ROOT`.
+pub(crate) fn render_hw_gate_modal(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let Some(ref pending) = app.grants_ui.pending_hw_gate else {
+        return;
+    };
+    let s = app.strings();
+    let dp = app.metrics.dp;
+    let w = app.metrics.width as f32;
+    let h = app.metrics.height as f32;
+    dl.fill_rect(Rect::new(0.0, 0.0, w, h), Rgba::from_rgba(0, 0, 0, 178));
+
+    let mw = (w - 32.0 * dp).clamp(260.0, 440.0 * dp);
+    let mh = (224.0 * dp).round();
+    let modal = Rect::new(((w - mw) * 0.5).round(), ((h - mh) * 0.5).round(), mw, mh);
+    dl.fill_rect(modal, pal.layer_01);
+    dl.stroke_rect(modal, (1.0 * dp).max(1.0), pal.support_warning);
+    dl.fill_rect(
+        Rect::new(modal.x, modal.y, modal.w, (3.0 * dp).round()),
+        pal.support_warning,
+    );
+
+    dl.draw_text(
+        s.grants_hw_gate_title,
+        modal.x + 18.0 * dp,
+        modal.y + 18.0 * dp,
+        FontFace::PlexSansMedium,
+        (16.0 * dp).round(),
+        pal.text_primary,
+    );
+    let detail = format!("{} (UID {})", pending.package_name, pending.uid);
+    dl.draw_text(
+        &truncate_to_width(
+            &detail,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            modal.w - 36.0 * dp,
+        ),
+        modal.x + 18.0 * dp,
+        modal.y + 48.0 * dp,
+        FontFace::PlexMonoRegular,
+        (11.0 * dp).round(),
+        pal.support_warning,
+    );
+    draw_text_wrapped_dl(
+        dl,
+        s.grants_hw_gate_body,
+        modal.x + 18.0 * dp,
+        modal.y + 74.0 * dp,
+        modal.w - 36.0 * dp,
+        FontFace::PlexSansRegular,
+        (12.5 * dp).round(),
+        pal.text_secondary,
+        Some(3),
+    );
+
+    let bh = (44.0 * dp).round();
+    let by = modal.y + modal.h - bh - 16.0 * dp;
+    let bw = ((modal.w - 44.0 * dp) * 0.5).floor();
+    let clip = (0.0, h);
+    draw_carbon_button(
+        dl,
+        app,
+        Rect::new(modal.x + 18.0 * dp, by, bw, bh),
+        s.cancel,
+        CarbonIcon::Exit,
+        pal.layer_02,
+        pal.layer_01,
+        pal.text_primary,
+        dp,
+        clip,
+        hits,
+        UiAction::GrantsCancelHwGate,
+    );
+    draw_carbon_button(
+        dl,
+        app,
+        Rect::new(modal.x + 26.0 * dp + bw, by, bw, bh),
+        if app.language == Language::De {
+            "Vol+ Bestätigen"
+        } else {
+            "Vol+ Confirm"
+        },
+        CarbonIcon::Shield,
+        pal.support_warning,
+        pal.support_warning,
+        pal.background,
+        dp,
+        clip,
+        hits,
+        UiAction::GrantsConfirmHwGate,
+    );
+}

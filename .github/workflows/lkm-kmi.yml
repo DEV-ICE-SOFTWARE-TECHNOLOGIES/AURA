@@ -1,0 +1,160 @@
+name: AURA-SU LKM (GKI 2.0)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'KERNEL/aura-su-lkm/**'
+      - 'SCRIPTS/build-aura-su-lkm.sh'
+      - 'SCRIPTS/generate_kmi_pool_manifest.py'
+      - '.github/workflows/lkm-kmi.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'KERNEL/aura-su-lkm/**'
+      - 'SCRIPTS/build-aura-su-lkm.sh'
+      - 'SCRIPTS/generate_kmi_pool_manifest.py'
+      - '.github/workflows/lkm-kmi.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to stamp in kmi-pool-manifest.json'
+        required: false
+        default: 'dev'
+        type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Release tag to stamp in kmi-pool-manifest.json'
+        required: false
+        default: 'dev'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  lkm-host-tests:
+    name: Host C11 Tests & License Boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run host C11 core unit tests (-Wall -Wextra -Werror)
+        run: make -C KERNEL/aura-su-lkm test
+
+      - name: Enforce GPL-2.0-only isolation & zero committed .ko
+        run: |
+          set -euo pipefail
+          BAD_KO="$(git ls-files | grep -iE '\.ko$' || true)"
+          test -z "$BAD_KO" || { echo "ERROR: .ko committed: $BAD_KO"; exit 1; }
+          BAD_C="$(git ls-files CRATES/ | grep -iE '\.(c|h|cc|cpp)$' || true)"
+          test -z "$BAD_C" || { echo "ERROR: C/C++ source under CRATES/: $BAD_C"; exit 1; }
+          for f in $(git ls-files 'KERNEL/aura-su-lkm/**/*.c' 'KERNEL/aura-su-lkm/**/*.h'); do
+            grep -q 'SPDX-License-Identifier: GPL-2.0-only' "$f" || {
+              echo "ERROR: missing GPL-2.0-only SPDX header in $f"
+              exit 1
+            }
+          done
+          echo "[OK] KERNEL/aura-su-lkm license isolation verified"
+
+  lkm-gki-build:
+    name: Ephemeral GKI 2.0 KMI Build (${{ matrix.kmi }})
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
+    needs: lkm-host-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kmi: android14-6.1
+            branch: aosp_kernel-common-android14-6.1
+            fallback_build_id: '16614533'
+          - kmi: android15-6.6
+            branch: aosp_kernel-common-android15-6.6
+            fallback_build_id: ''
+          - kmi: android16-6.12
+            branch: aosp_kernel-common-android16-6.12
+            fallback_build_id: ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang/LLVM & GKI build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev cpio pahole python3 curl git
+
+      - name: Build & verify aura_su.ko for ${{ matrix.kmi }} (ephemeral outside Git)
+        env:
+          TARGET_KMI: ${{ matrix.kmi }}
+          TARGET_BRANCH: ${{ matrix.branch }}
+          FALLBACK_BUILD_ID: ${{ matrix.fallback_build_id }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="/tmp/aura-kmi-out"
+          mkdir -p "$OUT_DIR"
+          EXTRA_ARGS=()
+          if [ -n "$FALLBACK_BUILD_ID" ]; then
+            EXTRA_ARGS+=(--fallback-build-id "$FALLBACK_BUILD_ID")
+          fi
+          bash SCRIPTS/build-aura-su-lkm.sh \
+            --build-id auto \
+            --branch "$TARGET_BRANCH" \
+            "${EXTRA_ARGS[@]}" \
+            --kmi "$TARGET_KMI" \
+            --uname auto \
+            --config auto \
+            --out "${OUT_DIR}/${TARGET_KMI}_aura_su.ko" \
+            --workdir "/tmp/aura-gki-${TARGET_KMI}"
+          ls -lh "$OUT_DIR"
+
+      - name: Upload ephemeral aura_su.ko (${{ matrix.kmi }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-su-ko-${{ matrix.kmi }}
+          path: |
+            /tmp/aura-kmi-out/${{ matrix.kmi }}_aura_su.ko
+            /tmp/aura-kmi-out/${{ matrix.kmi }}_aura_su.meta.json
+          retention-days: 7
+
+  kmi-pool-manifest:
+    name: Assemble KMI Pool Manifest & SHA256SUMS
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
+    needs: lkm-gki-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all built aura_su.ko KMI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: aura-su-ko-*
+          path: /tmp/aura-kmi-pool
+          merge-multiple: true
+
+      - name: Generate kmi-pool-manifest.json & SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || 'dev' }}
+        run: |
+          set -euo pipefail
+          ls -lh /tmp/aura-kmi-pool
+          python3 -m py_compile SCRIPTS/generate_kmi_pool_manifest.py
+          python3 SCRIPTS/generate_kmi_pool_manifest.py \
+            --pool-dir /tmp/aura-kmi-pool \
+            --out-manifest /tmp/aura-kmi-pool/kmi-pool-manifest.json \
+            --out-sums /tmp/aura-kmi-pool/SHA256SUMS.txt \
+            --tag "$RELEASE_TAG" \
+            --repo "${GITHUB_REPOSITORY}"
+          cat /tmp/aura-kmi-pool/kmi-pool-manifest.json
+          cat /tmp/aura-kmi-pool/SHA256SUMS.txt
+
+      - name: Upload unified ephemeral KMI pool artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-su-kmi-pool
+          path: |
+            /tmp/aura-kmi-pool/*_aura_su.ko
+            /tmp/aura-kmi-pool/*_aura_su.meta.json
+            /tmp/aura-kmi-pool/kmi-pool-manifest.json
+            /tmp/aura-kmi-pool/SHA256SUMS.txt
+          retention-days: 7

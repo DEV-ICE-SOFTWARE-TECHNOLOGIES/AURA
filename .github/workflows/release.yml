@@ -1,0 +1,572 @@
+name: AURA Auto Release (VYYMMXX)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'CRATES/**'
+      - 'ANDROID/bridge/**'
+      - 'ANDROID/trigger/**'
+      - 'PACKAGING/**'
+      - 'KERNEL/aura-su-lkm/**'
+      - 'REGISTRY/sources.json'
+      - 'TEMPLATES/**'
+      - 'action.yml'
+      - 'ACTION/**'
+      - 'SCRIPTS/aura_package.py'
+      - 'SCRIPTS/build-aura-su-lkm.sh'
+      - 'SCRIPTS/generate_kmi_pool_manifest.py'
+      - 'SCRIPTS/fetch_root_payloads.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aura-auto-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kmi-pool:
+    name: Build Ephemeral aura_su.ko KMI Pool
+    uses: ./.github/workflows/lkm-kmi.yml
+    with:
+      release_tag: pending
+
+  release:
+    name: Build & Publish Auto-Release ZIP
+    needs: [kmi-pool]
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Checkout repository (with full tag history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next VYYMMXX release tag
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --tags --force
+          YYMM=$(date -u +%y%m)
+          MAX_NUM=0
+          bump_max() {
+            local tag="$1"
+            case "$tag" in
+              "V${YYMM}"*)
+                local suffix="${tag#V${YYMM}}"
+                if [[ "$suffix" =~ ^[0-9]+$ ]]; then
+                  local num=$((10#$suffix))
+                  if (( num > MAX_NUM )); then
+                    MAX_NUM=$num
+                  fi
+                fi
+                ;;
+            esac
+          }
+          for tag in $(git tag -l "V${YYMM}*"); do
+            bump_max "$tag"
+          done
+          if [ -f CHANGELOG.md ]; then
+            for tag in $(grep -oE "V${YYMM}[0-9]+" CHANGELOG.md || true); do
+              bump_max "$tag"
+            done
+          fi
+          for tag in $(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name' 2>/dev/null || true); do
+            bump_max "$tag"
+          done
+          NEXT=$((MAX_NUM + 1))
+          TAG=$(printf "V%s%02d" "$YYMM" "$NEXT")
+          VCODE=$(printf "%s%02d" "$YYMM" "$NEXT")
+          PREV_TAG=$(git tag -l "V*" --sort=-creatordate | head -n 1 || true)
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "vcode=${VCODE}" >> "$GITHUB_OUTPUT"
+          echo "online_zip=AURA-ONLINE-SETUP-${TAG}.zip" >> "$GITHUB_OUTPUT"
+          echo "offline_zip=AURA-OFFLINE-SETUP-${TAG}.zip" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "[release] Next version: ${TAG} (versionCode=${VCODE}, prev=${PREV_TAG:-none})"
+
+      - name: Install Rust toolchain (host + aarch64-musl)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests (release gate)
+        run: cargo test --workspace
+
+      - name: Compile AuraBridge.dex & AuraTrigger.apk
+        env:
+          AURA_TRIGGER_KEYSTORE_B64: ${{ secrets.AURA_TRIGGER_KEYSTORE_B64 }}
+          AURA_TRIGGER_KEYSTORE_PASS: ${{ secrets.AURA_TRIGGER_KEYSTORE_PASS }}
+          AURA_TRIGGER_KEY_ALIAS: ${{ secrets.AURA_TRIGGER_KEY_ALIAS }}
+        run: |
+          bash ANDROID/bridge/build_dex.sh
+          bash ANDROID/trigger/build_trigger_apk.sh
+
+      - name: Install aarch64 musl cross linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Download ephemeral aura_su.ko KMI pool artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aura-su-kmi-pool
+          path: /tmp/aura-kmi-pool
+
+      - name: Build static ARM64 binary (with embedded AuraBridge.dex) & aura-init
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          AURA_REQUIRE_EMBEDDED_DEX: "1"
+          AURA_RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
+          cargo build --release -p aura-su --bin aura-init --target aarch64-unknown-linux-musl
+          mkdir -p dist
+          cp target/aarch64-unknown-linux-musl/release/aura dist/aura-arm64
+          cp target/aarch64-unknown-linux-musl/release/aura-init dist/aura-init-arm64
+          grep -a -q "Ldev/ice/aura/AuraBridge;" dist/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from dist/aura-arm64!" && exit 1)
+          ls -lh dist/aura-arm64 dist/aura-init-arm64
+
+      - name: Fetch & Verify Upstream Root Payloads (REGISTRY/sources.json)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          python3 -m py_compile SCRIPTS/fetch_root_payloads.py
+          python3 SCRIPTS/fetch_root_payloads.py --sources REGISTRY/sources.json --out dist/payloads --tag "${RELEASE_TAG}"
+
+      - name: Re-stamp KMI pool manifest & Package Official Dual Setup ZIPs (AURA-ONLINE-SETUP & AURA-OFFLINE-SETUP)
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_VCODE: ${{ steps.ver.outputs.vcode }}
+          ONLINE_ZIP_NAME: ${{ steps.ver.outputs.online_zip }}
+          OFFLINE_ZIP_NAME: ${{ steps.ver.outputs.offline_zip }}
+        run: |
+          sh -n PACKAGING/flashable-zip/META-INF/com/google/android/update-binary
+          sh -n PACKAGING/flashable-zip/customize.sh
+          sh -n PACKAGING/flashable-zip/action.sh
+          sh -n PACKAGING/flashable-zip/service.sh
+          sh -n PACKAGING/flashable-zip/post-fs-data.sh
+          sh -n PACKAGING/flashable-zip/late-load.d/99-aura-daemon.sh
+          python3 -m py_compile SCRIPTS/generate_kmi_pool_manifest.py
+          python3 SCRIPTS/generate_kmi_pool_manifest.py \
+            --pool-dir /tmp/aura-kmi-pool \
+            --out-manifest dist/kmi-pool-manifest.json \
+            --out-sums dist/kmi-SHA256SUMS.txt \
+            --tag "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}"
+          cp -f /tmp/aura-kmi-pool/*_aura_su.ko dist/
+          python3 - << 'PY'
+          import json
+          import os
+          import re
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          vcode = os.environ["RELEASE_VCODE"]
+          online_zip = Path("dist") / os.environ["ONLINE_ZIP_NAME"]
+          offline_zip = Path("dist") / os.environ["OFFLINE_ZIP_NAME"]
+          stage = Path("PACKAGING/flashable-zip")
+          payloads_dir = Path("dist/payloads")
+          kmi_manifest_bytes = Path("dist/kmi-pool-manifest.json").read_bytes().replace(b"\r\n", b"\n")
+          kmi_sums_bytes = Path("dist/kmi-SHA256SUMS.txt").read_bytes().replace(b"\r\n", b"\n")
+          kmi_manifest = json.loads(kmi_manifest_bytes.decode("utf-8"))
+          sources_json = Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n")
+          bin_data = Path("dist/aura-arm64").read_bytes()
+          init_data = Path("dist/aura-init-arm64").read_bytes()
+
+          lf_names = {
+              "update-binary", "updater-script", "customize.sh", "action.sh",
+              "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "module.prop",
+              "sepolicy.rule", "trigger.cert.sha256",
+          }
+          exec_names = {
+              "update-binary", "customize.sh", "action.sh", "service.sh",
+              "post-fs-data.sh", "99-aura-daemon.sh", "aura", "aura-init",
+          }
+
+          def write_base_setup(zf: zipfile.ZipFile) -> None:
+              for p in sorted(stage.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = p.relative_to(stage).as_posix()
+                  data = p.read_bytes()
+                  if p.name in lf_names:
+                      data = data.replace(b"\r\n", b"\n")
+                  if p.name == "module.prop":
+                      text = data.decode("utf-8")
+                      text = re.sub(r"^version=.*$", f"version={tag}", text, flags=re.MULTILINE)
+                      text = re.sub(r"^versionCode=.*$", f"versionCode={vcode}", text, flags=re.MULTILINE)
+                      data = text.encode("utf-8")
+                  zi = zipfile.ZipInfo(rel)
+                  zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
+                  # Store already-compressed APKs with ZIP_STORED to save Recovery RAM & flash time
+                  ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, data, compress_type=ctype)
+
+              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
+              zi_src.external_attr = 0o644 << 16
+              zf.writestr(zi_src, sources_json, compress_type=zipfile.ZIP_DEFLATED)
+
+              zi_kmi = zipfile.ZipInfo("aura-assets/kmi-pool-manifest.json")
+              zi_kmi.external_attr = 0o644 << 16
+              zf.writestr(zi_kmi, kmi_manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
+
+              zi_ksums = zipfile.ZipInfo("aura-assets/kmi-SHA256SUMS.txt")
+              zi_ksums.external_attr = 0o644 << 16
+              zf.writestr(zi_ksums, kmi_sums_bytes, compress_type=zipfile.ZIP_DEFLATED)
+
+              zi_init = zipfile.ZipInfo("aura-assets/aura-init")
+              zi_init.external_attr = 0o755 << 16
+              zf.writestr(zi_init, init_data, compress_type=zipfile.ZIP_DEFLATED)
+
+              zi_bin = zipfile.ZipInfo("system/bin/aura")
+              zi_bin.external_attr = 0o755 << 16
+              zf.writestr(zi_bin, bin_data, compress_type=zipfile.ZIP_DEFLATED)
+
+          # 1. AURA-ONLINE-SETUP-VXXXXXX.zip (slim ~3-6 MB, manifest only, no payloads/ or .ko blobs)
+          with zipfile.ZipFile(online_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              write_base_setup(zf)
+          print(f"[OK] Packaged {online_zip} ({online_zip.stat().st_size:,} bytes) for {tag}")
+
+          # 2. AURA-OFFLINE-SETUP-VXXXXXX.zip (full setup + verified payloads/ + aura_su.ko KMI pool)
+          manifest_path = payloads_dir / "manifest.json"
+          offline_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          for entry in kmi_manifest.get("entries", []):
+              offline_manifest.setdefault("entries", []).append({
+                  "id": "aura_su",
+                  "rel_path": entry["zip_entry"],
+                  "sha256": entry["sha256"],
+                  "size_bytes": entry["size_bytes"],
+                  "kind": "aura_su_lkm",
+              })
+          offline_manifest["entries"].sort(key=lambda e: (e["id"], e["rel_path"]))
+          merged_manifest_bytes = (json.dumps(offline_manifest, indent=2) + "\n").encode("utf-8")
+
+          with zipfile.ZipFile(offline_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              write_base_setup(zf)
+              for p in sorted(payloads_dir.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = "payloads/" + p.relative_to(payloads_dir).as_posix()
+                  if rel == "payloads/manifest.json":
+                      data = merged_manifest_bytes
+                  else:
+                      data = p.read_bytes()
+                  zi = zipfile.ZipInfo(rel)
+                  is_exec = p.name in {"magiskboot", "ksud-aarch64-linux-android", "kptools-android"}
+                  zi.external_attr = (0o755 if is_exec else 0o644) << 16
+                  ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, data, compress_type=ctype)
+              for entry in kmi_manifest.get("entries", []):
+                  ko_file = Path("dist") / entry["asset_name"]
+                  zi_ko = zipfile.ZipInfo(entry["zip_entry"])
+                  zi_ko.external_attr = 0o644 << 16
+                  zf.writestr(zi_ko, ko_file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+          print(f"[OK] Packaged {offline_zip} ({offline_zip.stat().st_size:,} bytes) for {tag}")
+          PY
+          (
+            cd dist
+            SUM_FILES=("${ONLINE_ZIP_NAME}" "${OFFLINE_ZIP_NAME}" aura-arm64 aura-init-arm64 kmi-pool-manifest.json)
+            for ko in *_aura_su.ko; do
+              [ -f "$ko" ] && SUM_FILES+=("$ko")
+            done
+            sha256sum "${SUM_FILES[@]}" > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Update CHANGELOG.md & Prepare Combined Release Notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          PREV_TAG: ${{ steps.ver.outputs.prev_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          gen_changelog_and_notes() {
+            python3 - << 'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import subprocess
+          import urllib.request
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          target_sha = os.environ["TARGET_SHA"]
+          today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+          changelog_path = Path("CHANGELOG.md")
+          if changelog_path.is_file():
+              text = changelog_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+          else:
+              text = "# Changelog\n\nAll notable changes in **DEV-ICE AURA** are documented per release below.\n\n---\n"
+
+          # 1. If CHANGELOG.md has no section for this tag yet, auto-generate one from git commits
+          tag_re = re.compile(rf"(?m)^##\s+\[{re.escape(tag)}\]")
+          if not tag_re.search(text):
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD~15..HEAD"
+              try:
+                  raw_log = subprocess.check_output(
+                      ["git", "log", rev_range, "--no-merges", "--pretty=format:- %s (`%h`)"],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  ).strip()
+              except Exception:
+                  raw_log = subprocess.check_output(
+                      ["git", "log", "-n", "10", "--no-merges", "--pretty=format:- %s (`%h`)"],
+                      text=True,
+                  ).strip()
+              bullets = "\n".join(
+                  ln for ln in raw_log.splitlines() if "[skip ci]" not in ln
+              ) or "- Automated AURA release build."
+              new_section = f"## [{tag}] — {today}\n\n### Changes\n{bullets}\n\n---\n\n"
+              m_first = re.search(r"(?m)^##\s+\[", text)
+              if m_first:
+                  text = text[: m_first.start()] + new_section + text[m_first.start() :]
+              else:
+                  text = text.rstrip() + "\n\n" + new_section
+              changelog_path.write_text(text, encoding="utf-8")
+              print(f"[changelog] Prepended auto-generated section for {tag}")
+
+          # 2. Extract the matching section from CHANGELOG.md for GitHub Release Notes
+          matches = list(re.finditer(r"(?m)^##\s+\[([^\]]+)\][^\n]*\n", text))
+          section_body = ""
+          for idx, m in enumerate(matches):
+              if m.group(1).strip().lower() == tag.lower():
+                  start = m.end()
+                  end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+                  section_body = re.sub(r"\n+---\s*$", "", text[start:end].strip()).strip()
+                  break
+
+          # 3. Fetch GitHub "What's Changed" PR/Commit summary
+          gh_notes = ""
+          try:
+              payload = {"tag_name": tag, "target_commitish": target_sha}
+              if prev_tag:
+                  payload["previous_tag_name"] = prev_tag
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases/generate-notes",
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "User-Agent": "AURA-Release-Notes",
+                  },
+                  method="POST",
+              )
+              resp = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+              gh_notes = (resp.get("body") or "").strip()
+          except Exception as e:
+              print(f"[WARN] generate-notes API failed: {e}")
+
+          parts = []
+          if section_body:
+              parts.append(section_body)
+          if gh_notes:
+              parts.append(gh_notes)
+          combined = "\n\n---\n\n".join(parts) or f"Automated AURA release `{tag}`."
+          Path("dist/release-notes.md").write_text(combined + "\n", encoding="utf-8")
+          PY
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git rebase origin/main
+
+          PUSHED=0
+          for ATTEMPT in 1 2; do
+            gen_changelog_and_notes
+            git add CHANGELOG.md
+            if git diff --cached --quiet; then
+              PUSHED=1
+              break
+            fi
+            git commit -m "chore(changelog): update CHANGELOG.md for ${{ steps.ver.outputs.tag }} [skip ci]"
+            if git push origin HEAD:main; then
+              PUSHED=1
+              break
+            fi
+            echo "[changelog] Push conflict on attempt ${ATTEMPT}; resetting and rebasing onto origin/main..."
+            git reset --hard HEAD~1
+            git pull --rebase origin main
+          done
+          if [ "$PUSHED" -ne 1 ]; then
+            echo "[WARN] Could not push CHANGELOG.md update after 2 attempts; continuing release publication."
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          ONLINE_ZIP_NAME: ${{ steps.ver.outputs.online_zip }}
+          OFFLINE_ZIP_NAME: ${{ steps.ver.outputs.offline_zip }}
+        run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
+          ASSETS=(
+            "dist/${ONLINE_ZIP_NAME}"
+            "dist/${OFFLINE_ZIP_NAME}"
+            "dist/aura-arm64"
+            "dist/aura-init-arm64"
+            "dist/kmi-pool-manifest.json"
+            "dist/SHA256SUMS.txt"
+          )
+          for ko in dist/*_aura_su.ko; do
+            [ -f "$ko" ] && ASSETS+=("$ko")
+          done
+          gh release create "$RELEASE_TAG" \
+            "${ASSETS[@]}" \
+            --target "${RELEASE_SHA}" \
+            --title "AURA ${RELEASE_TAG}" \
+            --notes-file "dist/release-notes.md" \
+            --latest
+
+  dispatch-downstream:
+    name: Auto-Update Downstream AURA Projects
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout AURA (to read Online Hub registry)
+        uses: actions/checkout@v4
+
+      - name: Trigger automatic rebuilds across all AURA-powered repos
+        env:
+          DISPATCH_TOKEN: ${{ secrets.AURA_DISPATCH || secrets.DISPATCH_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          SELF_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "[info] AURA_DISPATCH / DISPATCH_TOKEN secret is not configured; skipping cross-repo auto-update dispatch."
+            exit 0
+          fi
+          python3 - << 'PY'
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          token = os.environ["DISPATCH_TOKEN"]
+          owner = os.environ["OWNER"]
+          self_repo = os.environ["SELF_REPO"]
+          tag = os.environ["RELEASE_TAG"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "AURA-Release-Dispatcher",
+          }
+
+          def gh_json(url: str):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          # 1. Collect all repos from the GitHub Org (or User fallback) + Online Hub registry.json
+          candidate_repos: dict[str, str] = {}
+          for endpoint in (
+              f"https://api.github.com/orgs/{owner}/repos?per_page=100&sort=updated",
+              f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated",
+          ):
+              try:
+                  items = gh_json(endpoint)
+                  if isinstance(items, list) and items:
+                      for r in items:
+                          if r.get("archived") or r.get("disabled"):
+                              continue
+                          full = r.get("full_name", "")
+                          if full and full != self_repo:
+                              candidate_repos[full] = r.get("default_branch", "main")
+                      break
+              except Exception:
+                  continue
+
+          reg_path = Path("REGISTRY/registry.json")
+          if reg_path.is_file():
+              try:
+                  reg = json.loads(reg_path.read_text(encoding="utf-8"))
+                  for p in reg.get("projects") or []:
+                      full = p.get("repo", "")
+                      if full and full != self_repo and full not in candidate_repos:
+                          try:
+                              meta = gh_json(f"https://api.github.com/repos/{full}")
+                              if not meta.get("archived"):
+                                  candidate_repos[full] = meta.get("default_branch", "main")
+                          except Exception:
+                              pass
+              except Exception:
+                  pass
+
+          # 2. Dispatch every workflow using DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@
+          dispatched = 0
+          for full, br in sorted(candidate_repos.items()):
+              try:
+                  wfs = gh_json(f"https://api.github.com/repos/{full}/contents/.github/workflows?ref={br}")
+              except Exception:
+                  continue
+              if not isinstance(wfs, list):
+                  continue
+              sent_repo_dispatch = False
+              for wf in wfs:
+                  name = wf.get("name", "")
+                  dl = wf.get("download_url")
+                  if not name.endswith((".yml", ".yaml")) or not dl:
+                      continue
+                  try:
+                      txt = urllib.request.urlopen(dl, timeout=15).read().decode("utf-8", "replace")
+                  except Exception:
+                      continue
+                  if "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@" not in txt:
+                      continue
+                  if "workflow_dispatch" in txt:
+                      payload = json.dumps({"ref": br}).encode("utf-8")
+                      dreq = urllib.request.Request(
+                          f"https://api.github.com/repos/{full}/actions/workflows/{name}/dispatches",
+                          data=payload,
+                          headers={**headers, "Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      try:
+                          urllib.request.urlopen(dreq, timeout=15)
+                          print(f"[DISPATCHED workflow_dispatch] {full} ({br}) -> {name} for AURA {tag}")
+                          dispatched += 1
+                      except Exception as e:
+                          print(f"[WARN] workflow_dispatch failed for {full}/{name}: {e}")
+                  elif "repository_dispatch" in txt and not sent_repo_dispatch:
+                      payload = json.dumps(
+                          {"event_type": "aura-release", "client_payload": {"aura_tag": tag}}
+                      ).encode("utf-8")
+                      dreq = urllib.request.Request(
+                          f"https://api.github.com/repos/{full}/dispatches",
+                          data=payload,
+                          headers={**headers, "Content-Type": "application/json"},
+                          method="POST",
+                      )
+                      try:
+                          urllib.request.urlopen(dreq, timeout=15)
+                          print(f"[DISPATCHED repository_dispatch] {full} -> aura-release ({tag})")
+                          sent_repo_dispatch = True
+                          dispatched += 1
+                      except Exception as e:
+                          print(f"[WARN] repository_dispatch failed for {full}: {e}")
+
+          print(f"[done] Dispatched {dispatched} downstream AURA project update(s) for {tag}.")
+          PY

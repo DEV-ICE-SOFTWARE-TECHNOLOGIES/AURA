@@ -1,0 +1,18 @@
+[package]
+name = "aura-super"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust Android super/liblp metadata engine, RO2RW & DFE pipeline (clean-room MIT OR Apache-2.0)"
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-pkg = { path = "../aura-pkg" }
+aura-su = { path = "../aura-su" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true

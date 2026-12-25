@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA GApps Web Builder — Zero-Backend Custom ZIP Factory</title>
+  <meta name="description" content="Build custom, Ed25519- and SHA-256-verified AURA GApps flashable ZIPs for Android 14–17 directly in your browser using Pure-Rust WebAssembly." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=4" />
+  <style>
+    .gb-wrap { padding: 48px 0 64px; min-height: calc(100vh - 48px); }
+    .gb-top {
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+      gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    .gb-top h1 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); font-weight: 300; margin: 4px 0 0; }
+    .gb-top p { color: var(--text-2); margin: 6px 0 0; max-width: 720px; font-size: 0.92rem; }
+    .gb-status {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      padding: 12px 16px; margin-bottom: 20px; border: 1px solid var(--border);
+      border-left: 3px solid var(--accent); background: var(--surface-card);
+      font-size: 0.82rem; color: var(--text-2);
+    }
+    .gb-status strong { color: var(--text-1); }
+    .gb-status.ok { border-left-color: #24a148; }
+    .gb-status.warn { border-left-color: #f1c21b; }
+    .gb-status.err { border-left-color: #da1e28; }
+    .gb-grid { display: grid; grid-template-columns: 1fr 370px; gap: 20px; align-items: start; }
+    @media (max-width: 1040px) { .gb-grid { grid-template-columns: 1fr; } }
+
+    .gb-panel { background: var(--surface-card); border: 1px solid var(--border); margin-bottom: 18px; }
+    .gb-panel__hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2);
+    }
+    .gb-panel__body { padding: 16px; }
+
+    .api-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    @media (max-width: 720px) { .api-grid { grid-template-columns: repeat(2, 1fr); } }
+    .api-btn {
+      text-align: left; padding: 12px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border); border-top: 2px solid transparent; cursor: pointer;
+    }
+    .api-btn:hover { border-color: var(--accent); }
+    .api-btn.active { border-top-color: var(--accent); background: var(--layer-2); }
+    .api-btn strong { display: block; font-size: 0.92rem; font-weight: 500; }
+    .api-btn small { display: block; font-size: 0.72rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; margin-top: 2px; }
+
+    .mod-list { display: flex; flex-direction: column; gap: 8px; }
+    .mod-row {
+      display: grid; grid-template-columns: 20px 1fr auto; gap: 12px; align-items: start;
+      padding: 11px 12px; background: var(--bg); border: 1px solid var(--border);
+      border-left: 3px solid transparent; cursor: pointer;
+    }
+    .mod-row.selected { border-left-color: var(--accent); background: var(--layer-2); }
+    .mod-row.disabled { opacity: 0.45; cursor: not-allowed; }
+    .mod-row input { margin-top: 3px; accent-color: var(--accent); }
+    .mod-title { font-size: 0.9rem; font-weight: 500; color: var(--text-1); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .mod-sub { font-size: 0.76rem; color: var(--text-2); margin-top: 2px; }
+    .mod-meta { text-align: right; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem; color: var(--text-2); white-space: nowrap; }
+    .tag {
+      font-family: "IBM Plex Mono", monospace; font-size: 0.64rem; letter-spacing: 0.06em;
+      padding: 1px 6px; border: 1px solid var(--border-strong); color: var(--text-2);
+    }
+    .tag--foss { border-color: #24a148; color: #42be65; }
+    .tag--pixel { border-color: var(--accent); color: #78a9ff; }
+    .tag--data { border-color: #8a3ffc; color: #be95ff; }
+
+    .preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .preset-btn {
+      padding: 7px 12px; font-size: 0.78rem; font-family: "IBM Plex Mono", monospace;
+      background: var(--bg); color: var(--text-1); border: 1px solid var(--border); cursor: pointer;
+    }
+    .preset-btn:hover { border-color: var(--accent); }
+
+    .budget-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
+      background: var(--border); border: 1px solid var(--border); margin-bottom: 14px;
+    }
+    .budget-cell { background: var(--bg); padding: 10px 12px; }
+    .budget-cell span { display: block; font-size: 0.68rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; letter-spacing: 0.06em; }
+    .budget-cell strong { display: block; font-size: 1.05rem; font-weight: 500; margin-top: 2px; color: var(--text-1); }
+
+    .gb-input {
+      width: 100%; padding: 8px 10px; font-family: "IBM Plex Mono", monospace; font-size: 0.74rem;
+      background: var(--bg); color: var(--text-1); border: 1px solid var(--border);
+    }
+    .gb-label { display: block; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); margin: 10px 0 4px; }
+    .gb-log {
+      background: #0a0a0c; color: #d0d4da; border: 1px solid var(--border);
+      padding: 10px 12px; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem;
+      height: 185px; overflow-y: auto; white-space: pre-wrap; margin-top: 12px;
+    }
+    .gb-progress { height: 6px; background: var(--border); margin-top: 10px; overflow: hidden; }
+    .gb-progress > div { height: 100%; width: 0%; background: var(--accent); transition: width 160ms linear; }
+    .gb-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .gb-actions .cds-btn { width: 100%; justify-content: space-between; }
+    .gb-note { font-size: 0.74rem; color: var(--text-2); line-height: 1.45; margin-top: 10px; }
+    .gb-sticky { position: sticky; top: 64px; }
+    .replaced-list { font-family: "IBM Plex Mono", monospace; font-size: 0.69rem; color: var(--text-2); max-height: 110px; overflow-y: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html">Overview</a>
+      <a href="hub.html">Online Hub</a>
+      <a href="gapps-builder.html" aria-current="page">GApps Builder</a>
+      <a href="webflash.html">Web Installer</a>
+      <a href="simulator.html">Live Simulator</a>
+      <a href="studio.html">Wizard Studio</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="themeToggle" class="cds-header__btn" type="button" title="Cycle IBM Carbon themes">
+        <span class="mono" id="themeLabel">G100</span>
+      </button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps" target="_blank" rel="noopener">
+        AURA-GApps &#8599;
+      </a>
+    </div>
+  </header>
+
+  <main class="gb-wrap">
+    <div class="container">
+      <div class="gb-top">
+        <div>
+          <div class="eyebrow"><span class="dot"></span><span class="mono">AURA GAPPS · ZERO-BACKEND CLIENT-SIDE BUILDER</span></div>
+          <h1>AURA GApps Custom ZIP Builder</h1>
+          <p>Verify Ed25519-signed catalogs from <strong>AURA-GApps</strong> inside Pure-Rust WebAssembly, pick only the modules you want (including <strong>MicroG</strong> and <strong>Pixel Exclusives</strong> for Android 14–17), check every chunk SHA-256 in RAM, and assemble your custom flashable ZIP locally — zero server uploads.</p>
+        </div>
+        <div class="mono" style="font-size:0.74rem;color:var(--text-2);" id="wasmBadge">WASM: loading...</div>
+      </div>
+
+      <div id="catalogStatus" class="gb-status">
+        <span><strong>Catalog:</strong> waiting for target API selection...</span>
+      </div>
+
+      <div class="gb-grid">
+        <div>
+          <section class="gb-panel">
+            <div class="gb-panel__hdr">
+              <span>1 · Target Android Version (Google Pixel Flagship Base)</span>
+              <span class="mono">arm64-v8a</span>
+            </div>
+            <div class="gb-panel__body">
+              <div class="api-grid" id="apiSelector"></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;">
+                <div>
+                  <label class="gb-label" for="catalogUrlInput">Catalog URL (auto or custom)</label>
+                  <input id="catalogUrlInput" class="gb-input" type="url" />
+                </div>
+                <div>
+                  <label class="gb-label" for="pubkeyInput">Ed25519 Public Key (64 hex)</label>
+                  <input id="pubkeyInput" class="gb-input" type="text" placeholder="Optional override for custom mirrors" />
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;">
+                <button class="preset-btn" id="reloadCatalogBtn" type="button">↻ Fetch &amp; Verify Catalog</button>
+                <label class="preset-btn" style="cursor:pointer;">
+                  ↑ Load Local catalog.toml + .sig
+                  <input id="localCatalogInput" type="file" accept=".toml,.sig" multiple hidden />
+                </label>
+                <span class="mono" style="font-size:0.7rem;color:var(--text-2);" id="catalogMeta"></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="gb-panel">
+            <div class="gb-panel__hdr">
+              <span>2 · Quick Profiles &amp; Modules</span>
+              <span class="mono" id="profileInfo">Smart dependency graph active</span>
+            </div>
+            <div class="gb-panel__body">
+              <div class="preset-row">
+                <button class="preset-btn" type="button" data-preset="pixel-core">Pixel Core (GMS + Launcher + Wallpapers + Gboard)</button>
+                <button class="preset-btn" type="button" data-preset="microg-pixel">MicroG Purist + Pixel Media</button>
+                <button class="preset-btn" type="button" data-preset="pico">Pico GMS Only</button>
+                <button class="preset-btn" type="button" data-preset="full">Full Pixel Experience</button>
+              </div>
+              <div id="modulePages"></div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="gb-sticky">
+          <section class="gb-panel">
+            <div class="gb-panel__hdr">
+              <span>3 · Live Budget &amp; Local ZIP Build</span>
+              <span class="mono" id="selectedCount">0 modules</span>
+            </div>
+            <div class="gb-panel__body">
+              <div class="budget-grid">
+                <div class="budget-cell"><span>DOWNLOAD</span><strong id="statDownload">0 MB</strong></div>
+                <div class="budget-cell"><span>/product</span><strong id="statProduct">0 MB</strong></div>
+                <div class="budget-cell"><span>/system_ext</span><strong id="statSysExt">0 MB</strong></div>
+                <div class="budget-cell"><span>/data (SPLIT)</span><strong id="statData">0 MB</strong></div>
+              </div>
+
+              <label class="mod-row" style="margin-bottom:10px;grid-template-columns:20px 1fr;">
+                <input type="checkbox" id="smartSplitToggle" />
+                <div>
+                  <div class="mod-title">Smart-Split to /data/app <span class="tag tag--data">SAFE</span></div>
+                  <div class="mod-sub">Offload optional <code>data_preferred</code> apps to /data to prevent EROFS / /product overflow.</div>
+                </div>
+              </label>
+
+              <div class="gb-label">Replaced AOSP Paths (whiteout / addon.d-v2)</div>
+              <div id="replacedPaths" class="replaced-list">None selected</div>
+
+              <div class="gb-actions">
+                <button id="buildOfflineBtn" class="cds-btn cds-btn--primary" type="button">
+                  <span>Build Custom Offline ZIP</span>
+                  <span class="arrow">&rarr;</span>
+                </button>
+                <button id="buildOnlineBtn" class="cds-btn cds-btn--secondary" type="button">
+                  <span>Build Online Net-Installer (~5 MB)</span>
+                  <span class="arrow">&darr;</span>
+                </button>
+                <button id="exportManifestBtn" class="cds-btn cds-btn--ghost" type="button">
+                  <span>Export aura-manifest.toml</span>
+                  <span class="arrow">&#8615;</span>
+                </button>
+              </div>
+
+              <div class="gb-progress"><div id="progressBar"></div></div>
+              <div id="buildLog" class="gb-log">Ready. Select an Android target and modules to begin.</div>
+              <p class="gb-note">
+                Zero-Blob &amp; zero server costs: chunks are streamed directly from official GitHub Releases of
+                <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps</code>, SHA-256-verified in browser RAM via Pure-Rust
+                <code>aura_wasm.wasm</code>, and zipped locally.
+              </p>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  (() => {
+    const GAPPS_REPO = "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps";
+    const API_TARGETS = [
+      { api: 34, android: "14", device: "Pixel 8 Pro", codename: "husky", build: "AP2A.240905.003" },
+      { api: 35, android: "15", device: "Pixel 9 Pro XL", codename: "komodo", build: "BP1A.250505.005" },
+      { api: 36, android: "16", device: "Pixel 10 Pro XL", codename: "mustang", build: "CP1A.260505.005" },
+      { api: 37, android: "17", device: "Pixel 11 Pro XL", codename: "kodiak", build: "CP4A.261205.008.B2" },
+    ];
+
+    const MODULES = [
+      // Core Tier (radio)
+      { page: "Core Framework", id: "tier_core", chunk: "core_gms", title: "Google Core (GMS + Play Store)", sub: "GMS Core, GSF, Phonesky, ConfigUpdater & sliced core permissions", badge: "CORE", radio: "core_tier", defaultOn: true, part: "product", target: "system", sizeMb: 180, dlKb: 84000, requiresGms: false, conflicts: ["tier_microg"], depends: [], replaces: [] },
+      { page: "Core Framework", id: "tier_microg", chunk: "core_microg", title: "MicroG FOSS Core + Companion", sub: "Open-source GMS replacement (requires ROM signature spoofing)", badge: "FOSS", radio: "core_tier", defaultOn: false, part: "product", target: "system", sizeMb: 42, dlKb: 21500, requiresGms: false, sigSpoof: true, conflicts: ["tier_core"], depends: [], replaces: [] },
+      { page: "Core Framework", id: "setup_wizard", chunk: "setup_wizard", title: "Google Setup Wizard", sub: "Optional Pixel first-boot setup (Clean-Flash only)", badge: "OPT", defaultOn: false, part: "system_ext", target: "system", sizeMb: 28, dlKb: 14000, requiresGms: true, depends: ["tier_core"], conflicts: ["tier_microg"], replaces: ["/system_ext/priv-app/Provision"] },
+
+      // Pixel Exclusives
+      { page: "Pixel Exclusives", id: "pixel_launcher", chunk: "pixel_launcher", title: "Pixel Launcher", sub: "NexusLauncherRelease replacing AOSP Launcher3/Trebuchet", badge: "PIXEL", defaultOn: true, part: "product", target: "system", sizeMb: 38, dlKb: 19200, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/Launcher3QuickStep", "/product/priv-app/Trebuchet", "/product/app/Launcher3"] },
+      { page: "Pixel Exclusives", id: "pixel_wallpapers", chunk: "pixel_wallpapers", title: "Pixel Wallpapers, Themes & Emoji Workshop", sub: "Works with BOTH GMS and MicroG (no Play Services dependency)", badge: "FOSS OK", defaultOn: true, part: "product", target: "system", sizeMb: 64, dlKb: 32000, requiresGms: false, depends: [], replaces: ["/product/priv-app/ThemePicker", "/product/app/ThemesStub", "/product/app/WallpaperPicker2", "/product/overlay/WallpapersOverlay"] },
+      { page: "Pixel Exclusives", id: "pixel_sounds", chunk: "pixel_sounds", title: "Pixel Sounds & Media", sub: "SoundPicker + curated Pixel ringtones, alarms & notifications", badge: "FOSS OK", defaultOn: false, part: "product", target: "system", sizeMb: 28, dlKb: 18500, requiresGms: false, depends: [], replaces: ["/product/priv-app/SoundPicker"] },
+      { page: "Pixel Exclusives", id: "pixel_intelligence", chunk: "pixel_intelligence", title: "Pixel Intelligence (ASI) & Utilities", sub: "DevicePersonalization + libhwinfo, Recorder, Wellbeing & Markup", badge: "PIXEL", defaultOn: false, part: "system_ext", target: "system", sizeMb: 72, dlKb: 41000, requiresGms: true, depends: ["tier_core"], replaces: ["/system_ext/priv-app/StorageManager", "/system_ext/priv-app/SettingsIntelligence"] },
+
+      // Google System Replacements
+      { page: "Google System Replacements", id: "google_dialer", chunk: "google_dialer", title: "Google Dialer", sub: "Includes dialer support JAR & call-recording feature XML", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 48, dlKb: 26400, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/Dialer"] },
+      { page: "Google System Replacements", id: "google_messages", chunk: "google_messages", title: "Google Messages", sub: "PrebuiltBugle replacing AOSP Messaging", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 74, dlKb: 39000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/messaging", "/product/app/messaging"] },
+      { page: "Google System Replacements", id: "google_contacts", chunk: "google_contacts", title: "Google Contacts", sub: "Replaces AOSP Contacts", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 26, dlKb: 14000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/Contacts", "/product/app/Contacts"] },
+      { page: "Google System Replacements", id: "gboard", chunk: "gboard", title: "Gboard + Offline Dictionaries", sub: "LatinIMEGooglePrebuilt with d3_lms language models (works on MicroG)", badge: "FOSS OK", defaultOn: true, part: "product", target: "system", sizeMb: 62, dlKb: 36800, requiresGms: false, depends: [], replaces: ["/product/app/LatinIME"] },
+      { page: "Google System Replacements", id: "google_webview", chunk: "google_webview", title: "Google WebView + Trichrome Stubs", sub: "WebViewGoogle-Stub, TrichromeLibrary-Stub & overlay", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 56, dlKb: 28000, requiresGms: false, depends: [], replaces: ["/product/app/webview"] },
+      { page: "Google System Replacements", id: "google_velvet", chunk: "google_velvet", title: "Google App (Velvet / Search)", sub: "Replaces AOSP QuickSearchBox", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 140, dlKb: 68000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/QuickSearchBox"] },
+      { page: "Google System Replacements", id: "safety_hub", chunk: "safety_hub", title: "Personal Safety (SafetyHub)", sub: "Replaces AOSP EmergencyInfo", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 22, dlKb: 12000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/priv-app/EmergencyInfo", "/system_ext/priv-app/EmergencyInfo"] },
+
+      // Optional Google Apps (Smart-Placement)
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_calculator", chunk: "google_calculator", title: "Google Calculator", sub: "Replaces ExactCalculator", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 8, dlKb: 4500, requiresGms: false, depends: [], replaces: ["/product/app/ExactCalculator"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_calendar", chunk: "google_calendar", title: "Google Calendar", sub: "Replaces Calendar / Etar", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 34, dlKb: 19000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/app/Calendar", "/product/app/Etar"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_clock", chunk: "google_clock", title: "Google Clock", sub: "Replaces DeskClock", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 18, dlKb: 10500, requiresGms: false, depends: [], replaces: ["/product/app/DeskClock"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_gmail", chunk: "google_gmail", title: "Gmail", sub: "Replaces AOSP Email", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 46, dlKb: 24000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/app/Email"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_photos", chunk: "google_photos", title: "Google Photos", sub: "Replaces Gallery2", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 118, dlKb: 58000, requiresGms: true, depends: ["tier_core"], replaces: ["/product/app/Gallery2"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_chrome", chunk: "google_chrome", title: "Google Chrome (Stub)", sub: "Replaces Browser / Jelly", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 30, dlKb: 16000, requiresGms: false, depends: [], replaces: ["/product/app/Browser", "/product/app/Jelly"] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_files", chunk: "google_files", title: "Files by Google", sub: "Smart-Split eligible", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 28, dlKb: 15000, requiresGms: false, depends: [], replaces: [] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "google_tts", chunk: "google_tts", title: "Speech Services by Google (TTS)", sub: "Smart-Split eligible", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 32, dlKb: 17500, requiresGms: false, depends: [], replaces: [] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "android_auto", chunk: "android_auto", title: "Android Auto (Stub)", sub: "Requires privileged system placement", badge: "SYS", defaultOn: false, part: "product", target: "system", sizeMb: 12, dlKb: 6000, requiresGms: true, depends: ["tier_core"], replaces: [] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "youtube", chunk: "youtube", title: "YouTube", sub: "Smart-Split eligible", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 84, dlKb: 44000, requiresGms: true, depends: ["tier_core"], replaces: [] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "youtube_music", chunk: "youtube_music", title: "YouTube Music", sub: "Smart-Split eligible", badge: "DATA", defaultOn: false, part: "product", target: "data_preferred", sizeMb: 62, dlKb: 32000, requiresGms: true, depends: ["tier_core"], replaces: [] },
+      { page: "Optional Google Apps (Smart-Placement)", id: "safe_props", chunk: null, title: "Curated ROM-Safe GApps Props", sub: "Only GApps/Gboard/SetupWizard flags — zero display/modem/vendor props", badge: "PROP", defaultOn: true, part: "product", target: "system", sizeMb: 0, dlKb: 0, requiresGms: false, depends: [], replaces: [] },
+    ];
+
+    const state = {
+      api: 36, // Default Android 16 (Pixel 10 Pro XL mustang)
+      selected: new Set(MODULES.filter(m => m.defaultOn).map(m => m.id)),
+      smartSplit: false,
+      wasm: null,
+      wasmReady: false,
+      catalog: null,
+      catalogRaw: null,
+      catalogSig: null,
+      catalogVerified: false,
+      pubkey: "",
+    };
+
+    const $ = id => document.getElementById(id);
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    function log(msg) {
+      const el = $("buildLog");
+      const ts = new Date().toTimeString().slice(0, 8);
+      el.textContent += `\n[${ts}] ${msg}`;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setProgress(pct) {
+      $("progressBar").style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+
+    function setStatus(kind, html) {
+      const el = $("catalogStatus");
+      el.className = `gb-status ${kind || ""}`;
+      el.innerHTML = html;
+    }
+
+    // ── Theme toggle (IBM Carbon 4 themes) ───────────────────────────────────
+    const themes = ["g100", "g90", "g10", "white"];
+    let themeIdx = 0;
+    try {
+      const saved = localStorage.getItem("aura-theme");
+      if (themes.includes(saved)) {
+        themeIdx = themes.indexOf(saved);
+        document.documentElement.dataset.theme = saved;
+        $("themeLabel").textContent = saved.toUpperCase();
+      }
+    } catch {}
+    $("themeToggle").addEventListener("click", () => {
+      themeIdx = (themeIdx + 1) % themes.length;
+      const t = themes[themeIdx];
+      document.documentElement.dataset.theme = t;
+      $("themeLabel").textContent = t.toUpperCase();
+      try { localStorage.setItem("aura-theme", t); } catch {}
+    });
+
+    // ── Pure-Rust Zero-Import WASM Loader ────────────────────────────────────
+    async function initWasm() {
+      try {
+        const resp = await fetch("wasm/aura_wasm.wasm");
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = await resp.arrayBuffer();
+        const mod = await WebAssembly.compile(bytes);
+        const imports = WebAssembly.Module.imports(mod);
+        if (imports.length !== 0) {
+          throw new Error(`Zero-Import gate violated (${imports.length} imports)`);
+        }
+        const inst = await WebAssembly.instantiate(mod, {});
+        state.wasm = inst.exports;
+        state.wasmReady = Boolean(state.wasm.aura_wasm_verify_catalog && state.wasm.aura_wasm_verify_sha256);
+        $("wasmBadge").textContent = state.wasmReady
+          ? "WASM: Pure-Rust (0 imports · Ed25519 + SHA-256 ready)"
+          : "WASM: loaded (legacy exports — WebCrypto fallback active)";
+        log("Loaded Pure-Rust aura_wasm.wasm (0 JS imports verified).");
+      } catch (err) {
+        $("wasmBadge").textContent = "WASM: offline fallback (WebCrypto SHA-256)";
+        log(`WASM not available locally (${err.message}); using WebCrypto fallback where possible.`);
+      }
+    }
+
+    function wasmCopyBytes(bytes) {
+      const ptr = state.wasm.aura_wasm_alloc(bytes.length);
+      new Uint8Array(state.wasm.memory.buffer, ptr, bytes.length).set(bytes);
+      return ptr;
+    }
+
+    function wasmReadResult() {
+      const ptr = state.wasm.aura_wasm_result_ptr();
+      const len = state.wasm.aura_wasm_result_len();
+      return dec.decode(new Uint8Array(state.wasm.memory.buffer, ptr, len));
+    }
+
+    function wasmReadError() {
+      const ptr = state.wasm.aura_wasm_last_err_ptr();
+      const len = state.wasm.aura_wasm_last_err_len();
+      return dec.decode(new Uint8Array(state.wasm.memory.buffer, ptr, len));
+    }
+
+    async function verifySha256(bytes, expectedHex) {
+      const exp = expectedHex.trim().toLowerCase();
+      if (state.wasmReady) {
+        const dp = wasmCopyBytes(bytes);
+        const eb = enc.encode(exp);
+        const ep = wasmCopyBytes(eb);
+        const ok = state.wasm.aura_wasm_verify_sha256(dp, bytes.length, ep, eb.length) === 1;
+        state.wasm.aura_wasm_dealloc(dp, bytes.length);
+        state.wasm.aura_wasm_dealloc(ep, eb.length);
+        return ok;
+      }
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+      return hex === exp;
+    }
+
+    function verifyCatalogWasm(catBytes, pkHex, sigHex) {
+      if (!state.wasmReady) {
+        throw new Error("Pure-Rust aura_wasm.wasm with Ed25519 support is required to verify catalog signatures.");
+      }
+      const cp = wasmCopyBytes(catBytes);
+      const pkb = enc.encode(pkHex.trim());
+      const pkp = wasmCopyBytes(pkb);
+      const sigb = enc.encode(sigHex.trim());
+      const sigp = wasmCopyBytes(sigb);
+      const rlen = state.wasm.aura_wasm_verify_catalog(cp, catBytes.length, pkp, pkb.length, sigp, sigb.length);
+      state.wasm.aura_wasm_dealloc(cp, catBytes.length);
+      state.wasm.aura_wasm_dealloc(pkp, pkb.length);
+      state.wasm.aura_wasm_dealloc(sigp, sigb.length);
+      if (rlen === 0) {
+        throw new Error(wasmReadError() || "Ed25519 catalog verification failed");
+      }
+      return JSON.parse(wasmReadResult());
+    }
+
+    // ── Dependency & Conflict Resolver ───────────────────────────────────────
+    function enforceGraph() {
+      const microg = state.selected.has("tier_microg");
+      if (microg) {
+        for (const m of MODULES) {
+          if (m.requiresGms || (m.depends || []).includes("tier_core")) {
+            state.selected.delete(m.id);
+          }
+        }
+      }
+    }
+
+    function getChunkInfo(mod) {
+      if (!mod.chunk || !state.catalog || !Array.isArray(state.catalog.chunks)) return null;
+      return state.catalog.chunks.find(c => c.id === mod.chunk) || null;
+    }
+
+    function renderApiSelector() {
+      const wrap = $("apiSelector");
+      wrap.innerHTML = "";
+      for (const t of API_TARGETS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `api-btn ${state.api === t.api ? "active" : ""}`;
+        btn.innerHTML = `<strong>Android ${t.android} · API ${t.api}</strong><small>${t.device} (${t.codename})</small><small>${t.build}</small>`;
+        btn.addEventListener("click", () => {
+          state.api = t.api;
+          $("catalogUrlInput").value = defaultCatalogUrl(t.api);
+          renderApiSelector();
+          fetchAndVerifyCatalog();
+        });
+        wrap.appendChild(btn);
+      }
+    }
+
+    function renderModules() {
+      enforceGraph();
+      const microg = state.selected.has("tier_microg");
+      const wrap = $("modulePages");
+      wrap.innerHTML = "";
+
+      const pages = [...new Set(MODULES.map(m => m.page))];
+      for (const page of pages) {
+        const h = document.createElement("div");
+        h.className = "gb-label";
+        h.style.marginTop = "16px";
+        h.textContent = page;
+        wrap.appendChild(h);
+
+        const list = document.createElement("div");
+        list.className = "mod-list";
+        for (const mod of MODULES.filter(m => m.page === page)) {
+          const disabled = microg && (mod.requiresGms || (mod.depends || []).includes("tier_core"));
+          const checked = state.selected.has(mod.id);
+          const ci = getChunkInfo(mod);
+          const sizeMb = ci ? ci.unpacked_mb : mod.sizeMb;
+          const dlMb = ci ? (ci.size_bytes / (1024 * 1024)).toFixed(1) : (mod.dlKb / 1024).toFixed(1);
+          const tagCls = mod.badge === "FOSS" || mod.badge === "FOSS OK" ? "tag--foss" : mod.badge === "PIXEL" ? "tag--pixel" : mod.badge === "DATA" ? "tag--data" : "";
+
+          const row = document.createElement("label");
+          row.className = `mod-row ${checked ? "selected" : ""} ${disabled ? "disabled" : ""}`;
+          row.innerHTML = `
+            <input type="${mod.radio ? "radio" : "checkbox"}" ${mod.radio ? `name="${mod.radio}"` : ""} ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
+            <div>
+              <div class="mod-title">${mod.title} <span class="tag ${tagCls}">${mod.badge}</span></div>
+              <div class="mod-sub">${mod.sub}${disabled ? " · Disabled with MicroG" : ""}</div>
+            </div>
+            <div class="mod-meta">${sizeMb > 0 ? `${sizeMb} MB` : "0 MB"}<br/>${mod.chunk ? `↓ ${dlMb} MB` : "config"}</div>
+          `;
+          row.querySelector("input").addEventListener("change", ev => {
+            if (disabled) return;
+            if (mod.radio) {
+              for (const other of MODULES.filter(x => x.radio === mod.radio)) {
+                state.selected.delete(other.id);
+              }
+              state.selected.add(mod.id);
+            } else if (ev.target.checked) {
+              state.selected.add(mod.id);
+              if ((mod.depends || []).includes("tier_core") && !state.selected.has("tier_core")) {
+                state.selected.delete("tier_microg");
+                state.selected.add("tier_core");
+              }
+            } else {
+              state.selected.delete(mod.id);
+            }
+            renderModules();
+            updateBudget();
+          });
+          list.appendChild(row);
+        }
+        wrap.appendChild(list);
+      }
+      updateBudget();
+    }
+
+    function updateBudget() {
+      let dlBytes = 0, prod = 0, sysext = 0, data = 0;
+      const replaced = new Set();
+      let count = 0;
+      for (const mod of MODULES) {
+        if (!state.selected.has(mod.id)) continue;
+        count++;
+        const ci = getChunkInfo(mod);
+        const mb = ci ? ci.unpacked_mb : mod.sizeMb;
+        dlBytes += ci ? ci.size_bytes : mod.dlKb * 1024;
+        if (state.smartSplit && mod.target === "data_preferred") {
+          data += mb;
+        } else if (mod.part === "system_ext") {
+          sysext += mb;
+        } else {
+          prod += mb;
+        }
+        for (const r of mod.replaces || []) replaced.add(r);
+      }
+      $("selectedCount").textContent = `${count} selected`;
+      $("statDownload").textContent = `${(dlBytes / (1024 * 1024)).toFixed(1)} MB`;
+      $("statProduct").textContent = `${prod} MB`;
+      $("statSysExt").textContent = `${sysext} MB`;
+      $("statData").textContent = `${data} MB`;
+      $("replacedPaths").textContent = replaced.size ? [...replaced].sort().join("\n") : "None selected";
+    }
+
+    // ── Quick Presets ────────────────────────────────────────────────────────
+    document.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.preset;
+        state.selected.clear();
+        if (p === "pixel-core") {
+          ["tier_core", "pixel_launcher", "pixel_wallpapers", "gboard", "safe_props"].forEach(id => state.selected.add(id));
+        } else if (p === "microg-pixel") {
+          ["tier_microg", "pixel_wallpapers", "pixel_sounds", "gboard", "google_calculator", "google_clock", "safe_props"].forEach(id => state.selected.add(id));
+        } else if (p === "pico") {
+          ["tier_core", "safe_props"].forEach(id => state.selected.add(id));
+        } else if (p === "full") {
+          MODULES.filter(m => m.id !== "tier_microg" && m.id !== "setup_wizard").forEach(m => state.selected.add(m.id));
+        }
+        renderModules();
+      });
+    });
+    $("smartSplitToggle").addEventListener("change", ev => {
+      state.smartSplit = ev.target.checked;
+      updateBudget();
+    });
+
+    // ── Catalog Fetching & Verification ──────────────────────────────────────
+    function defaultCatalogUrl(api) {
+      return `https://github.com/${GAPPS_REPO}/releases/latest/download/catalog-api${api}.toml`;
+    }
+
+    async function fetchAndVerifyCatalog() {
+      const url = $("catalogUrlInput").value.trim() || defaultCatalogUrl(state.api);
+      const pk = $("pubkeyInput").value.trim();
+      state.catalog = null;
+      state.catalogVerified = false;
+      setStatus("", `<span><strong>Catalog:</strong> fetching <code>${url}</code>...</span>`);
+      log(`Fetching catalog for API ${state.api}: ${url}`);
+      try {
+        const [catResp, sigResp] = await Promise.all([fetch(url), fetch(`${url}.sig`)]);
+        if (!catResp.ok) throw new Error(`HTTP ${catResp.status} (no release published for API ${state.api} yet?)`);
+        const catBytes = new Uint8Array(await catResp.arrayBuffer());
+        const sigText = sigResp.ok ? (await sigResp.text()).trim() : "";
+        state.catalogRaw = catBytes;
+        state.catalogSig = sigText;
+        if (pk && sigText && state.wasmReady) {
+          state.catalog = verifyCatalogWasm(catBytes, pk, sigText);
+          state.pubkey = pk;
+          state.catalogVerified = true;
+          setStatus("ok", `<span><strong>VERIFIED (Ed25519 · Pure-Rust WASM):</strong> ${state.catalog.release_tag} · ${state.catalog.chunks.length} signed chunks ready.</span>`);
+          $("catalogMeta").textContent = `${state.catalog.chunks.length} chunks verified`;
+          log(`Verified Ed25519 catalog ${state.catalog.release_tag} (${state.catalog.chunks.length} chunks).`);
+        } else {
+          setStatus("warn", `<span><strong>Catalog downloaded (unsigned/unpinned):</strong> provide the release's 64-hex Ed25519 pubkey to verify signature before flashing.</span>`);
+          $("catalogMeta").textContent = "Awaiting Ed25519 pubkey";
+          log("Catalog fetched, but Ed25519 pubkey or signature missing — verification deferred.");
+        }
+        renderModules();
+      } catch (err) {
+        setStatus("warn", `<span><strong>Preview Mode (API ${state.api}):</strong> live release not reachable (${err.message}). Selection, dependency graph, budget & manifest export work immediately.</span>`);
+        $("catalogMeta").textContent = "Preview mode";
+        log(`Preview mode active for API ${state.api}: ${err.message}`);
+        renderModules();
+      }
+    }
+
+    $("reloadCatalogBtn").addEventListener("click", fetchAndVerifyCatalog);
+    $("localCatalogInput").addEventListener("change", async ev => {
+      const files = Array.from(ev.target.files || []);
+      const tomlFile = files.find(f => f.name.endsWith(".toml"));
+      const sigFile = files.find(f => f.name.endsWith(".sig"));
+      if (!tomlFile) return;
+      const catBytes = new Uint8Array(await tomlFile.arrayBuffer());
+      const sigText = sigFile ? (await sigFile.text()).trim() : "";
+      const pk = $("pubkeyInput").value.trim();
+      state.catalogRaw = catBytes;
+      state.catalogSig = sigText;
+      if (pk && sigText && state.wasmReady) {
+        try {
+          state.catalog = verifyCatalogWasm(catBytes, pk, sigText);
+          state.pubkey = pk;
+          state.catalogVerified = true;
+          setStatus("ok", `<span><strong>LOCAL CATALOG VERIFIED:</strong> ${state.catalog.release_tag} (${state.catalog.chunks.length} chunks).</span>`);
+          log(`Local catalog verified via WASM: ${state.catalog.release_tag}`);
+        } catch (err) {
+          setStatus("err", `<span><strong>Ed25519 verification FAILED:</strong> ${err.message}</span>`);
+          log(`ERROR: ${err.message}`);
+        }
+      } else {
+        setStatus("warn", `<span><strong>Local catalog loaded:</strong> supply matching .sig + 64-hex Ed25519 pubkey to verify.</span>`);
+      }
+      renderModules();
+    });
+
+    // ── Manifest Generator (Schema v2 Kiosk Installer) ───────────────────────
+    function buildManifestToml(deliveryMode) {
+      const target = API_TARGETS.find(t => t.api === state.api);
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, ".");
+      const catalogUrl = $("catalogUrlInput").value.trim() || defaultCatalogUrl(state.api);
+      const pubkey = $("pubkeyInput").value.trim() || state.pubkey || "0".repeat(64);
+      const lines = [
+        `# Generated by AURA GApps Browser Web Builder (Android ${target.android} / API ${target.api} · ${target.codename})`,
+        "schema_version = 2",
+        'id = "dev.ice.aura.gapps.custom"',
+        `name = "AURA GApps Custom (Android ${target.android})"`,
+        `version = "${today}"`,
+        'author = "DEV-ICE SOFTWARE TECHNOLOGIES"',
+        'description = "Custom AURA GApps build assembled client-side with Pure-Rust WASM verification."',
+        'package_kind = "system-mod"',
+        'default_theme = "g100"',
+        'ui_mode = "installer-only"',
+        'audio_default = "muted"',
+        `delivery_mode = "${deliveryMode}"`,
+        "",
+        "[catalog]",
+        `catalog_url = "${catalogUrl}"`,
+        `ed25519_pubkey = "${pubkey}"`,
+        "fallback_mirrors = []",
+        "",
+        "[compat]",
+        `min_api = ${state.api}`,
+        `max_api = ${state.api}`,
+        'allowed_abis = ["arm64-v8a"]',
+        "requires_root = false",
+        "requires_recovery = false",
+        "check_first_boot_gms = true",
+        "check_signature_spoofing = true",
+        "partition_space_guard = { product_min_mb = 64, system_ext_min_mb = 32, data_min_mb = 256 }",
+        "",
+      ];
+      const pages = [...new Set(MODULES.map(m => m.page))];
+      pages.forEach((page, pIdx) => {
+        const mods = MODULES.filter(m => m.page === page);
+        lines.push("[[pages]]", `id = "page_${pIdx}"`, 'kind = "checklist"', `title = "${pIdx + 1} · ${page}"`, 'subtitle = "Generated from your custom selection."', "");
+        for (const m of mods) {
+          const ci = getChunkInfo(m);
+          const sel = state.selected.has(m.id);
+          lines.push("[[pages.items]]", `id = "${m.id}"`, `title = "${m.title}"`, `subtitle = "${m.sub}"`, `badge = "${m.badge}"`, `selected = ${sel ? "true" : "false"}`);
+          if (m.radio) lines.push(`radio_group = "${m.radio}"`);
+          lines.push(`size_mb = ${ci ? ci.unpacked_mb : m.sizeMb}`);
+          if (m.depends && m.depends.length) lines.push(`depends = [${m.depends.map(d => `"${d}"`).join(", ")}]`);
+          if (m.conflicts && m.conflicts.length) lines.push(`conflicts = [${m.conflicts.map(c => `"${c}"`).join(", ")}]`);
+          if (m.requiresGms) lines.push("requires_gms = true");
+          if (m.sigSpoof) lines.push("requires_signature_spoofing = true");
+          if (m.replaces && m.replaces.length) lines.push(`replaces_aosp = [${m.replaces.map(r => `"${r}"`).join(", ")}]`);
+          lines.push(`install_target = "${state.smartSplit && m.target === "data_preferred" ? "data_only" : m.target}"`, `partition = "${m.part}"`);
+          if (m.chunk) lines.push(`chunk_id = "${m.chunk}"`);
+          if (ci) lines.push(`chunk_sha256 = "${ci.sha256}"`);
+          lines.push("");
+        }
+      });
+      lines.push("[[pages]]", 'id = "install"', 'kind = "install"', 'title = "Deploying Custom AURA GApps"', 'subtitle = "Verifying Ed25519 catalog & SHA-256 chunks before extraction..."', 'phases = ["Pre-Flight Check", "Verify Signatures & Chunks", "Zero-Scratch Stream Extract", "Whiteout AOSP & Sync SELinux", "Write addon.d-v2 Survival Script"]', 'primary_action = "Finish"', "");
+      return lines.join("\n");
+    }
+
+    // ── Pure-JS CRC32 + STORE ZIP Builder (zero dependencies) ────────────────
+    const CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+    function crc32(bytes) {
+      let c = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function buildStoreZip(entries) {
+      const locals = [];
+      const centrals = [];
+      let offset = 0;
+      for (const e of entries) {
+        const nameB = enc.encode(e.name);
+        const data = e.data instanceof Uint8Array ? e.data : enc.encode(e.data);
+        const crc = crc32(data);
+        const lh = new Uint8Array(30 + nameB.length);
+        const lv = new DataView(lh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, data.length, true);
+        lv.setUint32(22, data.length, true);
+        lv.setUint16(26, nameB.length, true);
+        lh.set(nameB, 30);
+        locals.push(lh, data);
+
+        const ch = new Uint8Array(46 + nameB.length);
+        const cv = new DataView(ch.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 0x0314, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, data.length, true);
+        cv.setUint32(24, data.length, true);
+        cv.setUint16(28, nameB.length, true);
+        cv.setUint32(38, ((e.mode || 0o644) << 16) >>> 0, true);
+        cv.setUint32(42, offset, true);
+        ch.set(nameB, 46);
+        centrals.push(ch);
+        offset += lh.length + data.length;
+      }
+      const cdSize = centrals.reduce((s, a) => s + a.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+      return new Blob([...locals, ...centrals, eocd], { type: "application/zip" });
+    }
+
+    function downloadBlob(blob, filename) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+
+    const HOST_HANDOFF_SCRIPT = `#!/sbin/sh
+# AURA Host-Handoff Wrapper (generated by AURA GApps Web Builder)
+HOST_AURA=/data/adb/modules/aura/system/bin/aura
+if [ -x "$HOST_AURA" ]; then
+  exec "$HOST_AURA" run --kiosk-install "$ZIPFILE"
+fi
+LITE="$MODPATH/aura-installer-lite"
+if [ -x "$LITE" ]; then
+  exec "$LITE" run --kiosk-install "$ZIPFILE"
+fi
+echo "Install AURA runtime or use the standalone-lite ZIP."
+exit 1
+`;
+
+    async function tryFetchLiteRuntime() {
+      try {
+        const r = await fetch("releases/aura-installer-lite-arm64");
+        if (!r.ok) return null;
+        return new Uint8Array(await r.arrayBuffer());
+      } catch {
+        return null;
+      }
+    }
+
+    async function buildPackage(mode) {
+      try {
+        setProgress(5);
+        const manifest = buildManifestToml(mode === "offline" ? "offline" : "online-chunks");
+        const entries = [
+          { name: "aura-manifest.toml", data: manifest, mode: 0o644 },
+          { name: "customize.sh", data: "SKIPUNZIP=1\n" + HOST_HANDOFF_SCRIPT, mode: 0o755 },
+          { name: "META-INF/com/google/android/update-binary", data: HOST_HANDOFF_SCRIPT, mode: 0o755 },
+        ];
+        if (state.catalogRaw) entries.push({ name: "catalog.toml", data: state.catalogRaw, mode: 0o644 });
+        if (state.catalogSig) entries.push({ name: "catalog.toml.sig", data: state.catalogSig + "\n", mode: 0o644 });
+
+        const lite = await tryFetchLiteRuntime();
+        if (lite) {
+          entries.push({ name: "aura-installer-lite", data: lite, mode: 0o755 });
+          log(`Embedded aura-installer-lite (${(lite.length / (1024 * 1024)).toFixed(2)} MB).`);
+        }
+
+        if (mode === "offline") {
+          if (!state.catalog || !state.catalogVerified) {
+            throw new Error("Load & Ed25519-verify a catalog before building an Offline ZIP (or use Online Net-Installer / Export Manifest).");
+          }
+          const needed = MODULES.filter(m => state.selected.has(m.id) && m.chunk);
+          for (let i = 0; i < needed.length; i++) {
+            const m = needed[i];
+            const ci = getChunkInfo(m);
+            if (!ci) {
+              log(`SKIP ${m.id}: chunk '${m.chunk}' not present in catalog.`);
+              continue;
+            }
+            const url = ci.url || `${(state.catalog.base_url || "").replace(/\/$/, "")}/${ci.filename}`;
+            log(`Downloading ${ci.filename} (${(ci.size_bytes / (1024 * 1024)).toFixed(1)} MB)...`);
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status} downloading ${ci.filename}`);
+            const data = new Uint8Array(await resp.arrayBuffer());
+            const ok = await verifySha256(data, ci.sha256);
+            if (!ok) throw new Error(`SHA-256 verification FAILED for ${ci.filename} — aborted!`);
+            log(`OK SHA-256 verified: ${ci.filename}`);
+            entries.push({ name: `chunks/${ci.filename}`, data, mode: 0o644 });
+            setProgress(10 + Math.round(((i + 1) / needed.length) * 80));
+          }
+        }
+
+        setProgress(95);
+        const blob = buildStoreZip(entries);
+        const fname = mode === "offline"
+          ? `AURA-GApps-Custom-API${state.api}-arm64.zip`
+          : `AURA-GApps-Online-API${state.api}-arm64.zip`;
+        downloadBlob(blob, fname);
+        setProgress(100);
+        log(`Done! Saved ${fname} (${(blob.size / (1024 * 1024)).toFixed(2)} MB).`);
+      } catch (err) {
+        setProgress(0);
+        log(`ERROR: ${err.message}`);
+        setStatus("err", `<span><strong>Build aborted:</strong> ${err.message}</span>`);
+      }
+    }
+
+    $("buildOfflineBtn").addEventListener("click", () => buildPackage("offline"));
+    $("buildOnlineBtn").addEventListener("click", () => buildPackage("online"));
+    $("exportManifestBtn").addEventListener("click", () => {
+      const toml = buildManifestToml("hybrid");
+      downloadBlob(new Blob([toml], { type: "text/plain;charset=utf-8" }), `aura-manifest-api${state.api}.toml`);
+      log(`Exported aura-manifest-api${state.api}.toml.`);
+    });
+
+    // Boot
+    $("catalogUrlInput").value = defaultCatalogUrl(state.api);
+    renderApiSelector();
+    renderModules();
+    initWasm().then(fetchAndVerifyCatalog);
+  })();
+  </script>
+</body>
+</html>

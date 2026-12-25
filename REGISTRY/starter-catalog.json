@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "starters": [
+    {
+      "id": "aura-starter-systemless-module",
+      "name": "Systemless Module Starter (AURA Action)",
+      "kind": "module-template",
+      "summary": "Schema v2 aura-manifest.toml with checkboxes, system.prop toggles & Ed25519 GitHub Action workflow.",
+      "repo_path": "TEMPLATES/systemless-module/aura-manifest.toml",
+      "action_preset": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main",
+      "studio_preset": "module",
+      "tags": ["module", "schema-v2", "github-action"]
+    },
+    {
+      "id": "aura-starter-mod-package",
+      "name": "System Mod Pack Starter",
+      "kind": "mod-template",
+      "summary": "Selective system mod template with exclusive IBM Carbon radio profiles and overlay controls.",
+      "repo_path": "TEMPLATES/mod-package/aura-manifest.toml",
+      "action_preset": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main",
+      "studio_preset": "mod",
+      "tags": ["mod", "radio-profiles", "schema-v2"]
+    },
+    {
+      "id": "aura-starter-custom-rom",
+      "name": "Custom ROM / OTA Starter",
+      "kind": "rom-template",
+      "summary": "A/B inactive-slot aware Custom ROM template with device allowlist and GApps/MicroG/Vanilla tiers.",
+      "repo_path": "TEMPLATES/custom-rom/aura-manifest.toml",
+      "action_preset": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main",
+      "studio_preset": "rom",
+      "tags": ["rom", "ab-slot", "ota"]
+    },
+    {
+      "id": "ittk-usb-c-linux-desk",
+      "name": "ITTK: USB-C Linux Desk Mode",
+      "kind": "ittk-automation",
+      "summary": "On USB-C display attach: enable bypass charging, launch Arch ARM + Sway, and start Desk Instrument.",
+      "repo_path": "REGISTRY/automations/usb-c-linux-desk.toml",
+      "tags": ["ittk", "linux", "desk-instrument", "bypass-charging"]
+    },
+    {
+      "id": "ittk-gaming-bypass-charging",
+      "name": "ITTK: Gaming Bypass-Charging (>= 80%)",
+      "kind": "ittk-automation",
+      "summary": "Automatically engages Sentinel hardware bypass charging at 80% SoC with sustained thermal profile.",
+      "repo_path": "REGISTRY/automations/gaming-bypass-charging.toml",
+      "tags": ["ittk", "sentinel", "battery", "gaming"]
+    },
+    {
+      "id": "ittk-night-desk-guard",
+      "name": "ITTK: Night Desk Instrument Guard",
+      "kind": "ittk-automation",
+      "summary": "Launches OLED-shifted Desk Instrument and strict Zero-VPN firewall profile whenever docked.",
+      "repo_path": "REGISTRY/automations/night-desk-guard.toml",
+      "tags": ["ittk", "desk-instrument", "firewall", "oled"]
+    },
+    {
+      "id": "linux-arm64-profiles",
+      "name": "AURA Linux ARM64 Profile Pack (6 Distros)",
+      "kind": "linux-profile-pack",
+      "summary": "Signed declarative profiles for Debian 13, Arch+Sway, Alpine, NixOS, Ubuntu 24.04 & Void Linux.",
+      "repo_path": "REGISTRY/linux-profiles.json",
+      "tags": ["linux", "arm64", "sway", "luks2"]
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+schema_version = 2
+id = "dev.ice.aura.aosp17_rom"
+name = "AOSP 17 Clean-Room ROM Template"
+version = "17.0-2026.12"
+author = "DEV-ICE SOFTWARE TECHNOLOGIES"
+description = "A/B slot-aware Custom ROM installer template with device codename guard, GApps/MicroG choice, and safe wipe controls."
+package_kind = "custom-rom"
+default_theme = "g100"
+
+[compat]
+min_api = 34
+allowed_devices = ["cheetah", "panther"]
+allowed_abis = ["arm64-v8a"]
+requires_root = false
+requires_recovery = true
+
+[[pages]]
+id = "rom_options"
+kind = "checklist"
+title = "ROM Configuration & Slot Safety"
+subtitle = "Targets the INACTIVE A/B slot automatically for zero-brick safety."
+primary_action = "Review"
+
+[[pages.items]]
+id = "suite_vanilla"
+title = "Vanilla AOSP (No Google Apps)"
+subtitle = "Minimal clean-room base without proprietary GMS"
+badge = "RADIO"
+selected = true
+radio_group = "suite"
+extract_dir = "suite/vanilla"
+
+[[pages.items]]
+id = "suite_microg"
+title = "MicroG Core + Signature Spoofing"
+subtitle = "Privacy-first open-source GMS compatibility layer"
+badge = "RADIO"
+selected = false
+radio_group = "suite"
+extract_dir = "suite/microg"
+
+[[pages.items]]
+id = "suite_gapps"
+title = "Core Google Services Package"
+subtitle = "Play Store & core framework libraries"
+badge = "RADIO"
+selected = false
+radio_group = "suite"
+extract_dir = "suite/gapps"
+
+[[pages.items]]
+id = "preserve_root"
+title = "Preserve Root Boot Patch on Target Slot"
+subtitle = "Keeps Magisk / KernelSU / APatch active after A/B switch"
+badge = "SAFE"
+selected = true
+
+[[pages.items]]
+id = "wipe_cache"
+title = "Wipe Dalvik / ART Package Cache"
+subtitle = "Recommended clean cache rebuild on first boot"
+badge = "CLEAN"
+selected = true
+
+[[pages]]
+id = "install"
+kind = "install"
+title = "Flashing Inactive A/B Slot"
+subtitle = "Verifying payload & streaming to inactive slot..."
+phases = [
+  "Verify Device Codename & Inactive A/B Slot",
+  "Ed25519 Signature & Payload SHA-256 Check",
+  "Stream Partition Images to Inactive Slot",
+  "Apply Selected Suite & Preserve Root Patch",
+  "Mark Inactive Slot Bootable & Sync",
+]
+primary_action = "Finish"

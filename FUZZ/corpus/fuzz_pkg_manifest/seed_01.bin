@@ -1,0 +1,4 @@
+schema_version = 2
+id = "dev.ice.aura.seed"
+name = "Seed"
+version = "1.0.0"

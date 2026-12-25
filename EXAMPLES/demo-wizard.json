@@ -1,0 +1,106 @@
+{
+  "schema_version": 2,
+  "id": "dev.ice.aura.demo",
+  "name": "AURA Runtime Suite",
+  "version": "2.0.0",
+  "author": "DEV-ICE SOFTWARE TECHNOLOGIES",
+  "description": "Clean-room Rust touch engine for Android Recovery & Root OS.",
+  "default_theme": "gray100",
+  "pages": [
+    {
+      "id": "welcome",
+      "kind": "welcome",
+      "title": "AURA 0.1",
+      "subtitle": "All-in-One Universal Runtime for Android",
+      "body": [
+        "100% Pure Rust Engine — Memory-safe, zero C legacy, static musl binary.",
+        "Anti-aliased tiny-skia vector UI with 6 dynamic themes & responsive layout.",
+        "Built-in SHA-256 + Ed25519 verification & unified Recovery/Android/WASM backends."
+      ],
+      "primary_action": "Continue"
+    },
+    {
+      "id": "hub",
+      "kind": "menu",
+      "title": "Modification Hub",
+      "subtitle": "Choose a workflow to configure or launch:",
+      "items": [
+        {
+          "id": "install_mod",
+          "title": "Systemless Module Installer",
+          "subtitle": "Configure features, verify Ed25519 signature & flash safely",
+          "badge": "CORE",
+          "selected": true
+        },
+        {
+          "id": "online_hub",
+          "title": "Online Registry Hub",
+          "subtitle": "Browse verified modules over native TLS 1.3 (rustls)",
+          "badge": "NET",
+          "selected": false
+        },
+        {
+          "id": "rescue_fm",
+          "title": "Rescue & Filemanager",
+          "subtitle": "Disable bootlooping modules, inspect partitions & rollback",
+          "badge": "RESCUE",
+          "selected": false
+        },
+        {
+          "id": "settings",
+          "title": "Appearance & System Settings",
+          "subtitle": "Switch 6 themes, display density, rotation & language",
+          "badge": "UI",
+          "selected": false
+        }
+      ],
+      "primary_action": "Launch",
+      "secondary_action": "Back"
+    },
+    {
+      "id": "features",
+      "kind": "checklist",
+      "title": "Select Components",
+      "subtitle": "Toggle OS modification components before flashing:",
+      "items": [
+        {
+          "id": "audio_dsp",
+          "title": "Spatial Audio & Low-Latency DSP",
+          "subtitle": "Systemless vendor audio configuration overlay",
+          "badge": "AUDIO",
+          "selected": true
+        },
+        {
+          "id": "thermal_opt",
+          "title": "Balanced Thermal Profile",
+          "subtitle": "Sustained performance tuning with safe thermal ceiling",
+          "badge": "PERF",
+          "selected": true
+        },
+        {
+          "id": "backup_boot",
+          "title": "Snapshot Current Boot Slot",
+          "subtitle": "Automatic pre-flash rollback image in /data/adb/aura",
+          "badge": "SAFE",
+          "selected": true
+        }
+      ],
+      "primary_action": "Install Now",
+      "secondary_action": "Back"
+    },
+    {
+      "id": "install",
+      "kind": "install",
+      "title": "Installing Package",
+      "subtitle": "Executing verified 5-phase modification pipeline...",
+      "phases": [
+        "Preflight Environment & Slot Guard",
+        "SHA-256 & Ed25519 Signature Verification",
+        "Safe Archive Extraction",
+        "Systemless Overlay Application",
+        "SELinux Context Sync & Final Cleanup"
+      ],
+      "primary_action": "Finish"
+    }
+  ]
+}

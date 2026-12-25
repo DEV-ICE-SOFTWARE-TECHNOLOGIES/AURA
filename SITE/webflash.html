@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="g100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebUSB ADB &amp; AURA-SU Web Installer — DEV-ICE AURA</title>
+  <meta name="description" content="Install AURA-SU over USB-C directly from Chrome or Edge via WebUSB ADB &amp; WebFastboot — push SHA-256-verified setup ZIPs, launch the 120 Hz GPU Touch GUI, and mirror your screen live." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=4" />
+  <script type="importmap">
+  {
+    "imports": {
+      "@yume-chan/adb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb@2.6.4/esm/index.js",
+      "@yume-chan/adb-daemon-webusb": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-daemon-webusb@2.3.2/esm/index.js",
+      "@yume-chan/adb-credential-web": "https://cdn.jsdelivr.net/npm/@yume-chan/adb-credential-web@2.1.0/esm/index.js",
+      "@yume-chan/stream-extra": "https://cdn.jsdelivr.net/npm/@yume-chan/stream-extra@2.6.1/esm/index.js",
+      "@yume-chan/struct": "https://cdn.jsdelivr.net/npm/@yume-chan/struct@2.3.2/esm/index.js",
+      "@yume-chan/async": "https://cdn.jsdelivr.net/npm/@yume-chan/async@4.1.3/esm/index.js",
+      "@yume-chan/event": "https://cdn.jsdelivr.net/npm/@yume-chan/event@2.0.0/esm/index.js",
+      "@yume-chan/no-data-view": "https://cdn.jsdelivr.net/npm/@yume-chan/no-data-view@2.0.0/esm/index.js"
+    }
+  }
+  </script>
+  <style>
+    .wf-wrap { padding: 48px 0 56px; min-height: calc(100vh - 48px); }
+    .wf-top {
+      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+      gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .wf-top h1 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); font-weight: 300; margin: 4px 0 0; }
+    .wf-banner {
+      padding: 12px 16px; margin-bottom: 20px; border: 1px solid var(--border);
+      border-left: 3px solid var(--accent); background: var(--surface-card);
+      font-size: 0.84rem; color: var(--text-2); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .wf-banner strong { color: var(--text-1); }
+    .wf-grid {
+      display: grid;
+      grid-template-columns: minmax(300px, 370px) minmax(290px, 340px) 1fr;
+      gap: 20px; align-items: start;
+    }
+    @media (max-width: 1240px) {
+      .wf-grid { grid-template-columns: minmax(300px, 380px) 1fr; }
+      .wf-console-col { grid-column: 1 / -1; }
+    }
+    @media (max-width: 860px) { .wf-grid { grid-template-columns: 1fr; } }
+
+    .panel { background: var(--surface-card); border: 1px solid var(--border); margin-bottom: 20px; }
+    .panel__hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 0.76rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2);
+    }
+    .panel__body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+    .spec-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px;
+      background: var(--border); border: 1px solid var(--border);
+    }
+    .spec-tile { background: var(--bg); padding: 11px 12px; display: flex; flex-direction: column; gap: 3px; }
+    .spec-tile__k { font-family: "IBM Plex Mono", monospace; font-size: 0.68rem; letter-spacing: 0.08em; color: var(--text-2); }
+    .spec-tile__v { font-size: 0.9rem; font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .pkg-list { display: flex; flex-direction: column; gap: 8px; }
+    .pkg-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border); border-left: 3px solid transparent; cursor: pointer; text-align: left;
+    }
+    .pkg-item.active { border-left-color: var(--accent); background: var(--layer-2); }
+    .pkg-item:hover { border-color: var(--accent); }
+    .pkg-item strong { display: block; font-size: 0.88rem; font-weight: 500; }
+    .pkg-item small { display: block; font-size: 0.72rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; }
+
+    .dropzone {
+      border: 1px dashed var(--border-strong); background: var(--bg);
+      padding: 16px 14px; text-align: center; cursor: pointer;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: rgba(15, 98, 254, 0.12); }
+    .dropzone strong { display: block; font-size: 0.84rem; margin-bottom: 4px; }
+    .dropzone span { font-size: 0.72rem; color: var(--text-2); font-family: "IBM Plex Mono", monospace; }
+
+    .phone-stage { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .phone-frame {
+      width: 100%; max-width: 296px; aspect-ratio: 9 / 19.5;
+      background: #0a0a0c; border: 2px solid var(--border-strong); position: relative; overflow: hidden;
+    }
+    #mirrorCanvas { width: 100%; height: 100%; object-fit: contain; display: block; cursor: pointer; }
+    .mirror-overlay {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 20px; gap: 8px; background: rgba(12, 12, 14, 0.92); color: var(--text-2); font-size: 0.78rem;
+    }
+    .mirror-overlay.hidden { display: none; }
+    .nav-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; width: 100%; max-width: 296px; }
+    .util-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .util-btn {
+      padding: 9px 10px; background: var(--bg); color: var(--text-1);
+      border: 1px solid var(--border-strong); font-family: "IBM Plex Mono", monospace; font-size: 0.74rem; cursor: pointer;
+    }
+    .util-btn:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .util-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+    .term {
+      background: #080808; border: 1px solid var(--border); padding: 12px 14px;
+      font-family: "IBM Plex Mono", monospace; font-size: 0.74rem; line-height: 1.55;
+      color: #c6d0e8; height: 280px; overflow-y: auto; white-space: pre-wrap;
+    }
+    .dot-pill { display: inline-flex; align-items: center; gap: 8px; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; }
+    .dot-ind { width: 9px; height: 9px; background: #6f6f6f; }
+    .dot-ind.ok { background: #42be65; box-shadow: 0 0 8px #42be65; }
+    .dot-ind.busy { background: #f1c21b; box-shadow: 0 0 8px #f1c21b; }
+    .dot-ind.err { background: #da1e28; box-shadow: 0 0 8px #da1e28; }
+  </style>
+</head>
+<body>
+  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
+
+  <div class="aura-showcase-hud">
+    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
+      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
+    </button>
+    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
+  </div>
+
+  <header class="cds-header" role="banner">
+    <a class="cds-header__brand" href="index.html">
+      <span class="cds-header__prefix">AURA</span>
+      <span class="cds-header__name">DEV-ICE AURA</span>
+    </a>
+    <nav class="cds-header__nav" aria-label="Primary">
+      <a href="index.html#install">Install AURA-SU</a>
+      <a href="index.html#modes">Trust Modes</a>
+      <a href="index.html#security">Proof &amp; Security</a>
+      <a href="hub.html">Online Hub</a>
+      <a href="webflash.html" class="is-active">Web Installer</a>
+      <a href="simulator.html">Simulator</a>
+      <a href="wiki.html">Wiki</a>
+    </nav>
+    <div class="cds-header__actions">
+      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
+      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
+      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
+      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+    </div>
+  </header>
+
+  <main class="wf-wrap">
+    <div class="container">
+      <div class="wf-top">
+        <div>
+          <span class="mono" style="font-size:0.75rem;color:var(--interactive-light);letter-spacing:0.1em;">AURA-SU · WEBUSB ADB &amp; WEBFASTBOOT · ZERO PC INSTALLATION · CHROME / EDGE</span>
+          <h1>AURA-SU Web Installer &amp; WebFastboot</h1>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="dot-pill"><span class="dot-ind" id="connDot"></span><span id="connLabel">Disconnected</span></span>
+          <button class="cds-btn cds-btn--primary" type="button" id="btnConnect">Connect USB Device &rarr;</button>
+          <button class="cds-btn cds-btn--secondary" type="button" id="btnDisconnect" disabled>Disconnect</button>
+        </div>
+      </div>
+
+      <div class="wf-banner" id="usbBanner">
+        <span><strong>Zero-Install USB-C Control:</strong> Connect an Android device with USB Debugging enabled (Android OS or Custom Recovery) to push SHA-256-verified AURA packages and launch the live Touch GUI directly from Chrome/Edge.</span>
+        <span class="mono">NO DATA LEAVES YOUR BROWSER</span>
+      </div>
+
+      <div class="wf-grid">
+        <!-- Col 1: Device Telemetry & Packages -->
+        <div>
+          <section class="panel">
+            <div class="panel__hdr">
+              <span>01 / Device Telemetry</span>
+              <span class="mono" id="devMode">—</span>
+            </div>
+            <div class="panel__body">
+              <div class="spec-grid">
+                <div class="spec-tile"><span class="spec-tile__k">MODEL</span><span class="spec-tile__v" id="dModel">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">CODENAME</span><span class="spec-tile__v" id="dCode">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">ANDROID / API</span><span class="spec-tile__v" id="dApi">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">ACTIVE SLOT</span><span class="spec-tile__v" id="dSlot">—</span></div>
+              </div>
+              <div class="util-grid">
+                <button class="util-btn" id="btnLaunchAura" disabled>Launch AURA GUI</button>
+                <button class="util-btn" id="btnRebootRec" disabled>Reboot Recovery</button>
+                <button class="util-btn" id="btnRebootSys" disabled>Reboot System</button>
+                <button class="util-btn" id="btnStopAura" disabled>Stop AURA</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel__hdr">
+              <span>02 / Package &amp; Push</span>
+              <span class="mono">SHA-256</span>
+            </div>
+            <div class="panel__body">
+              <div class="pkg-list">
+                <button class="pkg-item active" type="button" data-url="releases/AURA-ONLINE-SETUP.zip" data-name="AURA-ONLINE-SETUP.zip">
+                  <div>
+                    <strong>AURA-ONLINE-SETUP.zip (Slim ~3–6 MB)</strong>
+                    <small>4-Step Kiosk Setup · Module-Free /data/adb/aura/ · sources.json</small>
+                  </div>
+                </button>
+                <button class="pkg-item" type="button" data-url="releases/aura-arm64" data-name="aura-arm64">
+                  <div>
+                    <strong>aura-arm64 (Static Binary)</strong>
+                    <small>Direct /data/local/tmp/aura live runner</small>
+                  </div>
+                </button>
+                <a class="pkg-item" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest" target="_blank" rel="noopener" style="text-decoration:none;">
+                  <div>
+                    <strong>AURA-OFFLINE-SETUP-VXXXXXX.zip (Full AIO) &#8599;</strong>
+                    <small>All verified Magisk / KSU / SukiSU / APatch payloads bundled offline</small>
+                  </div>
+                </a>
+              </div>
+              <div class="dropzone" id="dropzone">
+                <strong>Or drop any local .zip here</strong>
+                <span>Pushes straight to /sdcard/Download/ over WebUSB</span>
+                <input id="fileInput" type="file" accept=".zip" hidden />
+              </div>
+              <button class="cds-btn cds-btn--primary" type="button" id="btnPushAndRun" disabled>
+                <span>Push &amp; Launch Live on Device</span>
+                <span>&rarr;</span>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Col 2: Live Screen Mirror & Remote Hardware Keys -->
+        <section class="panel">
+          <div class="panel__hdr">
+            <span>03 / Live Screen Mirror</span>
+            <span class="mono" id="mirrorFps">IDLE</span>
+          </div>
+          <div class="panel__body phone-stage">
+            <div class="phone-frame">
+              <canvas id="mirrorCanvas" width="720" height="1560"></canvas>
+              <div class="mirror-overlay" id="mirrorOverlay">
+                <strong>Device Screen Preview</strong>
+                <span>Connect via WebUSB ADB &amp; click Mirror to view and tap AURA live from your browser.</span>
+              </div>
+            </div>
+            <div class="util-grid" style="width:100%;max-width:296px;">
+              <button class="util-btn" id="btnMirror" disabled>Start Mirror</button>
+              <button class="util-btn" id="btnSnap" disabled>Capture Frame</button>
+            </div>
+            <div class="nav-strip">
+              <button class="util-btn" data-hwkey="116" disabled>PWR</button>
+              <button class="util-btn" data-hwkey="115" disabled>VOL+</button>
+              <button class="util-btn" data-hwkey="114" disabled>VOL-</button>
+              <button class="util-btn" data-hwkey="158" disabled>BACK</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Col 3: Live ADB Console -->
+        <section class="panel wf-console-col">
+          <div class="panel__hdr">
+            <span>04 / Live WebUSB ADB Console</span>
+            <button class="util-btn" id="btnClearLog" type="button" style="padding:4px 8px;">Clear</button>
+          </div>
+          <div class="panel__body">
+            <div class="term" id="termLog">[aura-webusb] Ready. Use Chrome or Edge over HTTPS/localhost and click "Connect USB Device".</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Phase 8: AURA WebPatcher (WASM) + 3-Stage Auto-Acquire Cascade + WebFastboot 4-Step Wizard -->
+      <section class="panel" id="webPatcherSection" style="margin-top:24px;">
+        <div class="panel__hdr">
+          <span>AURA WebPatcher (Pure-Rust WASM) · 3-Stage Auto-Acquire + WebFastboot</span>
+          <span class="mono" id="wpWasmStatus">WASM STANDBY · ZERO SERVER UPLOADS</span>
+        </div>
+        <div class="panel__body">
+          <div class="spec-grid" style="grid-template-columns:repeat(4,1fr);">
+            <div class="spec-tile"><span class="spec-tile__k">STEP 1 · CONNECT</span><span class="spec-tile__v" id="wpStep1">WebFastboot / Offline</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">STEP 2 · ACQUIRE</span><span class="spec-tile__v" id="wpStep2">Cascade Ready (4 Tiers)</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">STEP 3 · INSPECT</span><span class="spec-tile__v" id="wpStep3">Awaiting boot/init_boot</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">STEP 4 · PATCH &amp; FLASH</span><span class="spec-tile__v" id="wpStep4">RAM-Only Pure Rust</span></div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <strong class="mono" style="font-size:0.74rem;color:var(--text-2);">01 / CONNECT &amp; AUTO-ACQUIRE CASCADE</strong>
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnFastbootConnect">Connect WebFastboot (0xFF/0x42/0x03)</button>
+              <button class="util-btn" type="button" id="btnStage1Fetch" disabled>Stage 1: fastboot fetch (~2s RAM)</button>
+              <button class="util-btn" type="button" id="btnStage2Dsu">Stage 2: DSU userdebug-GSI Auto-Dump</button>
+              <div style="display:flex;gap:6px;">
+                <input id="otaUrlInput" type="url" placeholder="Stage 3: Official OTA .zip URL (HTTP Range)" style="flex:1;padding:8px 10px;background:var(--bg);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.76rem;" />
+                <button class="util-btn" type="button" id="btnStage3Range">Range</button>
+              </div>
+              <div class="dropzone" id="wpDropzone">
+                <strong>Stage 4 (Offline): Drop boot.img / init_boot.img / OTA .zip</strong>
+                <span>100% local in Browser RAM via aura-wasm</span>
+                <input id="wpFileInput" type="file" accept=".img,.bin,.zip" hidden />
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <strong class="mono" style="font-size:0.74rem;color:var(--text-2);">02 / INSPECT &amp; ROOT METHOD</strong>
+              <div class="spec-grid">
+                <div class="spec-tile"><span class="spec-tile__k">HEADER / PART</span><span class="spec-tile__v" id="wpPart">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">KMI / KERNEL</span><span class="spec-tile__v" id="wpKmi">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">CPIO ENTRIES</span><span class="spec-tile__v" id="wpCpio">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">SHA-256</span><span class="spec-tile__v" id="wpSha">—</span></div>
+              </div>
+              <select id="wpMethodSelect" style="padding:9px 10px;background:var(--bg);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.84rem;">
+                <option value="magisk">Magisk Official (init_boot / boot)</option>
+                <option value="kitsune">Kitsune Mask (init_boot / boot)</option>
+                <option value="ksu_next">KernelSU-Next LKM (GKI 2.0)</option>
+                <option value="sukisu">SukiSU Ultra + SUSFS (GKI 2.0)</option>
+                <option value="apatch">APatch KernelPatch (boot ONLY — hard guard)</option>
+              </select>
+              <input id="wpSuperkeyInput" type="password" placeholder="APatch SuperKey (8-63 alnum, letter+digit — APatch only)" style="padding:8px 10px;background:var(--bg);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.76rem;" />
+              <div class="util-grid">
+                <button class="cds-btn cds-btn--primary" type="button" id="btnWpPatch" disabled>Patch in RAM</button>
+                <button class="util-btn" type="button" id="btnWpFlash" disabled>Flash via WebFastboot</button>
+              </div>
+              <button class="util-btn" type="button" id="btnWpDownload" disabled>Download Patched Image + Fastboot Cmd</button>
+              <code id="wpFastbootCmd" class="mono" style="font-size:0.72rem;padding:8px 10px;background:#080808;border:1px solid var(--border);color:#78a9ff;">fastboot flash init_boot aura_patched_init_boot.img</code>
+            </div>
+          </div>
+          <div class="term" id="wpLog" style="height:150px;">[aura-webpatcher] Pure-Rust WASM WebPatcher ready. Drop a boot.img/init_boot.img or connect WebFastboot.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="kinetic-bg.js"></script>
+  <script src="app.js"></script>
+  <script type="module">
+    import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
+    import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
+    import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
+
+    const $ = (id) => document.getElementById(id);
+    const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
+    const credStore = new AdbWebCredentialStore("DEV-ICE AURA WebUSB");
+    let adb = null;
+    let mirrorActive = false;
+    let selectedUrl = "releases/AURA-Universal-Installer-arm64.zip";
+    let selectedName = "AURA-Universal-Installer-arm64.zip";
+    let localFile = null;
+    let physW = 1440, physH = 3120;
+
+    function log(msg) {
+      const el = $("termLog");
+      el.textContent += "\n" + msg;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setConn(state, label) {
+      $("connDot").className = "dot-ind" + (state === "ok" ? " ok" : state === "busy" ? " busy" : state === "err" ? " err" : "");
+      $("connLabel").textContent = label;
+      const connected = state === "ok";
+      $("btnConnect").disabled = connected;
+      $("btnDisconnect").disabled = !connected;
+      ["btnLaunchAura", "btnRebootRec", "btnRebootSys", "btnStopAura", "btnPushAndRun", "btnMirror", "btnSnap"].forEach((id) => {
+        $(id).disabled = !connected;
+      });
+      document.querySelectorAll("[data-hwkey]").forEach((b) => { b.disabled = !connected; });
+    }
+
+    async function shellText(cmd) {
+      const res = await adb.subprocess.noneProtocol.spawnWaitText(cmd);
+      return res.trim();
+    }
+
+    async function probeDevice() {
+      try {
+        const out = await shellText("echo $(getprop ro.product.model)|$(getprop ro.product.device)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(getprop ro.boot.slot_suffix)");
+        const [model, code, rel, sdk, slot] = out.split("|");
+        $("dModel").textContent = model || "Android";
+        $("dCode").textContent = code || "unknown";
+        $("dApi").textContent = `Android ${rel || "?"} (API ${sdk || "?"})`;
+        $("dSlot").textContent = slot || "_a";
+        $("devMode").textContent = "CONNECTED";
+        log(`[device] ${model} (${code}) · Android ${rel} API ${sdk} · Slot ${slot}`);
+      } catch (e) {
+        log("[warn] Telemetry probe partial: " + e.message);
+      }
+    }
+
+    async function pushBytes(bytes, remotePath) {
+      const sync = await adb.sync();
+      try {
+        const stream = new ReadableStream({
+          start(controller) {
+            const CHUNK = 65536;
+            for (let o = 0; o < bytes.length; o += CHUNK) {
+              controller.enqueue(bytes.subarray(o, Math.min(bytes.length, o + CHUNK)));
+            }
+            controller.close();
+          },
+        });
+        await sync.write({ filename: remotePath, file: stream, permission: 0o755 });
+      } finally {
+        await sync.dispose();
+      }
+    }
+
+    async function sha256Hex(bytes) {
+      const dig = await crypto.subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function captureFrame() {
+      if (!adb) return;
+      try {
+        const proc = await adb.subprocess.noneProtocol.spawn("screencap -p");
+        const reader = proc.output.getReader();
+        const chunks = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        const blob = new Blob(chunks, { type: "image/png" });
+        const bmp = await createImageBitmap(blob);
+        physW = bmp.width; physH = bmp.height;
+        const c = $("mirrorCanvas");
+        c.width = bmp.width; c.height = bmp.height;
+        c.getContext("2d").drawImage(bmp, 0, 0);
+        bmp.close();
+        $("mirrorOverlay").classList.add("hidden");
+      } catch (e) {
+        log("[mirror] " + e.message);
+      }
+    }
+
+    async function mirrorLoop() {
+      while (mirrorActive && adb) {
+        const t0 = performance.now();
+        await captureFrame();
+        const ms = Math.max(1, performance.now() - t0);
+        $("mirrorFps").textContent = `${(1000 / ms).toFixed(1)} FPS`;
+      }
+      $("mirrorFps").textContent = "IDLE";
+    }
+
+    $("btnConnect").onclick = async () => {
+      if (!manager) {
+        log("[err] WebUSB is not supported in this browser. Please use Chrome or Edge.");
+        setConn("err", "WebUSB Unsupported");
+        return;
+      }
+      try {
+        setConn("busy", "Requesting USB...");
+        const dev = await manager.requestDevice();
+        if (!dev) { setConn("idle", "Disconnected"); return; }
+        setConn("busy", "Authorizing ADB...");
+        const conn = await dev.connect();
+        const transport = await AdbDaemonTransport.authenticate({
+          serial: dev.serial,
+          connection: conn,
+          credentialStore: credStore,
+        });
+        adb = new Adb(transport);
+        setConn("ok", "Connected: " + dev.serial);
+        log("[adb] Connected cleanly to " + dev.serial);
+        await probeDevice();
+      } catch (e) {
+        log("[err] " + e.message);
+        setConn("err", "Connection failed");
+      }
+    };
+
+    $("btnDisconnect").onclick = async () => {
+      mirrorActive = false;
+      if (adb) { try { await adb.close(); } catch (_) {} adb = null; }
+      setConn("idle", "Disconnected");
+      $("mirrorOverlay").classList.remove("hidden");
+      log("[adb] Disconnected.");
+    };
+
+    $("btnPushAndRun").onclick = async () => {
+      if (!adb) return;
+      try {
+        let bytes, name;
+        if (localFile) {
+          bytes = new Uint8Array(await localFile.arrayBuffer());
+          name = localFile.name;
+        } else {
+          log(`[fetch] Downloading ${selectedUrl}...`);
+          const r = await fetch(selectedUrl);
+          if (!r.ok) throw new Error(`HTTP ${r.status} fetching ${selectedUrl}`);
+          bytes = new Uint8Array(await r.arrayBuffer());
+          name = selectedName;
+        }
+        const hash = await sha256Hex(bytes);
+        log(`[sha256] ${name}: ${hash.slice(0, 20)}... (${(bytes.length / 1024).toFixed(1)} KB)`);
+        if (name.endsWith(".zip")) {
+          const dst = `/sdcard/Download/${name}`;
+          await pushBytes(bytes, dst);
+          log(`[ok] Pushed to ${dst}`);
+          if (name.startsWith("AURA-ONLINE-SETUP") || name.startsWith("AURA-OFFLINE-SETUP") || name.startsWith("AURA-Universal-Installer")) {
+            log("[run] Launching AURA 4-Step Kiosk Setup via magisk --install-module...");
+            await shellText(`su -c "nohup magisk --install-module ${dst} > /data/local/tmp/aura_web_install.log 2>&1 &"`);
+          }
+        } else {
+          await pushBytes(bytes, "/data/local/tmp/aura_new");
+          await shellText(`su -c "mv -f /data/local/tmp/aura_new /data/local/tmp/aura && chmod 755 /data/local/tmp/aura && nohup /data/local/tmp/aura run --theme g100 > /data/local/tmp/aura_live.log 2>&1 &"`);
+          log("[ok] AURA 120Hz Touch GUI launched live on device!");
+        }
+      } catch (e) {
+        log("[err] " + e.message);
+      }
+    };
+
+    $("btnLaunchAura").onclick = async () => {
+      await shellText(`su -c "nohup /data/local/tmp/aura run --theme g100 > /data/local/tmp/aura_live.log 2>&1 &"`);
+      log("[ok] Launched /data/local/tmp/aura");
+    };
+    $("btnStopAura").onclick = async () => {
+      await shellText(`su -c "pkill -f '/data/local/tmp/aura' || true"`);
+      log("[ok] Sent stop signal to AURA.");
+    };
+    $("btnRebootRec").onclick = async () => { log("[adb] Rebooting to Recovery..."); await adb.power.recovery(); };
+    $("btnRebootSys").onclick = async () => { log("[adb] Rebooting System..."); await adb.power.reboot(); };
+    $("btnSnap").onclick = () => captureFrame();
+    $("btnMirror").onclick = () => {
+      mirrorActive = !mirrorActive;
+      $("btnMirror").textContent = mirrorActive ? "Stop Mirror" : "Start Mirror";
+      if (mirrorActive) mirrorLoop();
+    };
+    $("btnClearLog").onclick = () => { $("termLog").textContent = "[aura-webusb] Console cleared."; };
+
+    $("mirrorCanvas").addEventListener("click", async (e) => {
+      if (!adb) return;
+      const r = e.target.getBoundingClientRect();
+      const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * physW);
+      const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * physH);
+      await shellText(`su -c "[ -p /data/local/tmp/aura_remote_input ] && echo 'T ${x} ${y}' > /data/local/tmp/aura_remote_input || input tap ${x} ${y}"`);
+      log(`[tap] ${x}, ${y}`);
+    });
+
+    document.querySelectorAll("[data-hwkey]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!adb) return;
+        const code = btn.dataset.hwkey;
+        await shellText(`su -c "[ -p /data/local/tmp/aura_remote_input ] && echo 'K ${code}' > /data/local/tmp/aura_remote_input"`);
+        log(`[key] Linux keycode ${code}`);
+      };
+    });
+
+    document.querySelectorAll(".pkg-item").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".pkg-item").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        selectedUrl = btn.dataset.url;
+        selectedName = btn.dataset.name;
+        localFile = null;
+      };
+    });
+
+    const dz = $("dropzone"), fi = $("fileInput");
+    dz.onclick = () => fi.click();
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
+    dz.ondragleave = () => dz.classList.remove("dragover");
+    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("dragover"); if (e.dataTransfer.files[0]) { localFile = e.dataTransfer.files[0]; log(`[file] Selected ${localFile.name}`); } };
+    fi.onchange = () => { if (fi.files[0]) { localFile = fi.files[0]; log(`[file] Selected ${localFile.name}`); } };
+
+    /* ========================================================================
+       Phase 8: Pure-Rust WASM WebPatcher + WebFastboot + 3-Stage Auto-Acquire
+       ======================================================================== */
+    const wpLog = (msg) => {
+      const el = $("wpLog");
+      el.textContent += "\n" + msg;
+      el.scrollTop = el.scrollHeight;
+    };
+
+    class WebFastbootClient {
+      constructor() {
+        this.device = null;
+        this.epIn = null;
+        this.epOut = null;
+        this.currentSlot = "_a";
+      }
+      async connect() {
+        if (!navigator.usb) throw new Error("WebUSB requires Chrome or Edge over HTTPS/localhost");
+        const dev = await navigator.usb.requestDevice({
+          filters: [{ classCode: 0xFF, subclassCode: 0x42, protocolCode: 0x03 }],
+        });
+        await dev.open();
+        if (dev.configuration === null) await dev.selectConfiguration(1);
+        for (const iface of dev.configuration.interfaces) {
+          for (const alt of iface.alternates) {
+            if (alt.interfaceClass === 0xFF && alt.interfaceSubclass === 0x42 && alt.interfaceProtocol === 0x03) {
+              await dev.claimInterface(iface.interfaceNumber);
+              this.epIn = alt.endpoints.find((e) => e.direction === "in")?.endpointNumber;
+              this.epOut = alt.endpoints.find((e) => e.direction === "out")?.endpointNumber;
+              this.device = dev;
+              return true;
+            }
+          }
+        }
+        throw new Error("No WebFastboot interface (0xFF/0x42/0x03) found");
+      }
+      async sendCmd(cmd) {
+        const bytes = new TextEncoder().encode(cmd);
+        await this.device.transferOut(this.epOut, bytes);
+        while (true) {
+          const res = await this.device.transferIn(this.epIn, 64);
+          const text = new TextDecoder().decode(res.data);
+          const tag = text.slice(0, 4);
+          const payload = text.slice(4);
+          if (tag === "INFO") { wpLog("[fastboot] " + payload); continue; }
+          if (tag === "OKAY") return { ok: true, data: payload };
+          if (tag === "DATA") return { ok: true, dataLen: parseInt(payload, 16) };
+          if (tag === "FAIL") throw new Error("fastboot FAIL: " + payload);
+          throw new Error("unexpected fastboot frame: " + text);
+        }
+      }
+      async getVar(name) { return (await this.sendCmd("getvar:" + name)).data.trim(); }
+      async fetchPartition(part) {
+        const res = await this.sendCmd("fetch:" + part);
+        if (!res.dataLen) throw new Error("bootloader did not return DATA frame for fetch:" + part);
+        const out = new Uint8Array(res.dataLen);
+        let off = 0;
+        while (off < res.dataLen) {
+          const chunk = await this.device.transferIn(this.epIn, Math.min(16384, res.dataLen - off));
+          out.set(new Uint8Array(chunk.data.buffer, chunk.data.byteOffset, chunk.data.byteLength), off);
+          off += chunk.data.byteLength;
+        }
+        await this.device.transferIn(this.epIn, 64);
+        return out;
+      }
+      async flashPartition(part, bytes) {
+        const hexLen = bytes.byteLength.toString(16).padStart(8, "0");
+        await this.sendCmd("download:" + hexLen);
+        const step = 16384;
+        for (let off = 0; off < bytes.byteLength; off += step) {
+          await this.device.transferOut(this.epOut, bytes.subarray(off, Math.min(off + step, bytes.byteLength)));
+        }
+        await this.device.transferIn(this.epIn, 64);
+        return await this.sendCmd("flash:" + part);
+      }
+    }
+
+    const fbClient = new WebFastbootClient();
+    let wpWasm = null;
+    let wpSourceBytes = null;
+    let wpPatchedBytes = null;
+    let wpLastReport = null;
+
+    async function ensureWpWasm() {
+      if (wpWasm) return wpWasm;
+      const resp = await fetch("wasm/aura_wasm.wasm");
+      if (!resp.ok) throw new Error("wasm/aura_wasm.wasm unavailable (build aura-wasm for wasm32)");
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      wpWasm = instance.exports;
+      $("wpWasmStatus").textContent = "AURA-WASM READY · RAM-ONLY";
+      return wpWasm;
+    }
+
+    function wpWriteBytes(w, u8) {
+      const ptr = w.aura_wasm_alloc(u8.byteLength);
+      new Uint8Array(w.memory.buffer, ptr, u8.byteLength).set(u8);
+      return [ptr, u8.byteLength];
+    }
+
+    function wpReadResultStr(w) {
+      const ptr = w.aura_wasm_result_ptr();
+      const len = w.aura_wasm_result_len();
+      return new TextDecoder().decode(new Uint8Array(w.memory.buffer, ptr, len));
+    }
+
+    function wpReadErr(w) {
+      const ptr = w.aura_wasm_last_err_ptr();
+      const len = w.aura_wasm_last_err_len();
+      return new TextDecoder().decode(new Uint8Array(w.memory.buffer, ptr, len));
+    }
+
+    async function inspectLoadedBootImage(u8, label) {
+      wpSourceBytes = u8;
+      wpPatchedBytes = null;
+      $("btnWpDownload").disabled = true;
+      $("btnWpFlash").disabled = true;
+      const w = await ensureWpWasm();
+      const [p, l] = wpWriteBytes(w, u8);
+      const rlen = w.aura_wasm_inspect_boot_image(p, l);
+      w.aura_wasm_dealloc(p, l);
+      if (!rlen) throw new Error(wpReadErr(w) || "boot image inspection failed");
+      const info = JSON.parse(wpReadResultStr(w));
+      $("wpStep2").textContent = label;
+      $("wpStep3").textContent = `v${info.header.header_version} · ${info.detected_partition_kind}`;
+      $("wpPart").textContent = `v${info.header.header_version} (${info.detected_partition_kind})`;
+      $("wpKmi").textContent = info.kmi ? info.kmi.kmi : (info.is_init_boot_like ? "init_boot (no kernel)" : "Unknown");
+      $("wpCpio").textContent = info.ramdisk_is_plain_cpio ? `${info.ramdisk_cpio_entries} entries` : "Compressed / Raw";
+      $("wpSha").textContent = info.sha256.slice(0, 16) + "...";
+      $("btnWpPatch").disabled = false;
+      wpLog(`[inspect] ${label}: header v${info.header.header_version}, part=${info.detected_partition_kind}, apatch_eligible=${info.apatch_eligible}`);
+    }
+
+    const AutoAcquireOrchestrator = {
+      async stage1FastbootFetch() {
+        const slot = (await fbClient.getVar("current-slot")) || "_a";
+        fbClient.currentSlot = slot.startsWith("_") ? slot : "_" + slot;
+        const maxFetch = await fbClient.getVar("max-fetch-size").catch(() => "0");
+        wpLog(`[stage1] slot=${fbClient.currentSlot}, max-fetch-size=${maxFetch}`);
+        for (const base of ["init_boot", "boot"]) {
+          try {
+            const img = await fbClient.fetchPartition(base + fbClient.currentSlot);
+            await inspectLoadedBootImage(img, `Stage 1 fastboot fetch:${base}${fbClient.currentSlot}`);
+            return;
+          } catch (e) {
+            wpLog(`[stage1] fetch ${base}${fbClient.currentSlot} fallback: ${e.message}`);
+          }
+        }
+        throw new Error("fastboot fetch restricted by bootloader — proceed to Stage 2 (DSU) or Stage 3 (OTA Range)");
+      },
+      async stage2DsuPlan() {
+        localStorage.setItem("aura_dsu_acquire_session", JSON.stringify({ startedAt: Date.now(), step: "preflight" }));
+        wpLog("[stage2] DSU userdebug-GSI Auto-Dump: verify verifiedbootstate=orange & Treble/gsid via ADB, run `aura root boot-patch`, then `gsi_tool disable` for traceless return to Stock OS.");
+        $("wpStep2").textContent = "Stage 2 DSU Session Saved";
+      },
+      async stage3OtaRange(url) {
+        if (!url) throw new Error("Enter an official OTA .zip URL");
+        const head = await fetch(url, { method: "HEAD" });
+        const total = Number(head.headers.get("content-length") || 0);
+        if (!total) throw new Error("Server omitted Content-Length or blocked CORS (use `aura root ota-inspect` CLI for CORS-free extraction)");
+        const tailSize = Math.min(65536, total);
+        const tailResp = await fetch(url, { headers: { Range: `bytes=${total - tailSize}-${total - 1}` } });
+        const tailBuf = new Uint8Array(await tailResp.arrayBuffer());
+        const w = await ensureWpWasm();
+        const [tp, tl] = wpWriteBytes(w, tailBuf);
+        const elen = w.aura_wasm_ota_parse_zip_tail(tp, tl, total >>> 0, Math.floor(total / 4294967296) >>> 0);
+        w.aura_wasm_dealloc(tp, tl);
+        if (!elen) throw new Error(wpReadErr(w));
+        const entry = JSON.parse(wpReadResultStr(w));
+        wpLog(`[stage3] Located payload.bin at offset ${entry.estimated_data_offset} (${(entry.uncompressed_size / 1048576).toFixed(1)} MB)`);
+        const hdrResp = await fetch(url, { headers: { Range: `bytes=${entry.estimated_data_offset}-${entry.estimated_data_offset + 262143}` } });
+        const hdrBuf = new Uint8Array(await hdrResp.arrayBuffer());
+        const [hp, hl] = wpWriteBytes(w, hdrBuf);
+        const mlen = w.aura_wasm_ota_parse_payload_header(hp, hl, entry.estimated_data_offset >>> 0, Math.floor(entry.estimated_data_offset / 4294967296) >>> 0);
+        w.aura_wasm_dealloc(hp, hl);
+        if (!mlen) throw new Error(wpReadErr(w));
+        const summary = JSON.parse(wpReadResultStr(w));
+        wpLog(`[stage3] Parsed CrAU v${summary.file_format_version}: ${summary.partitions.length} partition(s) indexed via Range!`);
+        $("wpStep2").textContent = `Stage 3 OTA (${summary.partitions.length} parts)`;
+      }
+    };
+
+    $("btnFastbootConnect").onclick = async () => {
+      try {
+        await fbClient.connect();
+        $("wpStep1").textContent = "WebFastboot Connected";
+        $("btnStage1Fetch").disabled = false;
+        wpLog("[fastboot] Connected to Android bootloader over WebUSB (0xFF/0x42/0x03).");
+      } catch (e) { wpLog("[err] " + e.message); }
+    };
+    $("btnStage1Fetch").onclick = () => AutoAcquireOrchestrator.stage1FastbootFetch().catch((e) => wpLog("[err] " + e.message));
+    $("btnStage2Dsu").onclick = () => AutoAcquireOrchestrator.stage2DsuPlan().catch((e) => wpLog("[err] " + e.message));
+    $("btnStage3Range").onclick = () => AutoAcquireOrchestrator.stage3OtaRange($("otaUrlInput").value.trim()).catch((e) => wpLog("[err] " + e.message));
+
+    const wpDz = $("wpDropzone"), wpFi = $("wpFileInput");
+    const handleWpFile = async (f) => {
+      try {
+        const u8 = new Uint8Array(await f.arrayBuffer());
+        await inspectLoadedBootImage(u8, `Stage 4 Offline (${f.name})`);
+      } catch (e) { wpLog("[err] " + e.message); }
+    };
+    wpDz.onclick = () => wpFi.click();
+    wpDz.ondragover = (e) => { e.preventDefault(); wpDz.classList.add("dragover"); };
+    wpDz.ondragleave = () => wpDz.classList.remove("dragover");
+    wpDz.ondrop = (e) => { e.preventDefault(); wpDz.classList.remove("dragover"); if (e.dataTransfer.files[0]) handleWpFile(e.dataTransfer.files[0]); };
+    wpFi.onchange = () => { if (wpFi.files[0]) handleWpFile(wpFi.files[0]); };
+
+    $("btnWpPatch").onclick = async () => {
+      if (!wpSourceBytes) return;
+      try {
+        const w = await ensureWpWasm();
+        const sel = $("wpMethodSelect").value;
+        const map = {
+          magisk: ["magisk", "magisk_official"],
+          kitsune: ["magisk", "kitsune_mask"],
+          ksu_next: ["kernel_su", "kernel_su_next"],
+          sukisu: ["kernel_su", "suki_su_ultra"],
+          apatch: ["a_patch", "a_patch"],
+        };
+        const [method, variant] = map[sel] || map.magisk;
+        const cfg = JSON.stringify({
+          method,
+          variant,
+          superkey: sel === "apatch" ? ($("wpSuperkeyInput").value.trim() || null) : null,
+          embed_aura_bootstrap: true,
+          max_output_size: null,
+        });
+        const [ip, il] = wpWriteBytes(w, wpSourceBytes);
+        const [cp, cl] = wpWriteBytes(w, new TextEncoder().encode(cfg));
+        const rc = w.aura_wasm_patch_boot_image(ip, il, cp, cl);
+        w.aura_wasm_dealloc(ip, il);
+        w.aura_wasm_dealloc(cp, cl);
+        if (rc !== 0) throw new Error(wpReadErr(w));
+        wpLastReport = JSON.parse(wpReadResultStr(w));
+        const pp = w.aura_wasm_patched_ptr();
+        const pl = w.aura_wasm_patched_len();
+        wpPatchedBytes = new Uint8Array(w.memory.buffer, pp, pl).slice();
+        $("wpStep4").textContent = `Patched (${(pl / 1024).toFixed(1)} KB)`;
+        $("wpFastbootCmd").textContent = wpLastReport.recommended_fastboot_cmd;
+        $("btnWpDownload").disabled = false;
+        $("btnWpFlash").disabled = !fbClient.device;
+        wpLog(`[patch] OK (${wpLastReport.partition_kind}) sha256=${wpLastReport.patched_sha256.slice(0, 16)}...`);
+      } catch (e) { wpLog("[err] " + e.message); }
+    };
+
+    $("btnWpDownload").onclick = () => {
+      if (!wpPatchedBytes) return;
+      const part = wpLastReport ? wpLastReport.partition_kind : "boot";
+      const blob = new Blob([wpPatchedBytes], { type: "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `aura_patched_${part}.img`;
+      a.click();
+      wpLog(`[download] Saved aura_patched_${part}.img`);
+    };
+
+    $("btnWpFlash").onclick = async () => {
+      if (!wpPatchedBytes || !fbClient.device) return;
+      try {
+        const part = (wpLastReport ? wpLastReport.partition_kind : "boot") + fbClient.currentSlot;
+        wpLog(`[fastboot] Flashing ${part} (${wpPatchedBytes.byteLength} bytes)...`);
+        await fbClient.flashPartition(part, wpPatchedBytes);
+        wpLog(`[fastboot] Flashed ${part} cleanly! First-Boot Auto-Provisioning will install AuraTrigger on Boot #1.`);
+      } catch (e) { wpLog("[err] " + e.message); }
+    };
+  </script>
+</body>
+</html>

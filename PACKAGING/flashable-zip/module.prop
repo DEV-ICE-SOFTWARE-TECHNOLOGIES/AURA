@@ -1,0 +1,6 @@
+id=aura
+name=AURA Unified Root Manager & Runtime (IBM Design)
+version=v0.1.0
+versionCode=100
+author=DEV-ICE SOFTWARE TECHNOLOGIES
+description=Unified Pure-Rust Root Manager & Runtime for Android (aurad + SurfaceControl + DRM/KMS Recovery, IBM Design Language).

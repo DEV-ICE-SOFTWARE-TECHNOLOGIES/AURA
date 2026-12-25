@@ -1,0 +1,15 @@
+[package]
+name = "aura-recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust donor recovery converter (TWRP/OrangeFox/PBRP/Lineage -> AURA Recovery with legacy fallback and Ed25519 key pairing)"
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-pkg = { path = "../aura-pkg" }
+aura-su = { path = "../aura-su" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

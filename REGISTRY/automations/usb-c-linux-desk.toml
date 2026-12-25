@@ -1,0 +1,21 @@
+# Declarative "If This Then Kernel" Recipe: USB-C Linux Desk Mode
+# Zero arbitrary shell execution — validated strictly by AutomationConfig::from_toml_strict.
+
+[[rules]]
+id = "usb_c_linux_desk_mode"
+enabled = true
+cooldown_secs = 15
+
+[rules.trigger]
+kind = "usb_c_display_connected"
+
+[[rules.actions]]
+kind = "sentinel_bypass_charging"
+enabled = true
+
+[[rules.actions]]
+kind = "linux_start"
+profile_id = "arch-arm-sway"
+
+[[rules.actions]]
+kind = "desk_instrument_start"

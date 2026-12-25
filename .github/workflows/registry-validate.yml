@@ -1,0 +1,33 @@
+name: Validate AURA Online Hub Registry
+
+on:
+  pull_request:
+    paths:
+      - 'REGISTRY/**'
+      - 'ACTION/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'REGISTRY/**'
+      - 'ACTION/**'
+
+jobs:
+  validate-registry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout AURA
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate REGISTRY/registry.json and REGISTRY/registry.tsv schema
+        run: |
+          cargo run --locked -p aura-cli -- registry validate \
+            --json-file REGISTRY/registry.json \
+            --tsv-file REGISTRY/registry.tsv
+
+      - name: Lint ACTION/action.yml syntax
+        run: |
+          python3 -c 'import yaml; yaml.safe_load(open("ACTION/action.yml", encoding="utf-8")); yaml.safe_load(open("action.yml", encoding="utf-8")); print("Action YAML OK")'

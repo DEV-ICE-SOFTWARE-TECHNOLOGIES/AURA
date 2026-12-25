@@ -1,0 +1,42 @@
+[package]
+name = "aura-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone AURA binary for Android SurfaceControl, Recovery, verification, and headless rendering"
+
+[[bin]]
+name = "aura"
+path = "src/main.rs"
+
+[features]
+default = ["full"]
+installer-lite = ["aura-pkg/net"]
+recovery-lite = [
+    "aura-pkg/net",
+    "dep:aura-files",
+    "dep:aura-recovery",
+    "dep:aura-su",
+    "dep:aura-super",
+    "dep:aura-term",
+]
+full = ["recovery-lite", "dep:aura-tune", "dep:aura-webui", "dep:aura-linux", "aura-files/remote-cloud"]
+
+[dependencies]
+aura-core = { path = "../aura-core" }
+aura-files = { path = "../aura-files", default-features = false, optional = true }
+aura-linux = { path = "../aura-linux", optional = true }
+aura-pkg = { path = "../aura-pkg" }
+aura-platform = { path = "../aura-platform" }
+aura-recovery = { path = "../aura-recovery", optional = true }
+aura-su = { path = "../aura-su", optional = true }
+aura-super = { path = "../aura-super", optional = true }
+aura-term = { path = "../aura-term", optional = true }
+aura-tune = { path = "../aura-tune", optional = true }
+aura-webui = { path = "../aura-webui", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

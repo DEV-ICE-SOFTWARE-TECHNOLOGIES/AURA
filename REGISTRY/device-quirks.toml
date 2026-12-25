@@ -1,0 +1,85 @@
+# AURA Community Device-Quirks Database (Schema v1)
+# Community-maintainable sysfs, DRM/KMS, bypass charging & DreamService quirks.
+
+schema_version = 1
+
+[[profiles]]
+id = "google-pixel-tensor"
+family = "Google Pixel / Tensor"
+manufacturers = ["Google"]
+codenames = ["oriole", "raven", "bluejay", "panther", "cheetah", "lynx", "shiba", "husky", "akita", "tokay", "caiman", "komodo"]
+soc_prefixes = ["gs101", "gs201", "zuma", "tensor"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/charge_control_limit"]
+backlight_paths = ["/sys/class/backlight/panel0-backlight/brightness"]
+drm_panel_mode = "command_mode_atomic"
+turnip_capable = false
+hyperos_dream_bypass = false
+notes = "Tensor Mali/Immortalis GPU (use Panfrost/Vulkan ICD). Supports atomic DRM/KMS cleanly in OrangeFox/TWRP."
+
+[[profiles]]
+id = "xiaomi-hyperos4-poco-f8-ultra"
+family = "POCO F8 Ultra / HyperOS 4 (Android 16)"
+manufacturers = ["POCO", "Xiaomi"]
+codenames = ["myron"]
+soc_prefixes = ["sm8850"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/charging_enabled"]
+backlight_paths = ["/sys/class/backlight/panel0-backlight/brightness"]
+drm_panel_mode = "video_or_command_atomic"
+turnip_capable = true
+hyperos_dream_bypass = true
+kmi_hint = "android16-6.12-4k"
+pm_install_hyperos_fallback = true
+soft_reboot_wait_surfaceflinger_ms = 2500
+notes = "Poco F8 Ultra (myron / SM8850 / GKI 2.0 android16-6.12 4K). Uses HyperOS pm install fallback (cmd package install --bypass-low-target-sdk-block) and waits up to 2500ms for SurfaceFlinger before AuraBridge.dex bind after soft-reboot."
+
+[[profiles]]
+id = "xiaomi-hyperos-snapdragon"
+family = "Xiaomi / HyperOS / Snapdragon"
+manufacturers = ["Xiaomi", "Redmi", "POCO"]
+codenames = ["fuxi", "nuwa", "ishtar", "houji", "shennong", "aurora", "vermeer", "mondrian", "marble", "dada", "haotian"]
+soc_prefixes = ["sm8450", "sm8475", "sm8550", "sm8650", "sm8750", "kalama", "pineapple", "sun"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/charging_enabled"]
+backlight_paths = ["/sys/class/backlight/panel0-backlight/brightness"]
+drm_panel_mode = "video_or_command_atomic"
+turnip_capable = true
+hyperos_dream_bypass = true
+notes = "HyperOS hides stock DreamService Screensaver settings — AURA Desk Instrument bypasses via settings put secure screensaver_enabled 0 and auto-restores on exit."
+
+[[profiles]]
+id = "samsung-exynos-snapdragon"
+family = "Samsung Galaxy / Exynos & Snapdragon"
+manufacturers = ["Samsung"]
+codenames = ["dm1q", "dm2q", "dm3q", "e1s", "e2s", "e3q", "pa1q", "pa2q", "pa3q", "r11s", "b5q", "q5q"]
+soc_prefixes = ["s5e", "exynos", "sm8550", "sm8650", "sm8750"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/batt_slate_mode", "/sys/class/power_supply/battery/store_mode"]
+backlight_paths = ["/sys/class/backlight/panel/brightness", "/sys/class/backlight/panel0-backlight/brightness"]
+drm_panel_mode = "command_mode_legacy_fallback"
+turnip_capable = false
+hyperos_dream_bypass = false
+notes = "Samsung kernels use active-high batt_slate_mode/store_mode (1 = pause charging). Some Exynos recoveries require legacy DRM or fbdev fallback."
+
+[[profiles]]
+id = "oneplus-nothing-snapdragon"
+family = "OnePlus / Nothing / Snapdragon"
+manufacturers = ["OnePlus", "Nothing", "realme"]
+codenames = ["salami", "waffle", "dodge", "aston", "Spacewar", "Pong", "Pacman", "Aerodactyl"]
+soc_prefixes = ["sm8350", "sm8475", "sm8550", "sm8650", "sm8750", "sm7325"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/mmi_charging_enable", "/sys/class/power_supply/battery/input_suspend"]
+backlight_paths = ["/sys/class/backlight/panel0-backlight/brightness"]
+drm_panel_mode = "command_mode_atomic"
+turnip_capable = true
+hyperos_dream_bypass = false
+notes = "Adreno GPUs support Freedreno/Turnip in AURA Linux Sway Wayland mode. mmi_charging_enable uses active-low (0 = bypass)."
+
+[[profiles]]
+id = "mediatek-dimensity"
+family = "MediaTek / Dimensity"
+manufacturers = ["MediaTek", "Xiaomi", "vivo", "OPPO", "Nothing"]
+codenames = ["corot", "aristotle", "duchamp", "rothko", "degas", "xaga", "rubens", "plato"]
+soc_prefixes = ["mt68", "mt69", "dimensity"]
+bypass_charging_nodes = ["/sys/class/power_supply/battery/charging_enabled", "/sys/class/power_supply/mtk_charger/charging_enabled"]
+backlight_paths = ["/sys/class/backlight/leds-mtk-disp/brightness", "/sys/class/backlight/lcd-backlight/brightness"]
+drm_panel_mode = "video_mode_atomic"
+turnip_capable = false
+hyperos_dream_bypass = false
+notes = "Dimensity SoCs use Mali/Immortalis GPUs. Prefer fbdev fallback if vendor recovery kernel omits atomic DRM plane properties."

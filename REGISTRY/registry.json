@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-21T10:21:11Z",
+  "count": 1,
+  "projects": [
+    {
+      "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA",
+      "name": "AURA",
+      "owner": "DEV-ICE-SOFTWARE-TECHNOLOGIES",
+      "description": "AURA \u2014 All-in-One Universal Runtime for Android (Pure Rust, inspired by amarullz's AROMA Installer)",
+      "template": "runtime",
+      "tag": "V261231",
+      "release_name": "AURA V261231",
+      "zip_name": "AURA-V261231.zip",
+      "download_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261231/AURA-V261231.zip",
+      "sha256_url": "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261231/SHA256SUMS.txt",
+      "size_bytes": 2810566,
+      "size_mb": "2.7",
+      "stars": 2,
+      "topics": [
+        "android",
+        "apatch",
+        "aura-installer",
+        "aura-runtime",
+        "ibm-carbon",
+        "kernelsu",
+        "magisk",
+        "root-manager",
+        "rust",
+        "wasm"
+      ],
+      "updated_at": "2026-12-20T23:21:44Z",
+      "homepage": "https://dev-ice-software-technologies.github.io/AURA/"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "CRATES/aura-core",
+    "CRATES/aura-pkg",
+    "CRATES/aura-su",
+    "CRATES/aura-tune",
+    "CRATES/aura-super",
+    "CRATES/aura-recovery",
+    "CRATES/aura-term",
+    "CRATES/aura-linux",
+    "CRATES/aura-files",
+    "CRATES/aura-platform",
+    "CRATES/aura-webui",
+    "CRATES/aura-cli",
+    "CRATES/aura-wasm",
+]
+exclude = ["FUZZ"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "0.8"
+thiserror = "2.0"
+tiny-skia = "0.11"
+fontdue = "0.9"
+sha2 = "0.10"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast"] }
+hex = "0.4"
+png = "0.17"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+rustls-pki-types = "1"
+webpki-roots = "1"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+base64 = "0.22"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "frame", "safe-encode", "safe-decode", "checked-decode"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+md-5 = "0.10"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "arithmetic"] }
+getrandom = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

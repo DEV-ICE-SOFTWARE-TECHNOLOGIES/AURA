@@ -1,0 +1,155 @@
+name: AURA Rust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Format, Clippy, Tests & 4 Form-Factor Renders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Upload Visual-Regression Diff Artifacts on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aura-visual-diffs
+          path: target/visual-diffs/*.png
+          if-no-files-found: ignore
+      - name: Render Responsive Form-Factor & Splash Smoke Screenshots (IBM Design)
+        run: |
+          mkdir -p previews
+          cargo run --release -p aura-cli -- render --out previews/splash-ibm-g100.png --width 1440 --height 3120 --theme g100 --splash 0.85
+          cargo run --release -p aura-cli -- render --out previews/setup-wizard-g100.png --width 1440 --height 3120 --theme g100 --setup-wizard --step configure --offline-bundle
+          cargo run --release -p aura-cli -- render --out previews/phone-portrait-g100.png --width 1440 --height 3120 --theme g100 --tab overview
+          cargo run --release -p aura-cli -- render --out previews/phone-portrait-root-g100.png --width 1440 --height 3120 --theme g100 --tab root
+          cargo run --release -p aura-cli -- render --out previews/phone-landscape-g100.png --width 3120 --height 1440 --theme g100 --tab modules
+          cargo run --release -p aura-cli -- render --out previews/foldable-g10.png --width 2208 --height 1840 --theme g10 --tab modules
+          cargo run --release -p aura-cli -- render --out previews/tablet-white.png --width 2560 --height 1600 --theme white --tab system
+          ls -lh previews/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-ibm-previews
+          path: previews/*.png
+
+  cross-android-static:
+    name: Build Static Android ARM64 (musl + AuraBridge DEX)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile AuraBridge.dex & AuraTrigger.apk
+        run: |
+          bash ANDROID/bridge/build_dex.sh
+          bash ANDROID/trigger/build_trigger_apk.sh
+      - name: Install aarch64 musl cross linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Build static aarch64 binaries (full & recovery-lite) and enforce size budget
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          AURA_REQUIRE_EMBEDDED_DEX: "1"
+        run: |
+          cargo build --release -p aura-cli --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura target/aura-arm64
+          grep -a -q "Ldev/ice/aura/AuraBridge;" target/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from target/aura-arm64!" && exit 1)
+          cargo build --release -p aura-cli --no-default-features --features recovery-lite --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura target/aura-recovery-lite-arm64
+          cargo build --release -p aura-cli --no-default-features --features installer-lite --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura target/aura-installer-lite-arm64
+          FULL_SZ=$(stat -c%s target/aura-arm64)
+          LITE_SZ=$(stat -c%s target/aura-recovery-lite-arm64)
+          INST_LITE_SZ=$(stat -c%s target/aura-installer-lite-arm64)
+          echo "### AURA ARM64 Binary Size Budget" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,291,456)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-recovery-lite-arm64\`: **${LITE_SZ} bytes** (budget: 5,767,168)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-installer-lite-arm64\`: **${INST_LITE_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
+          test "$LITE_SZ" -le 5767168 || (echo "ERROR: recovery-lite exceeds 5.5 MB budget ($LITE_SZ)" && exit 1)
+          test "$INST_LITE_SZ" -le 3670016 || (echo "ERROR: installer-lite exceeds 3.5 MB budget ($INST_LITE_SZ)" && exit 1)
+          test "$FULL_SZ" -le 6291456 || (echo "ERROR: full binary exceeds 6.0 MB budget ($FULL_SZ)" && exit 1)
+          ls -lh target/aura-arm64 target/aura-recovery-lite-arm64 target/aura-installer-lite-arm64
+      - name: Package dual-mode flashable ZIP (AURA-ONLINE-SETUP-arm64.zip)
+        run: |
+          sh -n PACKAGING/flashable-zip/META-INF/com/google/android/update-binary
+          sh -n PACKAGING/flashable-zip/customize.sh
+          sh -n PACKAGING/flashable-zip/action.sh
+          sh -n PACKAGING/flashable-zip/service.sh
+          sh -n PACKAGING/flashable-zip/post-fs-data.sh
+          sh -n PACKAGING/flashable-zip/late-load.d/99-aura-daemon.sh
+          python3 -m py_compile SCRIPTS/fetch_root_payloads.py
+          python3 - << 'PY'
+          import zipfile
+          from pathlib import Path
+
+          stage = Path("PACKAGING/flashable-zip")
+          out_zip = Path("target/AURA-ONLINE-SETUP-arm64.zip")
+          lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
+          exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "aura"}
+
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(stage.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  rel = p.relative_to(stage).as_posix()
+                  data = p.read_bytes()
+                  if p.name in lf_names:
+                      data = data.replace(b"\r\n", b"\n")
+                  zi = zipfile.ZipInfo(rel)
+                  zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
+                  ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, data, compress_type=ctype)
+
+              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
+              zi_src.external_attr = 0o644 << 16
+              zf.writestr(zi_src, Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n"), compress_type=zipfile.ZIP_DEFLATED)
+
+              bin_data = Path("target/aura-arm64").read_bytes()
+              zi = zipfile.ZipInfo("system/bin/aura")
+              zi.external_attr = 0o755 << 16
+              zf.writestr(zi, bin_data, compress_type=zipfile.ZIP_DEFLATED)
+
+          print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes)")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-android-static-binaries
+          path: |
+            target/aura-arm64
+            target/AURA-ONLINE-SETUP-arm64.zip
+            CRATES/aura-platform/assets/aura_bridge.dex
+
+  build-wasm:
+    name: Build Pure-Rust WASM Simulator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p aura-wasm --target wasm32-unknown-unknown
+      - name: Enforce zero JS imports & size budget in aura_wasm.wasm
+        run: |
+          ls -lh target/wasm32-unknown-unknown/release/aura_wasm.wasm
+          WASM_SZ=$(stat -c%s target/wasm32-unknown-unknown/release/aura_wasm.wasm)
+          echo "- \`aura_wasm.wasm\`: **${WASM_SZ} bytes** (budget: 3,145,728)" >> "$GITHUB_STEP_SUMMARY"
+          test "$WASM_SZ" -le 3145728 || (echo "ERROR: aura_wasm.wasm exceeds 3.0 MB budget ($WASM_SZ)" && exit 1)
+          node -e "const fs=require('fs'); const m=new WebAssembly.Module(fs.readFileSync('target/wasm32-unknown-unknown/release/aura_wasm.wasm')); const imps=WebAssembly.Module.imports(m); console.log('WASM imports:', imps.length); if(imps.length) { console.error(imps); process.exit(1); }"
