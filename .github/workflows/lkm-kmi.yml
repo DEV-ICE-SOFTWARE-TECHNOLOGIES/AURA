@@ -82,7 +82,7 @@ jobs:
       - name: Install Clang/LLVM & GKI build toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev cpio pahole python3 curl git
+          sudo apt-get install -y clang lld llvm make bc bison flex libssl-dev libelf-dev libdw-dev cpio pahole python3 curl git
 
       - name: Build & verify aura_su.ko for ${{ matrix.kmi }} (ephemeral outside Git)
         env:
