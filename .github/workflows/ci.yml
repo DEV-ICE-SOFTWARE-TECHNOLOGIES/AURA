@@ -15,7 +15,7 @@ jobs:
     name: Format, Clippy, Tests & 4 Form-Factor Renders
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -25,7 +25,7 @@ jobs:
       - run: cargo test --workspace
       - name: Upload Visual-Regression Diff Artifacts on Failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aura-visual-diffs
           path: target/visual-diffs/*.png
@@ -41,7 +41,7 @@ jobs:
           cargo run --release -p aura-cli -- render --out previews/foldable-g10.png --width 2208 --height 1840 --theme g10 --tab modules
           cargo run --release -p aura-cli -- render --out previews/tablet-white.png --width 2560 --height 1600 --theme white --tab system
           ls -lh previews/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aura-ibm-previews
           path: previews/*.png
@@ -50,7 +50,7 @@ jobs:
     name: Build Static Android ARM64 (musl + AuraBridge DEX)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
@@ -128,7 +128,7 @@ jobs:
 
           print(f"[OK] Packaged {out_zip} ({out_zip.stat().st_size:,} bytes)")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aura-android-static-binaries
           path: |
@@ -140,7 +140,7 @@ jobs:
     name: Build Pure-Rust WASM Simulator
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

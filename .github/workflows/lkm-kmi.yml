@@ -38,7 +38,7 @@ jobs:
     name: Host C11 Tests & License Boundary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run host C11 core unit tests (-Wall -Wextra -Werror)
         run: make -C KERNEL/aura-su-lkm test
@@ -72,12 +72,12 @@ jobs:
             fallback_build_id: '16614533'
           - kmi: android15-6.6
             branch: aosp_kernel-common-android15-6.6
-            fallback_build_id: ''
+            fallback_build_id: '17331299'
           - kmi: android16-6.12
             branch: aosp_kernel-common-android16-6.12
-            fallback_build_id: ''
+            fallback_build_id: '17325054'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Clang/LLVM & GKI build toolchain
         run: |
@@ -109,7 +109,7 @@ jobs:
           ls -lh "$OUT_DIR"
 
       - name: Upload ephemeral aura_su.ko (${{ matrix.kmi }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aura-su-ko-${{ matrix.kmi }}
           path: |
@@ -123,10 +123,10 @@ jobs:
     needs: lkm-gki-build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all built aura_su.ko KMI artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: aura-su-ko-*
           path: /tmp/aura-kmi-pool
@@ -149,7 +149,7 @@ jobs:
           cat /tmp/aura-kmi-pool/SHA256SUMS.txt
 
       - name: Upload unified ephemeral KMI pool artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aura-su-kmi-pool
           path: |

@@ -67,16 +67,53 @@ if [[ "$BUILD_ID" == "auto" ]]; then
     exit 1
   fi
   echo "[0/5] Resolving latest submitted Android CI build_id for branch ${BRANCH}..."
-  API_URL="https://androidbuildinternal.googleapis.com/android/internal/build/v3/builds?branch=${BRANCH}&target=kernel_aarch64&buildAttemptStatus=complete&buildType=submitted&maxResults=1&successful=true"
-  RESOLVED_ID="$(python3 - "$API_URL" <<'PY' || true
-import json, sys, urllib.request
-url = sys.argv[1]
-req = urllib.request.Request(url, headers={"User-Agent": "AURA-LKM-KMI-CI/1.0"})
-with urllib.request.urlopen(req, timeout=20) as resp:
-    data = json.loads(resp.read().decode("utf-8"))
-builds = data.get("builds") or []
-if builds and builds[0].get("buildId"):
-    print(str(builds[0]["buildId"]).strip())
+  RESOLVED_ID="$(python3 - "$BRANCH" <<'PY'
+import json, re, sys, urllib.error, urllib.request
+
+branch = sys.argv[1]
+headers = {"User-Agent": "AURA-LKM-KMI-CI/1.0"}
+
+# Primary: ci.android.com branch status.json -> kernel_aarch64 last_known_good_build
+status_url = f"https://ci.android.com/builds/branches/{branch}/status.json"
+try:
+    req = urllib.request.Request(status_url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    for t in data.get("targets") or []:
+        if t.get("name") == "kernel_aarch64" or t.get("ID") == f"{branch}.kernel_aarch64":
+            val = str(t.get("last_known_good_build") or "").strip()
+            if re.fullmatch(r"\d+", val):
+                print(val)
+                raise SystemExit(0)
+    print(f"[warn] status.json for {branch} had no valid kernel_aarch64 last_known_good_build", file=sys.stderr)
+except Exception as exc:
+    print(f"[warn] status.json lookup failed for {branch}: {exc}", file=sys.stderr)
+
+# Secondary: follow ci.android.com latest redirect Location header without downloading body
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        return None
+
+latest_url = f"https://ci.android.com/builds/latest/branches/{branch}/targets/kernel_aarch64/view/BUILD_INFO"
+opener = urllib.request.build_opener(NoRedirect)
+try:
+    req = urllib.request.Request(latest_url, headers=headers)
+    with opener.open(req, timeout=20) as resp:
+        loc = resp.headers.get("Location", "")
+        m = re.search(r"/builds/submitted/(\d+)/", loc)
+        if m:
+            print(m.group(1))
+            raise SystemExit(0)
+except urllib.error.HTTPError as exc:
+    if 300 <= exc.code < 400:
+        loc = exc.headers.get("Location", "")
+        m = re.search(r"/builds/submitted/(\d+)/", loc)
+        if m:
+            print(m.group(1))
+            raise SystemExit(0)
+    print(f"[warn] latest redirect lookup failed for {branch}: HTTP {exc.code}", file=sys.stderr)
+except Exception as exc:
+    print(f"[warn] latest redirect lookup failed for {branch}: {exc}", file=sys.stderr)
 PY
 )"
   if [[ -n "$RESOLVED_ID" ]]; then
@@ -84,7 +121,7 @@ PY
     echo "[0/5] Resolved build_id=${BUILD_ID}"
   elif [[ -n "$FALLBACK_BUILD_ID" ]]; then
     BUILD_ID="$FALLBACK_BUILD_ID"
-    echo "[0/5] WARN: Android CI API unavailable; using fallback build_id=${BUILD_ID}"
+    echo "[0/5] WARN: Android CI lookup unavailable; using fallback build_id=${BUILD_ID}"
   else
     echo "ERROR: failed to resolve latest build_id for branch ${BRANCH} (and no --fallback-build-id provided)" >&2
     exit 1
@@ -178,6 +215,8 @@ sed -i \
   -e 's/^CONFIG_MODULE_SIG_KEY=.*/CONFIG_MODULE_SIG_KEY=""/' \
   -e 's/^CONFIG_SYSTEM_TRUSTED_KEYS=.*/CONFIG_SYSTEM_TRUSTED_KEYS=""/' \
   -e 's/^CONFIG_SYSTEM_REVOCATION_KEYS=.*/CONFIG_SYSTEM_REVOCATION_KEYS=""/' \
+  -e 's/^CONFIG_RUST=y/# CONFIG_RUST is not set/' \
+  -e 's/^CONFIG_RUST_INLINE_HELPERS=y/# CONFIG_RUST_INLINE_HELPERS is not set/' \
   "${SRC_DIR}/.config"
 
 # Fix Clang 23 C23 const-qualified strchr() in resolve_btfids's libbpf.c (scratch checkout only).
@@ -347,7 +386,7 @@ dis = subprocess.check_output(["llvm-objdump", "-d", ko_path]).decode("utf-8", "
 found_hashes = set()
 prev_lo = None
 for line in dis.splitlines():
-    m_lo = re.search(r"movk\s+w17,\s*#0x([0-9a-f]+)\s*$", line)
+    m_lo = re.search(r"(?:mov|movz|movk)\s+w17,\s*#0x([0-9a-f]+)\s*$", line)
     m_hi = re.search(r"movk\s+w17,\s*#0x([0-9a-f]+),\s*lsl #16", line)
     if m_lo:
         prev_lo = int(m_lo.group(1), 16)

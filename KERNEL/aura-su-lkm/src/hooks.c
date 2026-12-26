@@ -30,9 +30,11 @@
 #include <linux/mutex.h>
 #include <linux/ptrace.h>
 #include <linux/rcupdate.h>
+#include <linux/sched/task.h>
 #include <linux/string.h>
 #include <linux/uidgid.h>
 #include <linux/umh.h>
+#include <linux/version.h>
 #include <linux/workqueue.h>
 #ifdef AURA_SU_HAS_SELINUX_HEADERS
 #include "avc_ss.h"
@@ -165,9 +167,13 @@ static aura_umh_exec_t fn_umh_exec;
 
 #ifdef AURA_SU_HAS_SELINUX_HEADERS
 typedef void *(*aura_symtab_search_t)(struct symtab *s, const char *name);
-typedef int (*aura_ebitmap_set_bit_t)(struct ebitmap *e, unsigned long bit, int value);
+typedef typeof(&ebitmap_set_bit) aura_ebitmap_set_bit_t;
 typedef int (*aura_secctx_to_secid_t)(const char *secdata, u32 seclen, u32 *secid);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+typedef int (*aura_avc_ss_reset_t)(u32 seqno);
+#else
 typedef int (*aura_avc_ss_reset_t)(struct selinux_avc *avc, u32 seqno);
+#endif
 typedef struct avtab_node *(*aura_avtab_search_node_t)(struct avtab *h,
 						      const struct avtab_key *key);
 typedef struct avtab_node *(*aura_avtab_insert_nonunique_t)(struct avtab *h,
@@ -417,7 +423,11 @@ static int aura_su_patch_policy_su_permissive(struct selinux_policy *policy)
 
 static int kp_selinux_commit_pre(struct kprobe *p, struct pt_regs *regs)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+	struct selinux_load_state *load_state = (struct selinux_load_state *)regs->regs[0];
+#else
 	struct selinux_load_state *load_state = (struct selinux_load_state *)regs->regs[1];
+#endif
 	int rc;
 
 	if (!load_state || !load_state->policy)
@@ -551,6 +561,15 @@ static void aura_su_spawn_daemon_fn(struct work_struct *work)
 
 static DECLARE_WORK(daemon_spawn_work, aura_su_spawn_daemon_fn);
 
+static struct cred *aura_prepare_root_cred(void)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+	return prepare_kernel_cred(&init_task);
+#else
+	return prepare_kernel_cred(NULL);
+#endif
+}
+
 /*
  * Kprobe on global security_bprm_check(struct linux_binprm *bprm).
  * `bprm->filename` is already in kernel memory (zero user-fault risk in atomic context)
@@ -588,7 +607,7 @@ static int kp_bprm_check_pre(struct kprobe *p, struct pt_regs *regs)
 
 	if (aura_su_hooks_should_elevate_exec(uid, path, g_daemon_path, now) &&
 	    fn_commit_creds) {
-		struct cred *root_cred = prepare_kernel_cred(NULL);
+		struct cred *root_cred = aura_prepare_root_cred();
 
 		if (root_cred) {
 			aura_su_apply_su_sid_to_cred(root_cred);
@@ -626,7 +645,7 @@ static int kp_do_execveat_pre(struct kprobe *p, struct pt_regs *regs)
 	path = fname->name;
 	if (aura_su_hooks_should_elevate_exec(uid, path, g_daemon_path, now) &&
 	    fn_commit_creds) {
-		struct cred *root_cred = prepare_kernel_cred(NULL);
+		struct cred *root_cred = aura_prepare_root_cred();
 
 		if (root_cred) {
 			strscpy(orig_path, path, sizeof(orig_path));
@@ -844,7 +863,7 @@ int aura_su_hooks_init(unsigned int boot_mode, const char *daemon_path,
 #ifdef AURA_SU_HAS_SELINUX_HEADERS
 	atomic_set(&g_su_policy_patched, 0);
 	atomic_set(&g_su_sid, 0);
-	if (g_selinux_state && selinux_initialized(g_selinux_state)) {
+	if (g_selinux_state && smp_load_acquire(&g_selinux_state->initialized)) {
 		struct selinux_policy *pol;
 
 		mutex_lock(&g_selinux_state->policy_mutex);
@@ -852,8 +871,13 @@ int aura_su_hooks_init(unsigned int boot_mode, const char *daemon_path,
 						lockdep_is_held(&g_selinux_state->policy_mutex));
 		ret = aura_su_patch_policy_su_permissive(pol);
 		if (ret == 0) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+			if (fn_avc_ss_reset)
+				fn_avc_ss_reset(pol->latest_granting);
+#else
 			if (fn_avc_ss_reset && g_selinux_state->avc)
 				fn_avc_ss_reset(g_selinux_state->avc, pol->latest_granting);
+#endif
 			atomic_set(&g_su_policy_patched, 1);
 			pr_info("aura_su: late-patched su type permissive in policydb\n");
 		}
