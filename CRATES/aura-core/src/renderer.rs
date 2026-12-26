@@ -5446,7 +5446,13 @@ pub(crate) fn badge_colors(tone: BadgeTone, pal: Palette) -> (Rgba, Rgba) {
         BadgeTone::Neutral => (pal.layer_02, pal.text_secondary),
         BadgeTone::Info => (pal.interactive.with_alpha(44), pal.link_primary),
         BadgeTone::Success => (pal.support_success.with_alpha(46), pal.support_success),
-        BadgeTone::Warning => (pal.support_warning.with_alpha(48), pal.support_warning),
+        BadgeTone::Warning => {
+            if pal.background.r > 180 {
+                (ibm::YELLOW_30.with_alpha(56), Rgba::rgb(0x68, 0x4E, 0x00))
+            } else {
+                (pal.support_warning.with_alpha(48), pal.support_warning)
+            }
+        }
         BadgeTone::Danger => (pal.support_error.with_alpha(48), pal.support_error),
     }
 }

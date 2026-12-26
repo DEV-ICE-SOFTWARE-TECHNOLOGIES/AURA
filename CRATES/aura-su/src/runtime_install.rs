@@ -26,6 +26,9 @@ use crate::takeover::{
 pub const AURA_RUNTIME_DIR: &str = "/data/adb/aura";
 pub const AURA_RUNTIME_BIN_DIR: &str = "/data/adb/aura/bin";
 pub const AURA_RUNTIME_BIN: &str = "/data/adb/aura/bin/aura";
+pub const AURA_RUNTIME_SU_BIN: &str = "/data/adb/aura/bin/su";
+pub const AURA_RUNTIME_INIT_BIN: &str = "/data/adb/aura/bin/aura-init";
+pub const AURA_RUNTIME_KMI_MANIFEST: &str = "/data/adb/aura/kmi-pool-manifest.json";
 pub const AURA_RUNTIME_ASSETS_DIR: &str = "/data/adb/aura/assets";
 pub const AURA_RUNTIME_TRIGGER_TEMPLATE: &str = "/data/adb/aura/assets/AuraTrigger.apk";
 pub const AURA_RUNTIME_BRIDGE_DEX: &str = "/data/adb/aura/AuraBridge.dex";
@@ -114,6 +117,8 @@ pub struct RuntimeInstallConfig {
     pub source_trigger_template: Option<PathBuf>,
     pub source_bridge_dex: Option<PathBuf>,
     pub source_sources_json: Option<PathBuf>,
+    pub source_aura_init: Option<PathBuf>,
+    pub source_kmi_manifest: Option<PathBuf>,
     pub randomize_package: bool,
     pub label: String,
     pub self_heal: bool,
@@ -133,6 +138,8 @@ impl Default for RuntimeInstallConfig {
             source_trigger_template: Some(PathBuf::from(AURA_RUNTIME_TRIGGER_TEMPLATE)),
             source_bridge_dex: None,
             source_sources_json: None,
+            source_aura_init: None,
+            source_kmi_manifest: None,
             randomize_package: true,
             label: "AURA".to_string(),
             self_heal: true,
@@ -796,11 +803,41 @@ pub fn install_module_free_runtime(
         let _ = sys.set_permissions_mode(Path::new(dir), 0o700);
     }
 
-    // 2. Stage binary, optional AuraBridge.dex, sources.json, and trigger template
+    // 2. Stage binary (`aura` & multi-call `su`), optional `aura-init`, `kmi-pool-manifest.json`,
+    //    `AuraBridge.dex`, `sources.json`, and trigger template.
     let bin_bytes = sys.read_bytes(&cfg.source_binary)?;
+    for dst_str in [AURA_RUNTIME_BIN, AURA_RUNTIME_SU_BIN] {
+        let dst = Path::new(dst_str);
+        let tmp_str = format!("{dst_str}.tmp");
+        let tmp = Path::new(&tmp_str);
+        if sys.write_bytes(tmp, &bin_bytes).is_ok()
+            && sys.set_permissions_mode(tmp, 0o755).is_ok()
+            && sys.rename_path(tmp, dst).is_ok()
+        {
+            continue;
+        }
+        sys.write_bytes(dst, &bin_bytes)?;
+        sys.set_permissions_mode(dst, 0o755)?;
+    }
     let bin_dst = Path::new(AURA_RUNTIME_BIN);
-    sys.write_bytes(bin_dst, &bin_bytes)?;
-    sys.set_permissions_mode(bin_dst, 0o755)?;
+
+    if let Some(init_src) = &cfg.source_aura_init
+        && sys.is_file(init_src)
+    {
+        let init_bytes = sys.read_bytes(init_src)?;
+        let init_dst = Path::new(AURA_RUNTIME_INIT_BIN);
+        sys.write_bytes(init_dst, &init_bytes)?;
+        let _ = sys.set_permissions_mode(init_dst, 0o755);
+    }
+
+    if let Some(kmi_src) = &cfg.source_kmi_manifest
+        && sys.is_file(kmi_src)
+    {
+        let kmi_bytes = sys.read_bytes(kmi_src)?;
+        let kmi_dst = Path::new(AURA_RUNTIME_KMI_MANIFEST);
+        sys.write_bytes(kmi_dst, &kmi_bytes)?;
+        let _ = sys.set_permissions_mode(kmi_dst, 0o600);
+    }
 
     if let Some(dex_src) = &cfg.source_bridge_dex
         && sys.is_file(dex_src)

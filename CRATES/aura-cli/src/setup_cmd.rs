@@ -15,9 +15,13 @@ use aura_pkg::{
 };
 #[cfg(target_os = "linux")]
 use aura_su::{
-    AURA_RUNTIME_BIN, AURA_RUNTIME_TRIGGER_TEMPLATE, BootPatchArtifacts, BootPatchRequest,
-    LockedBootloaderGuard, RuntimeInstallConfig, install_module_free_runtime, patch_boot_image,
-    verify_aarch64_elf, verify_magisk_apk,
+    AURA_RUNTIME_BIN, AURA_RUNTIME_INIT_BIN, AURA_RUNTIME_KMI_MANIFEST,
+    AURA_RUNTIME_TRIGGER_TEMPLATE, AuraSuPoolPatchParams, BootPatchArtifacts, BootPatchRequest,
+    BootTargetInfo, KmiLkmSource, KmiPoolManifest, LockedBootloaderGuard, OfflineZipLkmSource,
+    OnlineGithubLkmSource, PartitionKind, ProtectedOperation, RuntimeInstallConfig,
+    detect_active_slot, flash_boot_image_to_block, install_module_free_runtime, is_arm64_arch,
+    load_or_create_su_key, patch_boot_image, patch_init_boot_from_kmi_pool,
+    resolve_partition_block, verify_aarch64_elf, verify_magisk_apk,
 };
 use aura_su::{
     AURAD_SOCKET_PATH, RealSys, boot_guard, ensure_stealth_trigger, install_trigger_from_template,
@@ -108,7 +112,7 @@ fn has_basic_network() -> bool {
 #[cfg(target_os = "linux")]
 fn map_root_choice(choice: SetupRootChoice) -> Option<(RootFamily, RootVariant, &'static str)> {
     match choice {
-        SetupRootChoice::KeepCurrent => None,
+        SetupRootChoice::KeepCurrent | SetupRootChoice::AuraSu => None,
         SetupRootChoice::Magisk => {
             Some((RootFamily::Magisk, RootVariant::MagiskOfficial, "magisk"))
         }
@@ -141,7 +145,231 @@ pub fn execute_setup_wizard_plan(
     let sys = RealSys;
 
     // 1. Optional Root Patching (strictly gated by LockedBootloaderGuard!)
-    if let Some((family, variant, method_id)) = map_root_choice(plan.root_choice) {
+    let tmp_stage_base = if Path::new("/tmp").is_dir() {
+        PathBuf::from("/tmp")
+    } else {
+        PathBuf::from("/data/local/tmp")
+    };
+
+    if plan.root_choice == SetupRootChoice::AuraSu {
+        if write_guard_active {
+            logs.push(
+                "BLOCKED: LockedBootloaderGuard forbids AURA-SU init_boot write on locked bootloader."
+                    .into(),
+            );
+            return (false, Vec::new(), None, None, logs);
+        }
+        #[cfg(target_os = "linux")]
+        let guard = LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+        #[cfg(not(target_os = "linux"))]
+        let guard = LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+        let permit = match guard.issue_write_permit(ProtectedOperation::InitBootPartitionWrite) {
+            Ok(p) => p,
+            Err(e) => {
+                logs.push(format!(
+                    "LockedBootloaderGuard refused init_boot permit: {e}"
+                ));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+
+        let detected_slot = detect_active_slot(&sys);
+        let slot = if detected_slot.is_empty() {
+            "_a".to_string()
+        } else {
+            detected_slot
+        };
+        let boot_part = format!("boot{slot}");
+        let init_boot_part = format!("init_boot{slot}");
+        let boot_blk = match resolve_partition_block(&sys, &boot_part) {
+            Ok(p) => p,
+            Err(e) => {
+                logs.push(format!("Failed to resolve {boot_part}: {e}"));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let init_boot_blk = match resolve_partition_block(&sys, &init_boot_part) {
+            Ok(p) => p,
+            Err(e) => {
+                logs.push(format!("Failed to resolve {init_boot_part}: {e}"));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let boot_bytes = match std::fs::read(&boot_blk) {
+            Ok(b) => b,
+            Err(e) => {
+                logs.push(format!("Failed to read {}: {e}", boot_blk.display()));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let init_boot_bytes = match std::fs::read(&init_boot_blk) {
+            Ok(b) => b,
+            Err(e) => {
+                logs.push(format!("Failed to read {}: {e}", init_boot_blk.display()));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+
+        // Save initial pre-patch backup snapshot once if not already present.
+        let snap_dir = Path::new("/data/adb/aura/snapshots");
+        let snap_path = snap_dir.join(format!("init_boot{slot}_pre_aura_su.img"));
+        if !snap_path.is_file()
+            && std::fs::create_dir_all(snap_dir).is_ok()
+            && std::fs::write(&snap_path, &init_boot_bytes).is_ok()
+        {
+            logs.push(format!("Saved backup snapshot -> {}", snap_path.display()));
+        }
+
+        let (_secret, pk) = match load_or_create_su_key(
+            &sys,
+            Path::new("/data/adb/aura/su.key"),
+            Some(Path::new("/data/adb/aura/su.pub")),
+            None,
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                logs.push(format!("Failed to load/create Ed25519 su.key: {e}"));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let pubkey_hex: String = pk.iter().map(|b| format!("{b:02x}")).collect();
+
+        // Lazily extract aura-init and kmi-pool-manifest.json from setup ZIP when present.
+        let mut aura_init_path = PathBuf::from(AURA_RUNTIME_INIT_BIN);
+        let mut kmi_manifest_path = PathBuf::from(AURA_RUNTIME_KMI_MANIFEST);
+        let mut zip_has_offline_aura_su = false;
+        if let Some(zp) = &plan.zip_path {
+            let dst_init = tmp_stage_base.join("aura_setup_init");
+            if stream_extract_zip_entry(Path::new(zp), "aura-assets/aura-init", &dst_init, None)
+                .is_ok()
+            {
+                aura_init_path = dst_init;
+            }
+            let dst_kmi = tmp_stage_base.join("aura_setup_kmi_manifest.json");
+            if stream_extract_zip_entry(
+                Path::new(zp),
+                "aura-assets/kmi-pool-manifest.json",
+                &dst_kmi,
+                None,
+            )
+            .is_ok()
+            {
+                kmi_manifest_path = dst_kmi;
+            }
+            if let Ok(inv) = inspect_setup_zip(Path::new(zp)) {
+                zip_has_offline_aura_su = inv.kind == PayloadBundleKind::OfflineBundle
+                    && inv.embedded_methods.iter().any(|m| m == "aura_su");
+            }
+        }
+
+        let aura_init_bytes = match std::fs::read(&aura_init_path) {
+            Ok(b) => b,
+            Err(e) => {
+                logs.push(format!(
+                    "Missing aura-init shim ({}): {e}",
+                    aura_init_path.display()
+                ));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let manifest_raw = match std::fs::read_to_string(&kmi_manifest_path) {
+            Ok(s) => s,
+            Err(e) => {
+                logs.push(format!(
+                    "Missing kmi-pool-manifest.json ({}): {e}",
+                    kmi_manifest_path.display()
+                ));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+        let manifest = match KmiPoolManifest::from_json(&manifest_raw) {
+            Ok(m) => m,
+            Err(e) => {
+                logs.push(format!("Invalid kmi-pool-manifest.json: {e}"));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+
+        let source: Box<dyn KmiLkmSource> = if zip_has_offline_aura_su {
+            if let Some(zp) = &plan.zip_path {
+                logs.push(format!(
+                    "Resolving native aura_su.ko lazily from offline ZIP `{zp}`..."
+                ));
+                Box::new(OfflineZipLkmSource {
+                    zip_path: PathBuf::from(zp),
+                })
+            } else {
+                logs.push("Offline ZIP path missing for AURA-SU.".into());
+                return (false, Vec::new(), None, None, logs);
+            }
+        } else {
+            logs.push("Downloading matching aura_su.ko via OnlineGithubLkmSource...".into());
+            Box::new(OnlineGithubLkmSource {
+                manifest: manifest.clone(),
+                timeout_secs: 60,
+            })
+        };
+
+        let (patched, _report, entry) = match patch_init_boot_from_kmi_pool(
+            &manifest,
+            source.as_ref(),
+            &AuraSuPoolPatchParams {
+                boot_image_bytes: &boot_bytes,
+                init_boot_bytes: &init_boot_bytes,
+                aura_init_bin: &aura_init_bytes,
+                pubkey_hex: &pubkey_hex,
+                trust_mode: aura_su::uapi::TrustMode::AuraFull,
+                slot: &slot,
+                max_output_size: Some(init_boot_bytes.len()),
+                skip_lkm: false,
+                hooks_enable: true,
+                daemon_path: Some(AURA_RUNTIME_BIN),
+                flash_to_block: true,
+            },
+            Some(&permit),
+        ) {
+            Ok(res) => res,
+            Err(e) => {
+                logs.push(format!("AURA-SU init_boot patch failed: {e}"));
+                return (false, Vec::new(), None, None, logs);
+            }
+        };
+
+        let patched_path = tmp_stage_base.join(format!("aura_su_{init_boot_part}_patched.img"));
+        if let Err(e) = std::fs::write(&patched_path, &patched) {
+            logs.push(format!(
+                "Failed to stage patched init_boot ({}): {e}",
+                patched_path.display()
+            ));
+            return (false, Vec::new(), None, None, logs);
+        }
+
+        let target = BootTargetInfo {
+            method: RootFamily::KernelSu,
+            active_slot: slot.clone(),
+            target_slot: slot.clone(),
+            is_ab: true,
+            is_inactive_slot: false,
+            partition_kind: PartitionKind::InitBoot,
+            partition_name: init_boot_part.clone(),
+            block_device: init_boot_blk,
+            partition_size: init_boot_bytes.len() as u64,
+            kmi: None,
+            is_arm64: is_arm64_arch(&sys),
+        };
+        let flash_res = flash_boot_image_to_block(&sys, &target, &patched_path, &patched, &permit);
+        let _ = std::fs::remove_file(&patched_path);
+        if let Err(e) = flash_res {
+            logs.push(format!("AURA-SU flash to {init_boot_part} failed: {e}"));
+            return (false, Vec::new(), None, None, logs);
+        }
+        logs.push(format!(
+            "AURA-SU flashed to {init_boot_part}: kmi={} asset={} patched={}B",
+            entry.kmi,
+            entry.asset_name,
+            patched.len()
+        ));
+    } else if let Some((family, variant, method_id)) = map_root_choice(plan.root_choice) {
         if write_guard_active {
             logs.push(
                 "BLOCKED: LockedBootloaderGuard forbids boot_patch on locked bootloader.".into(),
@@ -258,14 +486,13 @@ pub fn execute_setup_wizard_plan(
     let source_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(AURA_RUNTIME_BIN));
     let mut template_apk_path: Option<PathBuf> = None;
     let mut bridge_dex_path: Option<PathBuf> = None;
+    let mut sources_json_path: Option<PathBuf> = None;
+    let mut aura_init_path: Option<PathBuf> = None;
+    let mut kmi_manifest_path: Option<PathBuf> = None;
 
-    // Lazily extract ONLY AuraTrigger.apk and AuraBridge.dex from $ZIPFILE if present.
+    // Lazily extract ONLY minimal runtime assets from $ZIPFILE if present (NEVER payloads/*).
     if let Some(zp) = &plan.zip_path {
-        let tmp_base = if Path::new("/tmp").is_dir() {
-            PathBuf::from("/tmp")
-        } else {
-            PathBuf::from("/data/local/tmp")
-        };
+        let tmp_base = &tmp_stage_base;
         for cand in [
             "aura-assets/AuraTrigger/AuraTrigger.apk",
             "system/app/AuraTrigger/AuraTrigger.apk",
@@ -287,6 +514,33 @@ pub fn execute_setup_wizard_plan(
                 break;
             }
         }
+        let dst_sources = tmp_base.join("aura_setup_sources.json");
+        if stream_extract_zip_entry(
+            Path::new(zp),
+            "aura-assets/sources.json",
+            &dst_sources,
+            None,
+        )
+        .is_ok()
+        {
+            sources_json_path = Some(dst_sources);
+        }
+        let dst_init = tmp_base.join("aura_setup_init");
+        if stream_extract_zip_entry(Path::new(zp), "aura-assets/aura-init", &dst_init, None).is_ok()
+        {
+            aura_init_path = Some(dst_init);
+        }
+        let dst_kmi = tmp_base.join("aura_setup_kmi_manifest.json");
+        if stream_extract_zip_entry(
+            Path::new(zp),
+            "aura-assets/kmi-pool-manifest.json",
+            &dst_kmi,
+            None,
+        )
+        .is_ok()
+        {
+            kmi_manifest_path = Some(dst_kmi);
+        }
     }
     if template_apk_path.is_none() && Path::new(AURA_RUNTIME_TRIGGER_TEMPLATE).is_file() {
         template_apk_path = Some(PathBuf::from(AURA_RUNTIME_TRIGGER_TEMPLATE));
@@ -296,7 +550,9 @@ pub fn execute_setup_wizard_plan(
         source_binary: source_bin,
         source_trigger_template: template_apk_path,
         source_bridge_dex: bridge_dex_path,
-        source_sources_json: None,
+        source_sources_json: sources_json_path,
+        source_aura_init: aura_init_path,
+        source_kmi_manifest: kmi_manifest_path,
         randomize_package: plan.randomize_package,
         label: plan.trigger_label.clone(),
         self_heal: plan.self_heal,

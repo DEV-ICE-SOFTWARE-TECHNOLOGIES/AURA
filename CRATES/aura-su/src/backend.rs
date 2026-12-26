@@ -279,6 +279,21 @@ pub fn detect_active_slot(sys: &dyn SysEnv) -> String {
         }
     }
 
+    if let Ok(bootconfig) = sys.read_to_string(Path::new("/proc/bootconfig")) {
+        for line in bootconfig.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if key == "androidboot.slot_suffix" || key == "androidboot.slot" {
+                    let val = v.trim().trim_matches('"');
+                    if let Some(slot) = normalize_slot_value(val) {
+                        return slot;
+                    }
+                }
+            }
+        }
+    }
+
     if let Ok(out) = sys.run("getprop", &["ro.boot.slot"])
         && out.success()
         && let Some(slot) = normalize_slot_value(&out.stdout)

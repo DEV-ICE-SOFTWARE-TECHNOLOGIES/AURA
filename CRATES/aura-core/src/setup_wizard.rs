@@ -74,6 +74,7 @@ pub enum SetupInstallMode {
 pub enum SetupRootChoice {
     #[default]
     KeepCurrent,
+    AuraSu,
     Magisk,
     Kitsune,
     KernelSuLkm,
@@ -82,8 +83,9 @@ pub enum SetupRootChoice {
 }
 
 impl SetupRootChoice {
-    pub const ALL: [SetupRootChoice; 6] = [
+    pub const ALL: [SetupRootChoice; 7] = [
         SetupRootChoice::KeepCurrent,
+        SetupRootChoice::AuraSu,
         SetupRootChoice::Magisk,
         SetupRootChoice::Kitsune,
         SetupRootChoice::KernelSuLkm,
@@ -99,6 +101,7 @@ impl SetupRootChoice {
     pub const fn source_method_id(self) -> Option<&'static str> {
         match self {
             SetupRootChoice::KeepCurrent => None,
+            SetupRootChoice::AuraSu => Some("aura_su"),
             SetupRootChoice::Magisk => Some("magisk"),
             SetupRootChoice::Kitsune => Some("kitsune"),
             SetupRootChoice::KernelSuLkm => Some("ksu"),
@@ -111,6 +114,8 @@ impl SetupRootChoice {
         match (self, lang) {
             (SetupRootChoice::KeepCurrent, Language::En) => "Keep Current Root",
             (SetupRootChoice::KeepCurrent, Language::De) => "Aktuelles Root behalten",
+            (SetupRootChoice::AuraSu, Language::En) => "AURA-SU (Native GKI 2.0 · Zero-Touch)",
+            (SetupRootChoice::AuraSu, Language::De) => "AURA-SU (Nativ GKI 2.0 · Zero-Touch)",
             (SetupRootChoice::Magisk, _) => "Magisk (boot_patch)",
             (SetupRootChoice::Kitsune, _) => "Kitsune Mask (SuList)",
             (SetupRootChoice::KernelSuLkm, _) => "KernelSU (GKI LKM)",
@@ -280,6 +285,7 @@ impl SetupWizardState {
             payload_source: if offline_bundle {
                 SetupPayloadSource::OfflineBundle {
                     methods: vec![
+                        "aura_su".into(),
                         "magisk".into(),
                         "kitsune".into(),
                         "ksu".into(),
@@ -431,6 +437,16 @@ impl SetupWizardState {
                 "Root Method: Keep current root ({})",
                 self.active_root_backend
             ),
+            (SetupRootChoice::AuraSu, Language::De) => format!(
+                "Root-Methode: {} via init_boot KMI-Pool + Ed25519-Pinning ({})",
+                SetupRootChoice::AuraSu.label(lang),
+                self.payload_source.badge()
+            ),
+            (SetupRootChoice::AuraSu, Language::En) => format!(
+                "Root Method: {} via init_boot KMI pool + Ed25519 pinning ({})",
+                SetupRootChoice::AuraSu.label(lang),
+                self.payload_source.badge()
+            ),
             (choice, Language::De) => format!(
                 "Root-Methode: {} via aura-su::boot_patch ({})",
                 choice.label(lang),
@@ -486,12 +502,26 @@ mod tests {
         let mut st = SetupWizardState::preview_fixture(true, true);
         assert!(st.is_write_locked());
         assert!(st.can_select_root(SetupRootChoice::KeepCurrent));
+        assert!(!st.can_select_root(SetupRootChoice::AuraSu));
         assert!(!st.can_select_root(SetupRootChoice::Magisk));
         assert!(!st.can_select_root(SetupRootChoice::APatch));
         assert!(!st.set_root_choice(SetupRootChoice::KernelSuLkm));
         assert_eq!(st.root_choice, SetupRootChoice::KeepCurrent);
         assert!(!st.toggle_system_app());
         assert!(!st.system_app);
+    }
+
+    #[test]
+    fn aura_su_native_choice_gated_by_lock_and_bundle_presence() {
+        let mut st = SetupWizardState::preview_fixture(false, true);
+        assert!(st.can_select_root(SetupRootChoice::AuraSu));
+        assert!(st.set_root_choice(SetupRootChoice::AuraSu));
+        let lines_en = st.review_lines(Language::En);
+        assert!(lines_en.iter().any(|l| l.contains("Ed25519")));
+
+        // Locked bootloader blocks AURA-SU init_boot write
+        let locked = SetupWizardState::preview_fixture(true, true);
+        assert!(!locked.can_select_root(SetupRootChoice::AuraSu));
     }
 
     #[test]

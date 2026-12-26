@@ -21,6 +21,9 @@ pub const POST_FS_DATA_MARKER_PATH: &str = "/dev/.aura_post_fs_data";
 /// Mockable environment probe for bootloader lock state, entry stage, KMI & Zygote ticks.
 pub trait SessionProbeEnv: Send + Sync {
     fn read_proc_cmdline(&self) -> Option<String>;
+    fn read_proc_bootconfig(&self) -> Option<String> {
+        self.read_file_to_string("/proc/bootconfig")
+    }
     fn get_prop(&self, key: &str) -> Option<String>;
     fn get_env(&self, key: &str) -> Option<String>;
     fn read_boot_id(&self) -> Option<String>;
@@ -67,6 +70,7 @@ pub fn parse_proc_version_release(proc_version: &str) -> Option<String> {
 #[serde(rename_all = "snake_case")]
 pub enum LockSignalSource {
     ProcCmdline,
+    ProcBootconfig,
     SystemProperties,
     XiaomiSecurebootLockstate,
     FailClosedMissingSignals,
@@ -76,6 +80,7 @@ impl LockSignalSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ProcCmdline => "proc_cmdline",
+            Self::ProcBootconfig => "proc_bootconfig",
             Self::SystemProperties => "system_properties",
             Self::XiaomiSecurebootLockstate => "xiaomi_secureboot_lockstate",
             Self::FailClosedMissingSignals => "fail_closed_missing_signals",
@@ -289,9 +294,10 @@ impl LockedBootloaderGuard {
     /// Probe the environment and build a spoof-resistant `LockedBootloaderGuard`.
     pub fn probe(env: &dyn SessionProbeEnv) -> Self {
         let cmdline = env.read_proc_cmdline().unwrap_or_default();
-        let bootloader_state = classify_bootloader(&cmdline, env);
+        let bootconfig = env.read_proc_bootconfig().unwrap_or_default();
+        let bootloader_state = classify_bootloader(&cmdline, &bootconfig, env);
         let (late_load_detected, late_load_reason) = detect_late_load(env);
-        let in_recovery = detect_recovery(env);
+        let in_recovery = detect_recovery(&cmdline, &bootconfig, env);
 
         let session_mode = if in_recovery {
             match &bootloader_state {
@@ -475,6 +481,61 @@ fn parse_cmdline_kv(cmdline: &str) -> BTreeMap<String, String> {
     map
 }
 
+fn parse_bootconfig_kv(bootconfig: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in bootconfig.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').trim();
+            if !key.is_empty() && !val.is_empty() {
+                map.insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn kv_claims_locked(kv: &BTreeMap<String, String>) -> Option<String> {
+    let flash = kv.get("androidboot.flash.locked").map(|s| s.as_str());
+    let vboot = kv
+        .get("androidboot.verifiedbootstate")
+        .map(|s| s.to_ascii_lowercase());
+    let vbmeta = kv
+        .get("androidboot.vbmeta.device_state")
+        .map(|s| s.to_ascii_lowercase());
+    let locked = flash == Some("1")
+        || vbmeta.as_deref() == Some("locked")
+        || matches!(vboot.as_deref(), Some("green") | Some("yellow"));
+    if locked {
+        Some(vboot.unwrap_or_else(|| {
+            if flash == Some("1") {
+                "green".to_string()
+            } else {
+                "locked".to_string()
+            }
+        }))
+    } else {
+        None
+    }
+}
+
+fn kv_claims_unlocked(kv: &BTreeMap<String, String>) -> bool {
+    let flash = kv.get("androidboot.flash.locked").map(|s| s.as_str());
+    let vboot = kv
+        .get("androidboot.verifiedbootstate")
+        .map(|s| s.to_ascii_lowercase());
+    let vbmeta = kv
+        .get("androidboot.vbmeta.device_state")
+        .map(|s| s.to_ascii_lowercase());
+    flash == Some("0")
+        || vbmeta.as_deref() == Some("unlocked")
+        || vboot.as_deref() == Some("orange")
+}
+
 fn props_claim_locked(env: &dyn SessionProbeEnv) -> bool {
     let p_flash = non_empty_prop(env, "ro.boot.flash.locked");
     let p_vboot = non_empty_prop(env, "ro.boot.verifiedbootstate").map(|s| s.to_ascii_lowercase());
@@ -488,46 +549,36 @@ fn props_claim_locked(env: &dyn SessionProbeEnv) -> bool {
         || p_xiaomi.as_deref() == Some("locked")
 }
 
-fn classify_bootloader(cmdline: &str, env: &dyn SessionProbeEnv) -> BootloaderState {
-    let kv = parse_cmdline_kv(cmdline);
-    let c_flash = kv.get("androidboot.flash.locked").map(|s| s.as_str());
-    let c_vboot = kv
-        .get("androidboot.verifiedbootstate")
-        .map(|s| s.to_ascii_lowercase());
-    let c_vbmeta = kv
-        .get("androidboot.vbmeta.device_state")
-        .map(|s| s.to_ascii_lowercase());
+fn classify_bootloader(
+    cmdline: &str,
+    bootconfig: &str,
+    env: &dyn SessionProbeEnv,
+) -> BootloaderState {
+    let cmd_kv = parse_cmdline_kv(cmdline);
+    let bc_kv = parse_bootconfig_kv(bootconfig);
 
-    // Authoritative primary source: `/proc/cmdline` ALWAYS takes precedence over `getprop`.
-    let has_cmdline_locked = c_flash == Some("1")
-        || c_vbmeta.as_deref() == Some("locked")
-        || matches!(c_vboot.as_deref(), Some("green") | Some("yellow"));
-
-    if has_cmdline_locked {
-        let verified_boot_state = c_vboot.unwrap_or_else(|| {
-            if c_flash == Some("1") {
-                "green".to_string()
-            } else {
-                "locked".to_string()
-            }
-        });
+    // Strict fail-closed precedence: ANY locked signal in `/proc/cmdline` or `/proc/bootconfig`
+    // ALWAYS takes precedence over unlocked signals and over `getprop`.
+    if let Some(verified_boot_state) = kv_claims_locked(&cmd_kv) {
         return BootloaderState::Locked {
             verified_boot_state,
             source: LockSignalSource::ProcCmdline,
         };
     }
+    if let Some(verified_boot_state) = kv_claims_locked(&bc_kv) {
+        return BootloaderState::Locked {
+            verified_boot_state,
+            source: LockSignalSource::ProcBootconfig,
+        };
+    }
 
-    let has_cmdline_unlocked = c_flash == Some("0")
-        || c_vbmeta.as_deref() == Some("unlocked")
-        || c_vboot.as_deref() == Some("orange");
-
-    if has_cmdline_unlocked {
+    if kv_claims_unlocked(&cmd_kv) || kv_claims_unlocked(&bc_kv) {
         return BootloaderState::Unlocked {
             spoofed_props_detected: props_claim_locked(env),
         };
     }
 
-    // Secondary fallback only when `/proc/cmdline` carries no bootloader lock tokens.
+    // Secondary fallback only when neither `/proc/cmdline` nor `/proc/bootconfig` carries lock tokens.
     let p_flash = non_empty_prop(env, "ro.boot.flash.locked");
     let p_vboot = non_empty_prop(env, "ro.boot.verifiedbootstate").map(|s| s.to_ascii_lowercase());
     let p_vbmeta =
@@ -553,7 +604,8 @@ fn classify_bootloader(cmdline: &str, env: &dyn SessionProbeEnv) -> BootloaderSt
     }
 
     BootloaderState::UnknownFailClosed {
-        reason: "no authoritative unlocked bootloader signal in /proc/cmdline".to_string(),
+        reason: "no authoritative unlocked bootloader signal in /proc/cmdline or /proc/bootconfig"
+            .to_string(),
     }
 }
 
@@ -595,11 +647,30 @@ fn detect_late_load(env: &dyn SessionProbeEnv) -> (bool, Option<String>) {
     (false, None)
 }
 
-fn detect_recovery(env: &dyn SessionProbeEnv) -> bool {
+fn detect_recovery(cmdline: &str, bootconfig: &str, env: &dyn SessionProbeEnv) -> bool {
     let bootmode = non_empty_prop(env, "ro.bootmode").map(|s| s.to_ascii_lowercase());
     let recovery_prop =
         non_empty_prop(env, "ro.twrp.boot").or_else(|| non_empty_prop(env, "ro.orangefox.boot"));
-    bootmode.as_deref() == Some("recovery") || recovery_prop.is_some()
+    if bootmode.as_deref() == Some("recovery") || recovery_prop.is_some() {
+        return true;
+    }
+    if env
+        .get_env("AURA_RECOVERY")
+        .is_some_and(|v| v.trim() == "1")
+    {
+        return true;
+    }
+    let cmd_mode = parse_cmdline_kv(cmdline)
+        .get("androidboot.mode")
+        .map(|s| s.to_ascii_lowercase());
+    let bc_mode = parse_bootconfig_kv(bootconfig)
+        .get("androidboot.mode")
+        .map(|s| s.to_ascii_lowercase());
+    if cmd_mode.as_deref() == Some("recovery") || bc_mode.as_deref() == Some("recovery") {
+        return true;
+    }
+    (env.path_exists("/twres") || env.path_exists("/sbin/recovery"))
+        && !env.path_exists("/system/bin/app_process64")
 }
 
 /// Deterministic mock environment for zero-root CI unit and integration tests.
@@ -1012,5 +1083,93 @@ mod tests {
                 .issue_write_permit(ProtectedOperation::BootPartitionWrite)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn unlocked_proc_bootconfig_with_empty_cmdline_permits_writes() {
+        let env = MockSessionEnv::new()
+            .with_cmdline("")
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.slot_suffix = \"_b\"\nandroidboot.vbmeta.device_state = \"unlocked\"\nandroidboot.verifiedbootstate = \"orange\"\n",
+            )
+            .with_prop("ro.boot.verifiedbootstate", "orange")
+            .with_prop("ro.boot.vbmeta.device_state", "unlocked");
+        let guard = LockedBootloaderGuard::probe(&env);
+        assert!(guard.bootloader_state().is_unlocked());
+        assert!(!guard.write_guard_active());
+        assert!(
+            guard
+                .issue_write_permit(ProtectedOperation::InitBootPartitionWrite)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn locked_proc_bootconfig_overrides_spoofed_props() {
+        let env = MockSessionEnv::new()
+            .with_cmdline("")
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.verifiedbootstate = \"green\"\nandroidboot.vbmeta.device_state = \"locked\"\n",
+            )
+            .with_prop("ro.boot.verifiedbootstate", "orange")
+            .with_prop("ro.boot.flash.locked", "0");
+        let guard = LockedBootloaderGuard::probe(&env);
+        assert_eq!(
+            guard.bootloader_state(),
+            &BootloaderState::Locked {
+                verified_boot_state: "green".to_string(),
+                source: LockSignalSource::ProcBootconfig,
+            }
+        );
+        assert!(guard.write_guard_active());
+        assert!(
+            guard
+                .issue_write_permit(ProtectedOperation::InitBootPartitionWrite)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn conflicting_cmdline_unlocked_and_bootconfig_locked_fails_closed() {
+        let env = MockSessionEnv::new()
+            .with_cmdline("androidboot.flash.locked=0 androidboot.verifiedbootstate=orange")
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.verifiedbootstate = \"green\"\n",
+            );
+        let guard = LockedBootloaderGuard::probe(&env);
+        assert_eq!(
+            guard.bootloader_state(),
+            &BootloaderState::Locked {
+                verified_boot_state: "green".to_string(),
+                source: LockSignalSource::ProcBootconfig,
+            }
+        );
+        assert!(guard.write_guard_active());
+    }
+
+    #[test]
+    fn recovery_detected_via_env_or_twres_without_app_process64() {
+        let env1 = MockSessionEnv::new()
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.verifiedbootstate = \"orange\"\n",
+            )
+            .with_env("AURA_RECOVERY", "1");
+        let g1 = LockedBootloaderGuard::probe(&env1);
+        assert_eq!(g1.session_mode(), SessionMode::Recovery);
+        assert!(!g1.write_guard_active());
+
+        let env2 = MockSessionEnv::new()
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.verifiedbootstate = \"orange\"\n",
+            )
+            .with_path("/twres");
+        let g2 = LockedBootloaderGuard::probe(&env2);
+        assert_eq!(g2.session_mode(), SessionMode::Recovery);
+        assert!(!g2.write_guard_active());
     }
 }

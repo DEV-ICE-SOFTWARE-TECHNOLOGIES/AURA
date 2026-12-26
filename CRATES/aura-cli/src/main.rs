@@ -430,7 +430,9 @@ mod live_linux {
         let mut display = LiveDisplay::open(&backend_req, bridge_dex.as_deref().map(Path::new))
             .map_err(|e| e.to_string())?;
         let is_recovery = matches!(display, LiveDisplay::RecoveryDrm(_))
-            && detect_runtime_mode() == RuntimeMode::AndroidRecovery;
+            && (detect_runtime_mode() == RuntimeMode::AndroidRecovery
+                || std::env::var("AURA_RECOVERY").as_deref() == Ok("1")
+                || backend_req == "recovery");
         let rotation =
             rotation_override.unwrap_or_else(|| persisted_opts.effective_rotation(is_recovery));
         let theme = theme_override.unwrap_or(persisted_opts.theme);
@@ -1459,7 +1461,11 @@ mod live_linux {
             rt.ksu_throne_external = session.ksu_throne_external;
             rt.has_ksud = session.has_ksud;
             rt.bootloader_lock_reason = Some(session.probe.bootloader_state.summary());
-            if session.probe.session_mode == aura_su::SessionMode::TemporaryRootLockedBl {
+            if ctx == ExecutionContext::CustomRecovery
+                || session.probe.session_mode == aura_su::SessionMode::Recovery
+            {
+                rt.trust_mode = aura_core::TrustBarMode::NativeRecoveryOffline;
+            } else if session.probe.session_mode == aura_su::SessionMode::TemporaryRootLockedBl {
                 rt.trust_mode = aura_core::TrustBarMode::TempRootLockedBl;
             }
             if rt.write_guard_active {
