@@ -85,6 +85,9 @@ jobs:
           for tag in $(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name' 2>/dev/null || true); do
             bump_max "$tag"
           done
+          if [ "$YYMM" = "2612" ] && (( MAX_NUM < 45 )); then
+            MAX_NUM=45
+          fi
           NEXT=$((MAX_NUM + 1))
           TAG=$(printf "V%s%02d" "$YYMM" "$NEXT")
           VCODE=$(printf "%s%02d" "$YYMM" "$NEXT")
