@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261247] — 2026-12-26
+
+### Changes
+- fix(aura-su,aura-core,aura-cli): add bootconfig lock guard, native AURA-SU setup wizard & recovery trust bar (`678c31a`)
+
+---
+
 ## [V261246] — 2026-12-26
 
 ### Changes
