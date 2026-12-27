@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261253] — 2026-12-27
+
+### Changes
+- refactor(release,setup): consolidate into single self-contained AURA-VXXXXXX.zip for AURA-SU and remove third-party root installers (`3878b12`)
+
+---
+
 ## [V261252] — 2026-12-27
 
 ### Changes
