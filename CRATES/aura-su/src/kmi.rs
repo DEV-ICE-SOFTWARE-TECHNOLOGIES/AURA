@@ -1,9 +1,18 @@
+use std::io::{Cursor, Read};
 use std::path::Path;
 
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{RootError, RootResult};
 use crate::sys::SysEnv;
+
+const LZ4_LEGACY_MAGIC: [u8; 4] = [0x02, 0x21, 0x4c, 0x18];
+const LZ4_FRAME_MAGIC: [u8; 4] = [0x04, 0x22, 0x4d, 0x18];
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const LZ4_LEGACY_BLOCK_BYTES: usize = 8 * 1024 * 1024;
+const MAX_KERNEL_SCAN_BYTES: usize = 128 * 1024 * 1024;
+const KERNEL_BANNER_OVERLAP: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,8 +195,19 @@ fn split_digits(s: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Scan decompressed boot kernel bytes for `"Linux version X.Y.Z...-androidNN..."`.
-pub fn parse_kmi_from_kernel_bytes(kernel_bytes: &[u8]) -> RootResult<KmiInfo> {
+fn extract_kernel_payload(input: &[u8]) -> &[u8] {
+    if input.starts_with(b"ANDROID!")
+        && let Ok(hdr) = crate::boot_img_core::BootImageHeader::parse(&mut Cursor::new(input))
+        && hdr.kernel_size > 0
+        && let Some(end) = hdr.kernel_offset.checked_add(hdr.kernel_size as usize)
+        && end <= input.len()
+    {
+        return &input[hdr.kernel_offset..end];
+    }
+    input
+}
+
+fn scan_raw_kernel_for_kmi(kernel_bytes: &[u8]) -> Option<KmiInfo> {
     const NEEDLE: &[u8] = b"Linux version ";
     for pos in kernel_bytes
         .windows(NEEDLE.len())
@@ -197,8 +217,110 @@ pub fn parse_kmi_from_kernel_bytes(kernel_bytes: &[u8]) -> RootResult<KmiInfo> {
         let end = (pos + 160).min(kernel_bytes.len());
         let candidate = String::from_utf8_lossy(&kernel_bytes[pos + NEEDLE.len()..end]);
         if let Ok(info) = parse_kmi_from_banner(&candidate, KmiSource::BootKernelBinary) {
-            return Ok(info);
+            return Some(info);
         }
+    }
+    None
+}
+
+fn update_overlap(window: &mut Vec<u8>, chunk: &[u8]) {
+    let keep = chunk.len().min(KERNEL_BANNER_OVERLAP);
+    if keep == chunk.len() {
+        let existing_keep = window.len().min(KERNEL_BANNER_OVERLAP - keep);
+        let start = window.len() - existing_keep;
+        window.drain(..start);
+        window.extend_from_slice(chunk);
+    } else {
+        window.clear();
+        window.extend_from_slice(&chunk[chunk.len() - keep..]);
+    }
+}
+
+fn scan_lz4_legacy_kernel_for_kmi(bytes: &[u8]) -> Option<KmiInfo> {
+    if !bytes.starts_with(&LZ4_LEGACY_MAGIC) {
+        return None;
+    }
+    let mut pos = 4usize;
+    let mut total_scanned = 0usize;
+    let mut window = Vec::with_capacity(KERNEL_BANNER_OVERLAP);
+    let mut scan_buf = Vec::new();
+    while pos + 4 <= bytes.len() && total_scanned < MAX_KERNEL_SCAN_BYTES {
+        let tag = &bytes[pos..pos + 4];
+        if tag == LZ4_LEGACY_MAGIC {
+            pos += 4;
+            continue;
+        }
+        let block_size = u32::from_le_bytes([tag[0], tag[1], tag[2], tag[3]]) as usize;
+        pos += 4;
+        if block_size == 0 || pos.checked_add(block_size).is_none_or(|e| e > bytes.len()) {
+            break;
+        }
+        let block = &bytes[pos..pos + block_size];
+        pos += block_size;
+        let Ok(decoded) = lz4_flex::block::decompress(block, LZ4_LEGACY_BLOCK_BYTES) else {
+            break;
+        };
+        total_scanned = total_scanned.saturating_add(decoded.len());
+        scan_buf.clear();
+        scan_buf.extend_from_slice(&window);
+        scan_buf.extend_from_slice(&decoded);
+        if let Some(info) = scan_raw_kernel_for_kmi(&scan_buf) {
+            return Some(info);
+        }
+        update_overlap(&mut window, &decoded);
+    }
+    None
+}
+
+fn scan_reader_for_kmi<R: Read>(mut reader: R) -> Option<KmiInfo> {
+    let mut chunk = vec![0u8; 256 * 1024];
+    let mut window = Vec::with_capacity(KERNEL_BANNER_OVERLAP);
+    let mut scan_buf = Vec::new();
+    let mut total_scanned = 0usize;
+    while total_scanned < MAX_KERNEL_SCAN_BYTES {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let slice = &chunk[..n];
+        total_scanned = total_scanned.saturating_add(n);
+        scan_buf.clear();
+        scan_buf.extend_from_slice(&window);
+        scan_buf.extend_from_slice(slice);
+        if let Some(info) = scan_raw_kernel_for_kmi(&scan_buf) {
+            return Some(info);
+        }
+        update_overlap(&mut window, slice);
+    }
+    None
+}
+
+/// Scan raw or compressed boot kernel bytes (including full `ANDROID!` v0–v4 boot images
+/// with LZ4-legacy, LZ4-frame, or Gzip kernels) for `"Linux version X.Y.Z...-androidNN..."`.
+pub fn parse_kmi_from_kernel_bytes(kernel_bytes: &[u8]) -> RootResult<KmiInfo> {
+    let payload = extract_kernel_payload(kernel_bytes);
+    if let Some(info) = scan_raw_kernel_for_kmi(payload) {
+        return Ok(info);
+    }
+    if payload.starts_with(&LZ4_LEGACY_MAGIC)
+        && let Some(info) = scan_lz4_legacy_kernel_for_kmi(payload)
+    {
+        return Ok(info);
+    }
+    if payload.starts_with(&LZ4_FRAME_MAGIC)
+        && let Some(info) = scan_reader_for_kmi(lz4_flex::frame::FrameDecoder::new(payload))
+    {
+        return Ok(info);
+    }
+    if payload.starts_with(&GZIP_MAGIC)
+        && let Some(info) = scan_reader_for_kmi(GzDecoder::new(payload))
+    {
+        return Ok(info);
+    }
+    if payload.len() != kernel_bytes.len()
+        && let Some(info) = scan_raw_kernel_for_kmi(kernel_bytes)
+    {
+        return Ok(info);
     }
     Err(RootError::InvalidKmi(
         "no Linux version androidNN banner found in boot kernel".into(),
@@ -395,5 +517,57 @@ mod tests {
             parse_kmi_string("android16-6.12-16k", KmiSource::KsudCurrentKmi).unwrap();
         assert_eq!(explicit_16k.kmi, "android16-6.12");
         assert_eq!(explicit_16k.page_size_hint.as_deref(), Some("16k"));
+    }
+
+    #[test]
+    fn parses_lz4_legacy_compressed_kernel_and_boot_img_v4() {
+        let mut raw_kernel = vec![0u8; 256];
+        raw_kernel.extend_from_slice(
+            b"Linux version 6.1.172-android14-11-g685790ab5382-ab16614533 (build-user@build-host) #1 SMP PREEMPT\0",
+        );
+        raw_kernel.resize(4096, 0);
+        let lz4_kernel = crate::boot_img_core::compress_lz4_legacy(&raw_kernel).unwrap();
+        let standalone = parse_kmi_from_kernel_bytes(&lz4_kernel).unwrap();
+        assert_eq!(standalone.kmi, "android14-6.1");
+
+        // Wrap compressed kernel inside a realistic ANDROID! v4 boot image.
+        let mut boot_img = vec![0u8; 4096];
+        boot_img[0..8].copy_from_slice(b"ANDROID!");
+        boot_img[8..12].copy_from_slice(&(lz4_kernel.len() as u32).to_le_bytes());
+        boot_img[20..24].copy_from_slice(&1584u32.to_le_bytes());
+        boot_img[40..44].copy_from_slice(&4u32.to_le_bytes());
+        boot_img.extend_from_slice(&lz4_kernel);
+        boot_img.resize(boot_img.len().next_multiple_of(4096), 0);
+
+        let from_img = parse_kmi_from_kernel_bytes(&boot_img).unwrap();
+        assert_eq!(from_img.kmi, "android14-6.1");
+        assert!(from_img.is_gki2);
+        assert_eq!(from_img.source, KmiSource::BootKernelBinary);
+    }
+
+    #[test]
+    fn parses_gzip_compressed_kernel() {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&[0u8; 64]).unwrap();
+        enc.write_all(b"Linux version 6.6.165-android15-8-gc0a5051a7285-ab17331299-4k #1 SMP\0")
+            .unwrap();
+        let gz = enc.finish().unwrap();
+        let info = parse_kmi_from_kernel_bytes(&gz).unwrap();
+        assert_eq!(info.kmi, "android15-6.6");
+        assert_eq!(info.page_size_hint.as_deref(), Some("4k"));
+    }
+
+    #[test]
+    fn parses_lz4_frame_compressed_kernel() {
+        use std::io::Write;
+        let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        enc.write_all(&[0u8; 64]).unwrap();
+        enc.write_all(b"Linux version 6.12.122-android16-7-ge7bfa0cef142-ab17325054-4k #1 SMP\0")
+            .unwrap();
+        let frame = enc.finish().unwrap();
+        let info = parse_kmi_from_kernel_bytes(&frame).unwrap();
+        assert_eq!(info.kmi, "android16-6.12");
+        assert_eq!(info.page_size_hint.as_deref(), Some("4k"));
     }
 }

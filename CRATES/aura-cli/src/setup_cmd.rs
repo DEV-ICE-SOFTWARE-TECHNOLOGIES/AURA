@@ -141,6 +141,25 @@ pub fn execute_setup_wizard_plan(
     Option<String>,
     Vec<String>,
 ) {
+    let result = execute_setup_wizard_plan_inner(plan, ctx, write_guard_active);
+    for line in &result.4 {
+        println!("[aura-setup] {line}");
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn execute_setup_wizard_plan_inner(
+    plan: &SetupWizardPlan,
+    ctx: ExecutionContext,
+    write_guard_active: bool,
+) -> (
+    bool,
+    Vec<SetupGateStatus>,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+) {
     let mut logs = Vec::new();
     let sys = RealSys;
 
