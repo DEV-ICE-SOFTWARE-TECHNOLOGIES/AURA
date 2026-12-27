@@ -284,45 +284,59 @@ pub fn execute_dry_run_flash(
     let ib_dev = block_base.join(format!("init_boot{slot}"));
     let vb_dev = block_base.join(format!("vbmeta{slot}"));
 
-    let stock_ib = sys
-        .read_bytes(&ib_dev)
-        .map_err(|e| AvbError::Io(format!("read {}: {e}", ib_dev.display())))?;
-    let stock_vb = sys
-        .read_bytes(&vb_dev)
-        .map_err(|e| AvbError::Io(format!("read {}: {e}", vb_dev.display())))?;
-
     let mut state = load_vault_state(sys, req.state_path);
     let backup_dir = Path::new(req.backup_dir);
     sys.create_dir_all(backup_dir)
         .map_err(|e| AvbError::Io(format!("create {}: {e}", backup_dir.display())))?;
     let _ = sys.set_permissions_mode(backup_dir, 0o700);
 
-    // Preserve the original stock backup across repeated dry-run attempts on the same slot.
-    let backup = match state.backup.clone() {
-        Some(existing)
-            if existing.slot == slot
-                && sys.is_file(Path::new(&existing.init_boot_backup_path))
-                && sys.is_file(Path::new(&existing.vbmeta_backup_path)) =>
-        {
-            existing
+    // Reuse the original SHA-256-verified stock backup across repeated dry-run attempts on the
+    // same slot so re-patching always starts from clean stock images instead of patched blocks.
+    let reused_stock = state.backup.clone().and_then(|existing| {
+        if existing.slot != slot {
+            return None;
         }
-        _ => {
+        let ib_bytes = sys
+            .read_bytes(Path::new(&existing.init_boot_backup_path))
+            .ok()?;
+        let vb_bytes = sys
+            .read_bytes(Path::new(&existing.vbmeta_backup_path))
+            .ok()?;
+        if aura_pkg::sha256_hex(&ib_bytes).eq_ignore_ascii_case(&existing.init_boot_sha256)
+            && aura_pkg::sha256_hex(&vb_bytes).eq_ignore_ascii_case(&existing.vbmeta_sha256)
+        {
+            Some((existing, ib_bytes, vb_bytes))
+        } else {
+            None
+        }
+    });
+
+    let (backup, stock_ib, stock_vb) = match reused_stock {
+        Some(triple) => triple,
+        None => {
+            let ib_bytes = sys
+                .read_bytes(&ib_dev)
+                .map_err(|e| AvbError::Io(format!("read {}: {e}", ib_dev.display())))?;
+            let vb_bytes = sys
+                .read_bytes(&vb_dev)
+                .map_err(|e| AvbError::Io(format!("read {}: {e}", vb_dev.display())))?;
             let ib_bak = backup_dir.join(format!("init_boot{slot}.stock.img"));
             let vb_bak = backup_dir.join(format!("vbmeta{slot}.stock.img"));
-            let ib_sha = aura_pkg::sha256_hex(&stock_ib);
-            let vb_sha = aura_pkg::sha256_hex(&stock_vb);
-            aura_su::write_file_atomic(sys, &ib_bak, &stock_ib, 0o600)
+            let ib_sha = aura_pkg::sha256_hex(&ib_bytes);
+            let vb_sha = aura_pkg::sha256_hex(&vb_bytes);
+            aura_su::write_file_atomic(sys, &ib_bak, &ib_bytes, 0o600)
                 .map_err(|e| AvbError::Io(e.to_string()))?;
-            aura_su::write_file_atomic(sys, &vb_bak, &stock_vb, 0o600)
+            aura_su::write_file_atomic(sys, &vb_bak, &vb_bytes, 0o600)
                 .map_err(|e| AvbError::Io(e.to_string()))?;
-            VaultBackupRecord {
+            let rec = VaultBackupRecord {
                 slot: slot.clone(),
                 init_boot_backup_path: ib_bak.to_string_lossy().to_string(),
                 init_boot_sha256: ib_sha,
                 vbmeta_backup_path: vb_bak.to_string_lossy().to_string(),
                 vbmeta_sha256: vb_sha,
                 created_epoch_s: req.epoch_s,
-            }
+            };
+            (rec, ib_bytes, vb_bytes)
         }
     };
 

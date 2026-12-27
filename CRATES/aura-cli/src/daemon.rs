@@ -3291,6 +3291,10 @@ mod unix_server {
                             .apply_boot_default();
                     });
                 }
+                crate::oem_unlock_guard::spawn_vault_oem_unlock_watchdog(
+                    Arc::clone(&state),
+                    &STOP_DAEMON,
+                );
             }
             if let Some(handle) = spawn_abstract_trigger_listener(Arc::clone(&state)) {
                 active_trigger_socket = Some(state.current_auth_config().socket_name);

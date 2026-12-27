@@ -19,6 +19,8 @@ mod dev_watch;
 mod ipc_client;
 mod kiosk_runner;
 #[cfg(feature = "recovery-lite")]
+mod oem_unlock_guard;
+#[cfg(feature = "recovery-lite")]
 mod setup_cmd;
 mod su_shim;
 #[cfg(feature = "full")]
