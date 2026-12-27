@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261266] — 2026-12-27
+
+### Changes
+- feat(aura-avb): harden native AVB2 signing, 4K footer alignment, CLI, inactive-slot OTA resign, and WASM verification (`82e31f2`)
+
+---
+
 ## [V261265] — 2026-12-27
 
 ### Changes
