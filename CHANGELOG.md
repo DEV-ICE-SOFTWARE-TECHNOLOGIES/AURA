@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261268] — 2026-12-27
+
+### Changes
+- fix(aura-avb): inherit vbmeta rollback_index on init_boot, probe Android 17 persistent_data_block OEM unlock, and resolve assets KMI LKM (`6cc18b6`)
+
+---
+
 ## [V261267] — 2026-12-27
 
 ### Changes
