@@ -89,22 +89,13 @@ impl NavTab {
         NavTab::System,
     ];
 
-    /// Routes currently enabled in AURA's focused Root/SU & Modules UI.
-    /// Incomplete / secondary workstation routes remain compiled in their feature crates
-    /// and can be re-enabled here as each subsystem reaches full end-to-end readiness.
-    pub const ENABLED: [NavTab; 5] = [
-        NavTab::Overview,
-        NavTab::Rescue,
-        NavTab::Root,
-        NavTab::Modules,
-        NavTab::System,
-    ];
+    /// All 12 AURA routes enabled in the UI.
+    /// Secondary workstation routes live behind `[+] More` by default under
+    /// `WorkspaceProfile::RootEssentials` and can be surfaced via `System -> Workspace Profile`.
+    pub const ENABLED: [NavTab; 12] = Self::ALL;
 
     pub const fn is_enabled_in_ui(self) -> bool {
-        matches!(
-            self,
-            NavTab::Overview | NavTab::Rescue | NavTab::Root | NavTab::Modules | NavTab::System
-        )
+        true
     }
 
     pub fn index(self) -> usize {
@@ -227,6 +218,10 @@ pub enum UiAction {
     PaletteExecute(PaletteAction),
     CheckSelfUpdate,
     ApplySelfUpdate,
+    PostOtaRestartUi,
+    PostOtaRebootSystem,
+    PostOtaRebootRecovery,
+    PostOtaDismiss,
     OpenCloudBackup,
     SetFilesSubtab(FilesSubtab),
     SetRootSubtab(RootSubtab),
@@ -325,6 +320,7 @@ pub enum FrameOutcome {
     HardwareKillSwitch,
     CheckSelfUpdate,
     ApplySelfUpdate,
+    RelaunchUi,
     StartCloudBackup,
     ResumeCloudBackup,
     VerifyCloudBackup,
@@ -514,6 +510,11 @@ pub struct AuraApp {
     pub recovery_rotation: Option<Rotation>,
     /// Populated when a newer AURA OTA release is detected.
     pub available_update: Option<AvailableUpdateInfo>,
+    /// Post-OTA confirmation modal showing userspace + kernel/`init_boot` update status
+    /// and offering Restart UI / Reboot System / Reboot to Recovery / Later.
+    pub post_ota_prompt: PostOtaPromptState,
+    /// Animation tween for the Post-OTA modal overlay (`0.0..=1.0`).
+    pub post_ota_modal_anim: Tween,
     /// Active sub-tab in `Files` (`StorageWorlds` | `CloudBackup`).
     pub files_subtab: FilesSubtab,
     pub root_subtab: RootSubtab,
@@ -535,7 +536,55 @@ pub struct AuraApp {
     woke_from_screensaver: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PostOtaBootStatus {
+    #[default]
+    Unchanged,
+    RepatchedNeedsReboot,
+    PendingRecoveryOrManual,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PostOtaPromptState {
+    pub open: bool,
+    pub version: String,
+    pub boot_status: PostOtaBootStatus,
+    pub boot_detail: String,
+    pub staged_zip: Option<String>,
+    pub reboot_recommended: bool,
+}
+
 impl AuraApp {
+    pub fn open_post_ota_modal(
+        &mut self,
+        version: String,
+        boot_status: PostOtaBootStatus,
+        boot_detail: String,
+        staged_zip: Option<String>,
+        reboot_recommended: bool,
+    ) {
+        self.post_ota_prompt = PostOtaPromptState {
+            open: true,
+            version,
+            boot_status,
+            boot_detail,
+            staged_zip,
+            reboot_recommended,
+        };
+        self.post_ota_modal_anim
+            .restart(0.0, 1.0, 0.24, IbmCurve::ExpressiveEntrance);
+    }
+
+    pub fn dismiss_post_ota_modal(&mut self) {
+        self.post_ota_prompt.open = false;
+        self.post_ota_modal_anim.restart(
+            self.post_ota_modal_anim.value(),
+            0.0,
+            0.16,
+            IbmCurve::ProductiveStandard,
+        );
+    }
+
     pub fn new(manifest: WizardManifest, width: u32, height: u32) -> Self {
         let theme = manifest.default_theme;
         Self {
@@ -620,6 +669,8 @@ impl AuraApp {
             android_rotation: Rotation::Deg0,
             recovery_rotation: None,
             available_update: None,
+            post_ota_prompt: PostOtaPromptState::default(),
+            post_ota_modal_anim: Tween::settled(0.0),
             files_subtab: FilesSubtab::StorageWorlds,
             root_subtab: RootSubtab::Controls,
             grants_ui: GrantsUiState::default(),
@@ -1329,6 +1380,7 @@ impl AuraApp {
         changed |= self.screenshot_flash.advance(dt);
         changed |= self.onboarding.anim.advance(dt);
         changed |= self.command_palette.anim.advance(dt);
+        changed |= self.post_ota_modal_anim.advance(dt);
         changed |= self.view_transition.advance(dt);
         if self.scale_anim.advance(dt) {
             self.ui_scale = self.scale_anim.value();
@@ -1347,19 +1399,23 @@ impl AuraApp {
             self.desk_anim_phase += dt;
             let next_tick = (self.desk_anim_phase / 0.18) as u32;
             if next_tick != prev_tick {
-                let t = self.desk_anim_phase;
-                let cpu = (26.0 + (t * 1.4).sin() * 18.0 + (t * 3.1).cos() * 9.0).clamp(4.0, 96.0);
-                let watts = (14.5 + (t * 0.65).sin() * 5.8 + (t * 2.2).cos() * 1.2).max(1.2);
-                self.desk.buffer.push(crate::desk_instrument::DeskSample {
-                    cpu_pct: cpu,
-                    watts,
-                    batt_temp_c: 31.2 + (t * 0.25).sin() * 0.9,
-                    soc_temp_c: 38.8 + (t * 0.45).sin() * 2.8,
-                    net_down_kbps: (420.0 + (t * 1.7).sin() * 260.0).max(12.0),
-                    net_up_kbps: (84.0 + (t * 1.1).cos() * 48.0).max(4.0),
-                });
-                self.desk.elapsed_secs = self.desk_anim_phase as u64;
-                changed = true;
+                #[cfg(any(test, target_arch = "wasm32"))]
+                {
+                    let t = self.desk_anim_phase;
+                    let cpu =
+                        (26.0 + (t * 1.4).sin() * 18.0 + (t * 3.1).cos() * 9.0).clamp(4.0, 96.0);
+                    let watts = (14.5 + (t * 0.65).sin() * 5.8 + (t * 2.2).cos() * 1.2).max(1.2);
+                    self.desk.buffer.push(crate::desk_instrument::DeskSample {
+                        cpu_pct: cpu,
+                        watts,
+                        batt_temp_c: 31.2 + (t * 0.25).sin() * 0.9,
+                        soc_temp_c: 38.8 + (t * 0.45).sin() * 2.8,
+                        net_down_kbps: (420.0 + (t * 1.7).sin() * 260.0).max(12.0),
+                        net_up_kbps: (84.0 + (t * 1.1).cos() * 48.0).max(4.0),
+                    });
+                    self.desk.elapsed_secs = self.desk_anim_phase as u64;
+                    changed = true;
+                }
             }
         }
         changed |= self.module_indicator.advance(dt);
@@ -3027,6 +3083,30 @@ impl AuraApp {
                     }
                     .to_string(),
                 );
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::PostOtaRestartUi => {
+                self.dismiss_post_ota_modal();
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::RelaunchUi
+            }
+            UiAction::PostOtaRebootSystem => {
+                self.dismiss_post_ota_modal();
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::TriggerColdReboot {
+                    reason: "system".to_string(),
+                }
+            }
+            UiAction::PostOtaRebootRecovery => {
+                self.dismiss_post_ota_modal();
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::TriggerColdReboot {
+                    reason: "recovery".to_string(),
+                }
+            }
+            UiAction::PostOtaDismiss => {
+                self.dismiss_post_ota_modal();
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::Redraw
             }

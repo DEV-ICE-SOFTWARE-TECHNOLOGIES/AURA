@@ -473,6 +473,11 @@ pub fn render_shell_to_display_list(
         render_command_palette_modal(dl, app, pal, &mut hits);
     }
 
+    // 7e. Post-OTA Restart / Reboot / Recovery Confirmation Modal
+    if app.post_ota_modal_anim.value() > 0.01 {
+        render_post_ota_modal(dl, app, pal, &mut hits);
+    }
+
     // 8. IBM Carbon Live Volume HUD overlay (appears smoothly on Volume Up/Down in Android & Recovery)
     if app.volume_hud_anim.value() > 0.01 {
         render_volume_hud(dl, app, pal);
@@ -730,6 +735,209 @@ fn render_exit_confirm_modal(
     } else {
         dl.fill_rect(cancel_rect, alpha_scale(pal.button_secondary, k));
         dl.fill_rect(confirm_rect, alpha_scale(pal.button_danger, k));
+    }
+}
+
+fn render_post_ota_modal(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    hits: &mut Vec<(Rect, UiAction)>,
+) {
+    let m = app.metrics;
+    let s = app.strings();
+    let dp = m.dp;
+    let w = m.width as f32;
+    let h = m.height as f32;
+    let ss = app.screensaver_choreo.value();
+    let ss_alpha = (1.0 - ss * 1.15).clamp(0.0, 1.0);
+    let k = app.post_ota_modal_anim.value().clamp(0.0, 1.0) * ss_alpha;
+    if k <= 0.01 {
+        return;
+    }
+    let interactive = app.post_ota_prompt.open && !app.screensaver_active && ss < 0.25;
+    if interactive {
+        hits.push((Rect::new(0.0, 0.0, w, h), UiAction::PostOtaDismiss));
+    }
+    let scrim = Rgba::from_rgba(22, 22, 22, (0.68 * k * 255.0).round() as u8);
+    dl.fill_rect(Rect::new(0.0, 0.0, w, h), scrim);
+
+    let modal_w = (w - 32.0 * dp).min(460.0 * dp);
+    let modal_h = (340.0 * dp).round();
+    let mx = ((w - modal_w) * 0.5).round();
+    let my = ((h - modal_h) * 0.5).round() + (1.0 - k) * (20.0 * dp) + ss * (32.0 * dp);
+    let card = Rect::new(mx, my, modal_w, modal_h);
+    dl.fill_rect(card, alpha_scale(pal.layer_01, k));
+    dl.stroke_rect(card, 1.0, alpha_scale(pal.border_strong, k));
+
+    let (accent, status_text) = match app.post_ota_prompt.boot_status {
+        crate::app::PostOtaBootStatus::Unchanged => {
+            (pal.support_success, s.post_ota_boot_unchanged)
+        }
+        crate::app::PostOtaBootStatus::RepatchedNeedsReboot => {
+            (pal.support_warning, s.post_ota_boot_repatched)
+        }
+        crate::app::PostOtaBootStatus::PendingRecoveryOrManual => {
+            (pal.support_info, s.post_ota_boot_pending)
+        }
+    };
+    dl.fill_rect(
+        Rect::new(card.x, card.y, card.w, (4.0 * dp).round()),
+        alpha_scale(accent, k),
+    );
+
+    let pad = (18.0 * dp).round();
+    let cw = card.w - pad * 2.0;
+    let mut ty = card.y + pad;
+
+    dl.draw_text(
+        &format!("AURA {}", app.post_ota_prompt.version),
+        card.x + pad,
+        ty,
+        FontFace::PlexMonoRegular,
+        (11.0 * dp).round(),
+        alpha_scale(accent, k),
+    );
+    ty += 20.0 * dp;
+
+    dl.draw_text(
+        s.post_ota_title,
+        card.x + pad,
+        ty,
+        FontFace::PlexSansMedium,
+        (19.0 * dp).round(),
+        alpha_scale(pal.text_primary, k),
+    );
+    ty += 30.0 * dp;
+
+    let ok_line = truncate_to_width(
+        s.post_ota_userspace_ok,
+        FontFace::PlexSansRegular,
+        (12.0 * dp).round(),
+        cw,
+    );
+    dl.draw_text(
+        &ok_line,
+        card.x + pad,
+        ty,
+        FontFace::PlexSansRegular,
+        (12.0 * dp).round(),
+        alpha_scale(pal.text_secondary, k),
+    );
+    ty += 24.0 * dp;
+
+    let st_line = truncate_to_width(
+        status_text,
+        FontFace::PlexSansMedium,
+        (12.0 * dp).round(),
+        cw,
+    );
+    dl.draw_text(
+        &st_line,
+        card.x + pad,
+        ty,
+        FontFace::PlexSansMedium,
+        (12.0 * dp).round(),
+        alpha_scale(accent, k),
+    );
+    ty += 22.0 * dp;
+
+    if !app.post_ota_prompt.boot_detail.is_empty() {
+        let det_line = truncate_to_width(
+            &app.post_ota_prompt.boot_detail,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            cw,
+        );
+        dl.draw_text(
+            &det_line,
+            card.x + pad,
+            ty,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_helper, k),
+        );
+    }
+
+    let btn_h = (46.0 * dp).round();
+    let half_w = (card.w * 0.5).floor();
+    let row2_y = card.y + card.h - btn_h;
+    let row1_y = row2_y - btn_h;
+    let modal_clip = (0.0, h);
+
+    let r_restart = Rect::new(card.x, row1_y, half_w, btn_h);
+    let r_reboot = Rect::new(card.x + half_w, row1_y, card.w - half_w, btn_h);
+    let r_recovery = Rect::new(card.x, row2_y, half_w, btn_h);
+    let r_later = Rect::new(card.x + half_w, row2_y, card.w - half_w, btn_h);
+
+    let (reboot_bg, restart_bg) = if app.post_ota_prompt.reboot_recommended {
+        (pal.interactive, pal.button_secondary)
+    } else {
+        (pal.button_secondary, pal.interactive)
+    };
+
+    if interactive {
+        draw_carbon_button(
+            dl,
+            app,
+            r_restart,
+            s.post_ota_restart_ui_btn,
+            CarbonIcon::Rotate,
+            alpha_scale(restart_bg, k),
+            alpha_scale(pal.layer_hover, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::PostOtaRestartUi,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            r_reboot,
+            s.post_ota_reboot_system_btn,
+            CarbonIcon::Power,
+            alpha_scale(reboot_bg, k),
+            alpha_scale(ibm::BLUE_50, k),
+            alpha_scale(pal.text_on_color, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::PostOtaRebootSystem,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            r_recovery,
+            s.post_ota_reboot_recovery_btn,
+            CarbonIcon::Terminal,
+            alpha_scale(pal.layer_02, k),
+            alpha_scale(pal.layer_hover, k),
+            alpha_scale(pal.text_primary, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::PostOtaRebootRecovery,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            r_later,
+            s.post_ota_later_btn,
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.layer_selected, k),
+            alpha_scale(pal.layer_hover, k),
+            alpha_scale(pal.text_primary, k),
+            dp,
+            modal_clip,
+            hits,
+            UiAction::PostOtaDismiss,
+        );
+    } else {
+        dl.fill_rect(r_restart, alpha_scale(restart_bg, k));
+        dl.fill_rect(r_reboot, alpha_scale(reboot_bg, k));
+        dl.fill_rect(r_recovery, alpha_scale(pal.layer_02, k));
+        dl.fill_rect(r_later, alpha_scale(pal.layer_selected, k));
     }
 }
 

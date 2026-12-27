@@ -510,33 +510,21 @@ mod tests {
             assert!(!res.is_empty(), "empty results for '{q}'");
             assert_eq!(res[0].id, expected_id, "top hit mismatch for '{q}'");
         }
-        // Hidden unfinished/non-core routes & actions must never appear in the command palette.
+        // All 12 routes are now enabled in the UI; verify key secondary actions/routes appear cleanly.
         let catalog = build_command_catalog(&app);
         let ids: Vec<&str> = catalog.iter().map(|i| i.id.as_str()).collect();
-        for forbidden in [
-            "action.bypass",
-            "action.slot_b",
-            "action.ghost",
-            "action.desk",
-            "action.ro2rw",
-            "action.reboot_recovery",
+        for required in [
             "route.4",
             "route.5",
             "route.6",
-            "route.7",
-            "route.8",
-            "route.9",
-            "route.10",
+            "action.blackbox",
+            "action.webui",
         ] {
             assert!(
-                !ids.contains(&forbidden),
-                "hidden item '{forbidden}' should be omitted while disabled"
+                ids.contains(&required),
+                "expected enabled item '{required}' in command palette"
             );
         }
-        assert!(
-            !ids.iter().any(|id| id.starts_with("linux.")),
-            "linux profile entries should be omitted while disabled"
-        );
     }
 
     #[test]

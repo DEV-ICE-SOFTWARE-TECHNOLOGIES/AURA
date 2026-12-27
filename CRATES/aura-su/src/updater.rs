@@ -12,6 +12,8 @@ use crate::sys::{FsOps, SysEnv};
 use crate::takeover::{TakeoverConfig, TakeoverDaemonControl, TakeoverReport, run_takeover};
 
 pub const AURA_VERSION_PATH: &str = "/data/adb/aura/version";
+pub const AURA_BOOT_STAMP_PATH: &str = "/data/adb/aura/boot_stamp.json";
+pub const AURA_LAST_OTA_ZIP_PATH: &str = "/data/adb/aura/last-ota-update.zip";
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest";
 pub const GITHUB_RELEASES_LIST_API: &str =
@@ -74,12 +76,39 @@ pub struct UpdateApplyRequest {
     pub takeover_config: TakeoverConfig,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootUpdateStatus {
+    #[default]
+    Unchanged,
+    RepatchedNeedsReboot,
+    PendingManualOrRecovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BootComponentStamp {
+    pub version: String,
+    pub kmi: String,
+    #[serde(default)]
+    pub aura_init_sha256: Option<String>,
+    #[serde(default)]
+    pub aura_su_ko_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateApplyReport {
     pub version: String,
     pub verified_sha256: String,
     pub ed25519_verified: bool,
     pub takeover: TakeoverReport,
+    #[serde(default)]
+    pub boot_status: BootUpdateStatus,
+    #[serde(default)]
+    pub boot_detail: String,
+    #[serde(default)]
+    pub staged_ota_zip_path: Option<String>,
+    #[serde(default)]
+    pub reboot_recommended: bool,
 }
 
 /// Pluggable release transport (Pure-Rust `rustls` HTTPS in production, `MockUpdateSource` in tests).
@@ -408,6 +437,9 @@ pub fn apply_self_update(
         ed25519_verified = true;
     }
 
+    // Preserve a copy of the verified OTA ZIP for Recovery / WebFastboot if it ships boot assets.
+    let raw_zip_for_recovery = zip_bytes.clone();
+
     // Clean any stale staging files and extract safely (Zip-Slip guarded by PackageArchive::from_bytes).
     let _ = sys.remove_dir_all(&req.staging_dir);
     let _ = sys.create_dir_all(&req.staging_dir);
@@ -416,6 +448,9 @@ pub fn apply_self_update(
     let entries = archive
         .list_entries()
         .map_err(|e| format!("list update ZIP: {e}"))?;
+    let has_boot_assets = entries
+        .iter()
+        .any(|e| e == "aura-assets/aura-init" || e.starts_with("aura-assets/kmi-pool/"));
     for rel in entries {
         if rel.ends_with('/') {
             continue;
@@ -427,6 +462,17 @@ pub fn apply_self_update(
         sys.write_bytes(&dst, &data)
             .map_err(|e| format!("stage '{}': {e}", dst.display()))?;
     }
+
+    let staged_ota_zip_path = if has_boot_assets && !req.takeover_config.dry_run {
+        let dst = Path::new(AURA_LAST_OTA_ZIP_PATH);
+        if atomic_install_file(sys, dst, &raw_zip_for_recovery, 0o644).is_ok() {
+            Some(AURA_LAST_OTA_ZIP_PATH.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let mut cfg = req.takeover_config.clone();
     cfg.source_dir = req.staging_dir.clone();
@@ -468,12 +514,23 @@ pub fn apply_self_update(
             &asset.version,
             &req.takeover_config,
         )?;
+        let (boot_status, boot_detail, reboot_recommended) = evaluate_and_sync_boot_component(
+            sys,
+            &req.staging_dir,
+            &asset.version,
+            &req.takeover_config,
+            staged_ota_zip_path.as_deref(),
+        );
         let _ = sys.remove_dir_all(&req.staging_dir);
         return Ok(UpdateApplyReport {
             version: asset.version,
             verified_sha256: expected_sha,
             ed25519_verified,
             takeover,
+            boot_status,
+            boot_detail,
+            staged_ota_zip_path,
+            reboot_recommended,
         });
     }
 
@@ -484,6 +541,13 @@ pub fn apply_self_update(
         &format!("{}\n", asset.version),
     );
     let _ = sys.set_permissions_mode(Path::new(AURA_VERSION_PATH), 0o644);
+    let (boot_status, boot_detail, reboot_recommended) = evaluate_and_sync_boot_component(
+        sys,
+        &req.staging_dir,
+        &asset.version,
+        &cfg,
+        staged_ota_zip_path.as_deref(),
+    );
     let _ = sys.remove_dir_all(&req.staging_dir);
     // Ensure persistent options remain untouched across OTA updates.
     if let Some(prev_opts_raw) = existing_options
@@ -504,7 +568,223 @@ pub fn apply_self_update(
         verified_sha256: expected_sha,
         ed25519_verified,
         takeover,
+        boot_status,
+        boot_detail,
+        staged_ota_zip_path,
+        reboot_recommended,
     })
+}
+
+fn read_boot_stamp(sys: &dyn SysEnv) -> Option<BootComponentStamp> {
+    let raw = sys.read_to_string(Path::new(AURA_BOOT_STAMP_PATH)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_boot_stamp(sys: &dyn SysEnv, stamp: &BootComponentStamp) {
+    if let Ok(json) = serde_json::to_string_pretty(stamp) {
+        let _ = atomic_install_file(
+            sys,
+            Path::new(AURA_BOOT_STAMP_PATH),
+            format!("{json}\n").as_bytes(),
+            0o600,
+        );
+    }
+}
+
+/// Checks whether staged `aura-init` / `aura_su.ko` differ from `/data/adb/aura/boot_stamp.json`.
+/// Never touches any partition when `write_guard_active` is true (fail-closed) or when block
+/// devices / keys are unavailable; in those cases keeps `last-ota-update.zip` staged for Recovery.
+fn evaluate_and_sync_boot_component(
+    sys: &dyn SysEnv,
+    staging_dir: &Path,
+    new_version: &str,
+    cfg: &TakeoverConfig,
+    staged_zip: Option<&str>,
+) -> (BootUpdateStatus, String, bool) {
+    if cfg.dry_run {
+        return (
+            BootUpdateStatus::Unchanged,
+            "Dry-run: boot/init_boot untouched.".to_string(),
+            false,
+        );
+    }
+
+    let aura_su_present = sys.is_file(Path::new(crate::uapi::AURA_SU_PUBKEY_PATH))
+        || sys.is_dir(Path::new("/sys/module/aura_su"));
+    if !aura_su_present {
+        return (
+            BootUpdateStatus::Unchanged,
+            "No active AURA-SU init_boot detected; userspace-only update complete.".to_string(),
+            false,
+        );
+    }
+
+    let staged_init_path = staging_dir.join("aura-assets/aura-init");
+    let new_init_bytes = sys.read_bytes(&staged_init_path).ok();
+    let new_init_sha = new_init_bytes.as_deref().map(aura_pkg::sha256_hex);
+
+    // Match the device's KMI asset inside the staged pool (if bundled).
+    let staged_manifest_path = staging_dir.join("aura-assets/kmi-pool-manifest.json");
+    let staged_manifest = sys
+        .read_to_string(&staged_manifest_path)
+        .ok()
+        .and_then(|s| crate::kmi_pool::KmiPoolManifest::from_json(&s).ok());
+    let prev_stamp = read_boot_stamp(sys);
+    let current_kmi = prev_stamp
+        .as_ref()
+        .map(|s| s.kmi.clone())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_default();
+
+    let new_ko_sha = staged_manifest
+        .as_ref()
+        .and_then(|m| {
+            m.entries
+                .iter()
+                .find(|e| !current_kmi.is_empty() && e.kmi == current_kmi)
+        })
+        .map(|e| e.sha256.clone());
+
+    if new_init_sha.is_none() && new_ko_sha.is_none() {
+        return (
+            BootUpdateStatus::Unchanged,
+            "OTA archive contains no boot/kernel component updates.".to_string(),
+            false,
+        );
+    }
+
+    if let Some(ref prev) = prev_stamp {
+        let init_same = new_init_sha.is_none() || prev.aura_init_sha256 == new_init_sha;
+        let ko_same = new_ko_sha.is_none() || prev.aura_su_ko_sha256 == new_ko_sha;
+        if init_same && ko_same {
+            return (
+                BootUpdateStatus::Unchanged,
+                "aura-init and aura_su.ko match active boot stamp — no reboot needed.".to_string(),
+                false,
+            );
+        }
+    }
+
+    if cfg.write_guard_active {
+        return (
+            BootUpdateStatus::PendingManualOrRecovery,
+            "Bootloader locked (WriteGuard active): flash updated init_boot via WebFastboot or Recovery."
+                .to_string(),
+            true,
+        );
+    }
+
+    // Attempt safe live repatch of active-slot init_boot only when all prerequisites exist.
+    #[cfg(target_os = "linux")]
+    if let (Some(init_bytes), Some(zip_path), Some(manifest)) = (
+        new_init_bytes.as_deref(),
+        staged_zip,
+        staged_manifest.as_ref(),
+    ) && let Ok(pubkey_hex) = sys.read_to_string(Path::new(crate::uapi::AURA_SU_PUBKEY_PATH))
+    {
+        let pubkey_hex = pubkey_hex.trim().to_string();
+        let slot = crate::backend::detect_active_slot(sys);
+        let init_boot_part = format!("init_boot{slot}");
+        let boot_part = format!("boot{slot}");
+        if let (Ok(init_boot_blk), Ok(boot_blk)) = (
+            crate::boot_patch::resolve_partition_block(sys, &init_boot_part),
+            crate::boot_patch::resolve_partition_block(sys, &boot_part),
+        ) && let (Ok(init_boot_bytes), Ok(boot_bytes)) =
+            (sys.read_bytes(&init_boot_blk), sys.read_bytes(&boot_blk))
+        {
+            let guard = crate::session_guard::LockedBootloaderGuard::probe(
+                &crate::session_guard::LinuxSessionProbeEnv,
+            );
+            if let Ok(permit) = guard
+                .issue_write_permit(crate::session_guard::ProtectedOperation::BootPartitionWrite)
+            {
+                let source = crate::kmi_pool::OfflineZipLkmSource {
+                    zip_path: PathBuf::from(zip_path),
+                };
+                match crate::kmi_pool::patch_init_boot_from_kmi_pool(
+                    manifest,
+                    &source,
+                    &crate::kmi_pool::AuraSuPoolPatchParams {
+                        boot_image_bytes: &boot_bytes,
+                        init_boot_bytes: &init_boot_bytes,
+                        aura_init_bin: init_bytes,
+                        pubkey_hex: &pubkey_hex,
+                        trust_mode: crate::uapi::TrustMode::AuraFull,
+                        slot: &slot,
+                        max_output_size: Some(init_boot_bytes.len()),
+                        skip_lkm: false,
+                        hooks_enable: true,
+                        daemon_path: Some(crate::runtime_install::AURA_RUNTIME_BIN),
+                        flash_to_block: true,
+                    },
+                    Some(&permit),
+                ) {
+                    Ok((patched, _report, entry)) => {
+                        let tmp_img =
+                            PathBuf::from(format!("/data/adb/aura/.{init_boot_part}.ota.img"));
+                        if sys.write_bytes(&tmp_img, &patched).is_ok() {
+                            let target = crate::boot_patch::BootTargetInfo {
+                                method: aura_core::RootFamily::AuraSu,
+                                active_slot: slot.clone(),
+                                target_slot: slot,
+                                is_ab: true,
+                                is_inactive_slot: false,
+                                partition_kind: crate::boot_patch::PartitionKind::InitBoot,
+                                partition_name: init_boot_part.clone(),
+                                block_device: init_boot_blk,
+                                partition_size: init_boot_bytes.len() as u64,
+                                kmi: None,
+                                is_arm64: crate::boot_patch::is_arm64_arch(sys),
+                            };
+                            let flash_res = crate::boot_patch::flash_boot_image_to_block(
+                                sys, &target, &tmp_img, &patched, &permit,
+                            );
+                            let _ = sys.remove_file(&tmp_img);
+                            if flash_res.is_ok() {
+                                write_boot_stamp(
+                                    sys,
+                                    &BootComponentStamp {
+                                        version: new_version.to_string(),
+                                        kmi: entry.kmi.clone(),
+                                        aura_init_sha256: new_init_sha,
+                                        aura_su_ko_sha256: Some(entry.sha256.clone()),
+                                    },
+                                );
+                                return (
+                                    BootUpdateStatus::RepatchedNeedsReboot,
+                                    format!(
+                                        "Repatched & flashed {init_boot_part} (kmi={}, {} B). Reboot to activate.",
+                                        entry.kmi,
+                                        patched.len()
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        return (
+                            BootUpdateStatus::PendingManualOrRecovery,
+                            format!(
+                                "Boot repatch skipped ({e}); flash staged OTA ZIP via Recovery."
+                            ),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = (new_version, staged_zip);
+
+    (
+        BootUpdateStatus::PendingManualOrRecovery,
+        "Updated aura-init / aura_su.ko detected; reboot to Recovery or run Setup to flash init_boot."
+            .to_string(),
+        true,
+    )
 }
 
 fn atomic_install_file(
@@ -1077,6 +1357,134 @@ mod tests {
                 .unwrap()
                 .trim(),
             "V261299"
+        );
+        assert_eq!(report.boot_status, BootUpdateStatus::Unchanged);
+        assert!(!report.reboot_recommended);
+    }
+
+    #[test]
+    fn boot_component_sync_detects_changed_init_and_respects_write_guard() {
+        let mut zip_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file(crate::takeover::AURA_BIN_REL, opts).unwrap();
+            zw.write_all(b"\x7fELF_AURA_NEW").unwrap();
+            zw.start_file("aura-assets/aura-init", opts).unwrap();
+            zw.write_all(b"\x7fELF_INIT_V2").unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_bytes = zip_buf.into_inner();
+        let zip_sha = sha256_hex(&zip_bytes);
+        let dl_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261300/AURA-V261300.zip";
+        let sums_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261300/SHA256SUMS.txt";
+        let mut files = BTreeMap::new();
+        files.insert(
+            sums_url.to_string(),
+            format!("{zip_sha}  AURA-V261300.zip\n").into_bytes(),
+        );
+        files.insert(dl_url.to_string(), zip_bytes);
+        let source = MockUpdateSource {
+            asset: ReleaseAssetInfo {
+                version: "V261300".into(),
+                asset_name: "AURA-V261300.zip".into(),
+                download_url: dl_url.into(),
+                sha256sums_url: sums_url.into(),
+                ed25519_sig_hex: None,
+                attestation_url: None,
+                release_notes: None,
+                published_at: None,
+            },
+            files,
+        };
+
+        let matching_stamp = serde_json::to_string(&BootComponentStamp {
+            version: "V261299".into(),
+            kmi: "android14-6.1".into(),
+            aura_init_sha256: Some(sha256_hex(b"\x7fELF_INIT_V2")),
+            aura_su_ko_sha256: None,
+        })
+        .unwrap();
+
+        // 1. Matching boot stamp -> Unchanged, no reboot needed.
+        let sys_same = MockSys::new()
+            .with_dir("/data/adb/aura/bin")
+            .with_file("/data/adb/aura/bin/aura", b"OLD")
+            .with_file("/data/adb/aura/bin/su", b"OLD")
+            .with_file(crate::uapi::AURA_SU_PUBKEY_PATH, "aa".repeat(32))
+            .with_file(AURA_BOOT_STAMP_PATH, matching_stamp);
+        let req_unlocked = UpdateApplyRequest {
+            current_version: "V261299".into(),
+            expected_pubkey_hex: None,
+            staging_dir: PathBuf::from("/tmp/aura-boot-stage-1"),
+            takeover_config: TakeoverConfig {
+                current_euid: 0,
+                write_guard_active: false,
+                context: ExecutionContext::BootedAndroid,
+                ..TakeoverConfig::default()
+            },
+        };
+        let r_same = apply_self_update(
+            &sys_same,
+            &MockDaemon { gate1_ok: true },
+            &source,
+            &req_unlocked,
+        )
+        .unwrap();
+        assert_eq!(r_same.boot_status, BootUpdateStatus::Unchanged);
+        assert!(!r_same.reboot_recommended);
+        assert_eq!(
+            r_same.staged_ota_zip_path.as_deref(),
+            Some(AURA_LAST_OTA_ZIP_PATH)
+        );
+
+        // 2. Changed aura-init with locked BL WriteGuard -> PendingManualOrRecovery, zero writes.
+        let sys_locked = MockSys::new()
+            .with_dir("/data/adb/aura/bin")
+            .with_file("/data/adb/aura/bin/aura", b"OLD")
+            .with_file("/data/adb/aura/bin/su", b"OLD")
+            .with_file(crate::uapi::AURA_SU_PUBKEY_PATH, "aa".repeat(32));
+        let req_locked = UpdateApplyRequest {
+            current_version: "V261299".into(),
+            expected_pubkey_hex: None,
+            staging_dir: PathBuf::from("/tmp/aura-boot-stage-2"),
+            takeover_config: TakeoverConfig {
+                current_euid: 0,
+                write_guard_active: true,
+                context: ExecutionContext::BootedAndroid,
+                ..TakeoverConfig::default()
+            },
+        };
+        let r_locked = apply_self_update(
+            &sys_locked,
+            &MockDaemon { gate1_ok: true },
+            &source,
+            &req_locked,
+        )
+        .unwrap();
+        assert_eq!(
+            r_locked.boot_status,
+            BootUpdateStatus::PendingManualOrRecovery
+        );
+        assert!(r_locked.reboot_recommended);
+        assert!(r_locked.boot_detail.contains("WriteGuard"));
+
+        // 3. Unlocked AURA-SU with no live block nodes -> PendingManualOrRecovery + staged ZIP.
+        let r_noblock = apply_self_update(
+            &sys_locked,
+            &MockDaemon { gate1_ok: true },
+            &source,
+            &req_unlocked,
+        )
+        .unwrap();
+        assert_eq!(
+            r_noblock.boot_status,
+            BootUpdateStatus::PendingManualOrRecovery
+        );
+        assert!(r_noblock.reboot_recommended);
+        assert_eq!(
+            r_noblock.staged_ota_zip_path.as_deref(),
+            Some(AURA_LAST_OTA_ZIP_PATH)
         );
     }
 }

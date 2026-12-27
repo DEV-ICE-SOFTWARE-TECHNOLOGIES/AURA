@@ -41,7 +41,10 @@ pub mod tune_ui;
 pub mod typography;
 pub mod vault_ui;
 
-pub use app::{AuraApp, AvailableUpdateInfo, FrameOutcome, NavTab, UiAction};
+pub use app::{
+    AuraApp, AvailableUpdateInfo, FrameOutcome, NavTab, PostOtaBootStatus, PostOtaPromptState,
+    UiAction,
+};
 pub use audio::{AudioSettings, SAMPLE_RATE, SoundCategory, SoundCue, synthesize_cue_pcm16_le};
 pub use automation::{
     AutomationAction, AutomationConfig, AutomationRule, AutomationTrigger,

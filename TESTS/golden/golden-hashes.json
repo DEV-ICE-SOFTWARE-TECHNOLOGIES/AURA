@@ -4,7 +4,7 @@
   "height": 960,
   "entries": {
     "command_palette_g100_de": {
-      "sha256": "27d00efa336fb05db8a08c3a0c3870aede2e520a232166ac1f0e7733eb4cd686",
+      "sha256": "b9f92bbd9a1a8a95513c4e041b1eabc681524b618c029f26e382d9867f17d9c3",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -15,7 +15,7 @@
       ]
     },
     "command_palette_g100_en": {
-      "sha256": "750e7558ddcb7ed50c2cf3c866b8d4d9d5b05f710748a2b22f93e2516b5c230c",
+      "sha256": "1e4616ea320e2b3e4e85077d67f2728114e8f262ece66f5bd34db4484e793a5e",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -26,7 +26,7 @@
       ]
     },
     "command_palette_white_de": {
-      "sha256": "d751e84581a603954b868543fd1f00d3381942139e740b89042ccc9fab122a4a",
+      "sha256": "2883d6279a4002c5c3ef2c25f6ecde4bfa64b45ba87360e0e7edfe65c96f415a",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -37,7 +37,7 @@
       ]
     },
     "command_palette_white_en": {
-      "sha256": "c86ad24b821a9471515f769b4d41aed18505ef7f56ae47bb75ae9c1a050c5e14",
+      "sha256": "f389a9ba3b0d4ca18a42d29f0778d691739d85df812d3668ba1da3f414c15eab",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -224,7 +224,7 @@
       ]
     },
     "sidenav_open_g100_de": {
-      "sha256": "24a80867797eff659fd86200354f40b8512f9bbdc6cd8e606d10df1226a57799",
+      "sha256": "6095b2add618d42e8453e041d37f45bdbb7d5e530f193a4e265bfe6e814bec87",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -235,7 +235,7 @@
       ]
     },
     "sidenav_open_g100_en": {
-      "sha256": "ed4be8b0a1c36a7b03ea8266382480854e666712a3b9043a12d172f6c45d7ace",
+      "sha256": "8cac0dc9cf8a7517126e943047c20055c330b68988c085daf7e8577e8c909ab8",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -246,7 +246,7 @@
       ]
     },
     "sidenav_open_white_de": {
-      "sha256": "8793c18f1bc9ba296287e558398dc4b6f3b3a576f983d78e01507885dae0d6cc",
+      "sha256": "6b12ecd6a6cff16571fb549cabd58a8ef731063555f31ed49f57f3718c645520",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -257,7 +257,7 @@
       ]
     },
     "sidenav_open_white_en": {
-      "sha256": "848f9ae89132e8ae7ef53e1864316a7670ad523592cd6ea97c42c0c693530ddb",
+      "sha256": "ee7588e869e6b5fdd4ba7b874fd8c54fb5d259dffed22463c0a18ce9e0c7ee34",
       "width": 540,
       "height": 960,
       "mean_rgba": [

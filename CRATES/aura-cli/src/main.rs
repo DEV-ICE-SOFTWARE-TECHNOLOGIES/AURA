@@ -535,6 +535,9 @@ mod live_linux {
 
         let mut dirty = true;
         let mut last_tick = Instant::now();
+        let mut last_desk_sample = Instant::now();
+        let mut pending_post_exit_relaunch = false;
+        let mut pending_post_exit_reboot: Option<String> = None;
         let mut fps_start = Instant::now();
         let mut fps_frames: u32 = 0;
         let mut fps_logged = false;
@@ -592,9 +595,27 @@ mod live_linux {
                                 let (new_schema, new_rt) = load_live_root_state(exec_ctx);
                                 app.set_root_schema(new_schema);
                                 app.set_runtime_state(new_rt);
+                                let modal_boot = match report.boot_status {
+                                    aura_su::BootUpdateStatus::Unchanged => {
+                                        aura_core::PostOtaBootStatus::Unchanged
+                                    }
+                                    aura_su::BootUpdateStatus::RepatchedNeedsReboot => {
+                                        aura_core::PostOtaBootStatus::RepatchedNeedsReboot
+                                    }
+                                    aura_su::BootUpdateStatus::PendingManualOrRecovery => {
+                                        aura_core::PostOtaBootStatus::PendingRecoveryOrManual
+                                    }
+                                };
+                                app.open_post_ota_modal(
+                                    report.version.clone(),
+                                    modal_boot,
+                                    report.boot_detail.clone(),
+                                    report.staged_ota_zip_path.clone(),
+                                    report.reboot_recommended,
+                                );
                                 app.status_banner = Some(format!(
-                                    "OTA update installed -> {} (options preserved)",
-                                    report.version
+                                    "OTA update installed -> {} ({:?})",
+                                    report.version, report.boot_status
                                 ));
                             }
                             Err(err) => {
@@ -1044,7 +1065,26 @@ mod live_linux {
                             }
                         }
                     }
+                    FrameOutcome::RelaunchUi => {
+                        pending_post_exit_relaunch = true;
+                        EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                        break;
+                    }
                     FrameOutcome::TriggerColdReboot { reason } => {
+                        if reason == "recovery" || reason == "system" {
+                            if reason == "recovery"
+                                && Path::new(aura_su::AURA_LAST_OTA_ZIP_PATH).is_file()
+                                && Path::new("/sdcard/Download").is_dir()
+                            {
+                                let _ = std::fs::copy(
+                                    aura_su::AURA_LAST_OTA_ZIP_PATH,
+                                    "/sdcard/Download/AURA-OTA.zip",
+                                );
+                            }
+                            pending_post_exit_reboot = Some(reason);
+                            EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                            break;
+                        }
                         app.status_banner = Some(format!(
                             "Cold reboot requested ({reason}) — use `reboot {reason}` if you intentionally want to end Temporary Root."
                         ));
@@ -1323,6 +1363,16 @@ mod live_linux {
             }
 
             let now = Instant::now();
+            if app.active_tab == aura_core::NavTab::DeskInstrument
+                && !app.screensaver_active
+                && now.duration_since(last_desk_sample) >= Duration::from_millis(500)
+            {
+                last_desk_sample = now;
+                let sample = aura_platform::desk_daemon::sample_live_desk_telemetry();
+                app.desk.buffer.push(sample);
+                app.desk.elapsed_secs = app.desk.elapsed_secs.saturating_add(1);
+                dirty = true;
+            }
             let elapsed = now.duration_since(last_tick);
             if animating {
                 if elapsed >= frame_budget || dirty {
@@ -1403,6 +1453,47 @@ mod live_linux {
         input.release_grabs();
         drop(input);
         drop(display);
+
+        if let Some(reason) = pending_post_exit_reboot {
+            let reboot_args: &[&str] = if reason == "recovery" {
+                &["recovery"]
+            } else {
+                &[]
+            };
+            let svc_args: Vec<&str> = if reason == "recovery" {
+                vec!["power", "reboot", "recovery"]
+            } else {
+                vec!["power", "reboot"]
+            };
+            let ok = std::process::Command::new("svc")
+                .args(&svc_args)
+                .status()
+                .is_ok_and(|s| s.success())
+                || std::process::Command::new("/system/bin/reboot")
+                    .args(reboot_args)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                || std::process::Command::new("reboot")
+                    .args(reboot_args)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if !ok {
+                return Err(format!("reboot ({reason}) command failed"));
+            }
+            return Ok(());
+        }
+
+        if pending_post_exit_relaunch {
+            use std::os::unix::process::CommandExt;
+            let bin = if Path::new(aura_su::AURA_RUNTIME_BIN).is_file() {
+                std::path::PathBuf::from(aura_su::AURA_RUNTIME_BIN)
+            } else {
+                std::env::current_exe()
+                    .unwrap_or_else(|_| std::path::PathBuf::from(aura_su::AURA_RUNTIME_BIN))
+            };
+            let err = std::process::Command::new(&bin).arg("run").exec();
+            return Err(format!("relaunch {} failed: {err}", bin.display()));
+        }
 
         println!("AURA exited cleanly.");
         Ok(())
@@ -5265,6 +5356,18 @@ mod suite_cmds {
                         "Updated AURA -> {} (SHA-256 verified: {})",
                         report.version, report.verified_sha256
                     );
+                    println!("Boot status: {:?}", report.boot_status);
+                    if !report.boot_detail.is_empty() {
+                        println!("Boot detail: {}", report.boot_detail);
+                    }
+                    if let Some(ref zp) = report.staged_ota_zip_path {
+                        println!("Staged OTA ZIP: {zp}");
+                    }
+                    if report.reboot_recommended {
+                        println!(
+                            "Action recommended: reboot system (if init_boot was repatched) or reboot to Recovery to flash the staged OTA ZIP."
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -5311,7 +5414,7 @@ mod suite_cmds {
             let client = ipc_client::IpcClient::new(PathBuf::from(&socket_path));
             if client.ping().is_err() {
                 let exe = std::env::current_exe()
-                    .unwrap_or_else(|_| PathBuf::from(aura_su::AURA_RUNTIME_BIN));
+                    .unwrap_or_else(|_| std::path::PathBuf::from(aura_su::AURA_RUNTIME_BIN));
                 let _ = std::process::Command::new(exe)
                     .args([
                         "daemon",

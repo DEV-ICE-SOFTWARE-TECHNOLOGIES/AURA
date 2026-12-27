@@ -233,7 +233,8 @@ pub use uapi_netlink::{
 };
 #[cfg(feature = "full")]
 pub use updater::{
-    AURA_VERSION_PATH, GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_LIST_API, GithubReleaseSource,
+    AURA_BOOT_STAMP_PATH, AURA_LAST_OTA_ZIP_PATH, AURA_VERSION_PATH, BootComponentStamp,
+    BootUpdateStatus, GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_LIST_API, GithubReleaseSource,
     ReleaseAssetInfo, UpdateApplyReport, UpdateApplyRequest, UpdateChannel, UpdateCheckResult,
     UpdateSource, apply_self_update, check_for_update, detect_installed_aura_version,
     is_newer_version, parse_sha256sums,
