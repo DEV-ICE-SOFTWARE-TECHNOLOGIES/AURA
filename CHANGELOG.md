@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261260] — 2026-12-27
+
+### Changes
+- fix(ui): wire all 12 workspace routes end-to-end to live aurad backends (`da70069`)
+
+---
+
 ## [V261259] — 2026-12-27
 
 ### Changes
