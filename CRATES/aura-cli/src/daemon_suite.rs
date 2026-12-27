@@ -1435,7 +1435,7 @@ impl SuiteDaemonState {
         let (
             bootloader_locked,
             verified_boot_state,
-            _slot,
+            slot,
             _device,
             boot_id,
             selinux_enforcing,
@@ -1462,6 +1462,31 @@ impl SuiteDaemonState {
                 crate::daemon::now_epoch_s(),
             )
             .ok()
+            .map(|mut st| {
+                if st.stage != aura_avb::VaultSetupStage::VaultLockedYellow {
+                    let active_slot = st.slot.as_deref().unwrap_or(&slot);
+                    let vb_path =
+                        Path::new("/dev/block/by-name").join(format!("vbmeta{active_slot}"));
+                    if let Ok(vb_bytes) = std::fs::read(&vb_path) {
+                        let reported = probe_boot_vbmeta_digests(&vb_bytes);
+                        if let Some(ref mut detail) = st.last_prelock {
+                            aura_avb::apply_boot_digest_check(detail, &vb_bytes, &reported);
+                            if !detail.all_passed {
+                                if st.stage == aura_avb::VaultSetupStage::DryRunVerified {
+                                    st.stage = aura_avb::VaultSetupStage::DryRunFlashed;
+                                    st.dry_run_boot_id = None;
+                                }
+                                let _ = aura_avb::save_vault_state_atomic(
+                                    &aura_su::RealSys,
+                                    state_path,
+                                    &st,
+                                );
+                            }
+                        }
+                    }
+                }
+                st
+            })
         } else {
             None
         };
@@ -1501,6 +1526,28 @@ impl SuiteDaemonState {
             "detail": detail,
         }))
     }
+}
+
+/// Reads `ro.boot.vbmeta.<part>.digest` for every `HashDescriptor` embedded in `vbmeta_bytes`
+/// without doing any partition block I/O.
+#[cfg(feature = "recovery-lite")]
+pub(crate) fn probe_boot_vbmeta_digests(vbmeta_bytes: &[u8]) -> Vec<(String, String)> {
+    let Ok(parsed) = aura_avb::parse_vbmeta(vbmeta_bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for desc in parsed.descriptors {
+        if let aura_avb::AvbDescriptor::Hash(h) = desc {
+            let prop = format!("ro.boot.vbmeta.{}.digest", h.partition_name);
+            if let Ok(o) = std::process::Command::new("getprop").arg(&prop).output() {
+                let val = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !val.is_empty() {
+                    out.push((h.partition_name, val));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Probes whether OEM Unlocking is enabled on Android 10–17:

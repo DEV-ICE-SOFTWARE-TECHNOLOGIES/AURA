@@ -659,20 +659,34 @@
         }
         throw new Error("No WebFastboot interface (0xFF/0x42/0x03) found");
       }
-      async sendCmd(cmd) {
-        const bytes = new TextEncoder().encode(cmd);
-        await this.device.transferOut(this.epOut, bytes);
+      async disconnect() {
+        if (this.device) {
+          try { await this.device.close(); } catch (_) {}
+          this.device = null;
+          this.epIn = null;
+          this.epOut = null;
+        }
+      }
+      async readResponse() {
         while (true) {
           const res = await this.device.transferIn(this.epIn, 64);
           const text = new TextDecoder().decode(res.data);
           const tag = text.slice(0, 4);
           const payload = text.slice(4);
-          if (tag === "INFO") { wpLog("[fastboot] " + payload); continue; }
+          if (tag === "INFO") {
+            wpLog("[fastboot] " + payload);
+            continue;
+          }
           if (tag === "OKAY") return { ok: true, data: payload };
           if (tag === "DATA") return { ok: true, dataLen: parseInt(payload, 16) };
           if (tag === "FAIL") throw new Error("fastboot FAIL: " + payload);
           throw new Error("unexpected fastboot frame: " + text);
         }
+      }
+      async sendCmd(cmd) {
+        const bytes = new TextEncoder().encode(cmd);
+        await this.device.transferOut(this.epOut, bytes);
+        return await this.readResponse();
       }
       async getVar(name) { return (await this.sendCmd("getvar:" + name)).data.trim(); }
       async fetchPartition(part) {
@@ -695,7 +709,7 @@
         for (let off = 0; off < bytes.byteLength; off += step) {
           await this.device.transferOut(this.epOut, bytes.subarray(off, Math.min(off + step, bytes.byteLength)));
         }
-        await this.device.transferIn(this.epIn, 64);
+        await this.readResponse();
         return await this.sendCmd("flash:" + part);
       }
     }
@@ -894,6 +908,8 @@
     let avbHandoffManifest = null;
     let avbWasmSummary = null;
     let avbEncryptedVaultBytes = null;
+    let avbKeyFlashed = false;
+    let avbWaitingBootloader = false;
 
     function applyAvbLang(lang) {
       avbLang = lang === "de" ? "de" : "en";
@@ -902,7 +918,11 @@
       $("btnAvbAutoSync").textContent = t.connectSync;
       $("btnAvbDownloadBackup").textContent = t.backupSave;
       $("avbBackupConfirmLabel").textContent = t.backupConfirm;
-      $("btnAvbAutoRelock").textContent = t.relockBtn;
+      $("btnAvbAutoRelock").textContent = avbKeyFlashed
+        ? t.relockFinishLock
+        : avbWaitingBootloader
+          ? t.relockConnectFastboot
+          : t.relockBtn;
       $("avbRedWarnText").textContent = t.redWarn;
       $("avbConfirmDeviceBanner").textContent = t.confirmDevice;
       $("btnAvbReimport").textContent = t.reimportBtn;
@@ -925,9 +945,20 @@
       const banner = $("avbGateBanner");
       if (res.canLock) {
         banner.style.borderLeftColor = "#42be65";
-        banner.textContent = `${t.readyTitle} · ${avbHandoffManifest.device} ${avbHandoffManifest.slot} · pkmd ${avbHandoffManifest.key_fingerprint_sha256.slice(0, 16)}...`;
+        if (avbKeyFlashed) {
+          banner.textContent = t.waitingReloadBanner;
+          $("btnAvbAutoRelock").textContent = t.relockFinishLock;
+          $("avbStep4").textContent = "Click to Lock";
+        } else if (avbWaitingBootloader) {
+          banner.textContent = t.waitingBootloaderBanner;
+          $("btnAvbAutoRelock").textContent = t.relockConnectFastboot;
+          $("avbStep4").textContent = "Click for Fastboot";
+        } else {
+          banner.textContent = `${t.readyTitle} · ${avbHandoffManifest.device} ${avbHandoffManifest.slot} · pkmd ${avbHandoffManifest.key_fingerprint_sha256.slice(0, 16)}...`;
+          $("btnAvbAutoRelock").textContent = t.relockBtn;
+          $("avbStep4").textContent = "Ready to Lock";
+        }
         $("btnAvbAutoRelock").disabled = false;
-        $("avbStep4").textContent = "Ready to Lock";
       } else {
         banner.style.borderLeftColor = "#da1e28";
         banner.textContent = `${t.blockedTitle} ${res.reasons.join(" | ")}`;
@@ -983,6 +1014,8 @@
         avbWasmSummary = summary;
         avbPkmdBytes = parsed.pkmdBytes;
         avbEncryptedVaultBytes = parsed.encryptedVaultBytes;
+        avbKeyFlashed = false;
+        avbWaitingBootloader = false;
 
         $("avbStep1").textContent = `${parsed.manifest.device} ${parsed.manifest.slot}`;
         $("avbStep2").textContent = parsed.manifest.dry_run_verified ? "Verified OK" : "Pending Test";
@@ -1014,7 +1047,10 @@
         return;
       }
       try {
-        await runAutoRelockSequence({
+        const t = VAULT_I18N[avbLang];
+        const phase = adb ? "reboot_adb" : avbKeyFlashed ? "lock" : "flash_key";
+        const res = await runAutoRelockSequence({
+          phase,
           adbRebootBootloader: adb
             ? async () => {
                 avbLog("[adb] Rebooting to bootloader...");
@@ -1024,15 +1060,37 @@
             : null,
           connectFastboot: async () => {
             if (!fbClient.device) {
-              avbLog("[fastboot] Waiting for bootloader USB handle (0xFF/0x42/0x03)...");
+              avbLog("[fastboot] Connecting bootloader USB handle (0xFF/0x42/0x03)...");
               await fbClient.connect();
             }
           },
           sendCmd: (cmd) => fbClient.sendCmd(cmd),
           flashPartition: (part, bytes) => fbClient.flashPartition(part, bytes),
+          rebootBootloader: async () => {
+            avbLog("[fastboot] Reloading bootloader to load avb_custom_key...");
+            await fbClient.sendCmd("reboot-bootloader");
+            await fbClient.disconnect();
+          },
           pkmdBytes: avbPkmdBytes,
           onProgress: (step) => avbLog(`[relock] step=${step}`),
         });
+        if (res.step === "waiting_bootloader") {
+          avbWaitingBootloader = true;
+          $("avbGateBanner").style.borderLeftColor = "#f1c21b";
+          $("avbGateBanner").textContent = t.waitingBootloaderBanner;
+          $("btnAvbAutoRelock").textContent = t.relockConnectFastboot;
+          $("avbStep4").textContent = "Click for Fastboot";
+          return;
+        }
+        if (res.step === "waiting_bootloader_reload") {
+          avbKeyFlashed = true;
+          avbWaitingBootloader = false;
+          $("avbGateBanner").style.borderLeftColor = "#f1c21b";
+          $("avbGateBanner").textContent = t.waitingReloadBanner;
+          $("btnAvbAutoRelock").textContent = t.relockFinishLock;
+          $("avbStep4").textContent = "Click to Lock";
+          return;
+        }
         $("avbConfirmDeviceBanner").style.display = "block";
         $("avbStep4").textContent = "Confirm on Device";
       } catch (e) {

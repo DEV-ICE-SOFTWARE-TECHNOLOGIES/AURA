@@ -625,7 +625,7 @@ pub fn build_signed_vbmeta(
     header[56..64].copy_from_slice(&(sig_len as u64).to_be_bytes());
     header[64..72].copy_from_slice(&(pub_key_offset as u64).to_be_bytes());
     header[72..80].copy_from_slice(&(pub_key_size as u64).to_be_bytes());
-    header[80..88].copy_from_slice(&0u64.to_be_bytes()); // pub_key_metadata_offset
+    header[80..88].copy_from_slice(&((pub_key_offset + pub_key_size) as u64).to_be_bytes()); // pub_key_metadata_offset
     header[88..96].copy_from_slice(&0u64.to_be_bytes()); // pub_key_metadata_size
     header[96..104].copy_from_slice(&0u64.to_be_bytes()); // descriptors_offset
     header[104..112].copy_from_slice(&(desc_size as u64).to_be_bytes());
@@ -661,7 +661,11 @@ pub fn build_signed_vbmeta(
     auth_block[hash_bytes.len()..hash_bytes.len() + sig_bytes.len()].copy_from_slice(&sig_bytes);
 
     let raw_len = AVB_HEADER_SIZE + auth_size + aux_size;
-    let final_len = align_up(raw_len, 4096).max(opts.min_size);
+    let final_len = if opts.min_size == 0 {
+        raw_len
+    } else {
+        align_up(raw_len, 4096).max(opts.min_size)
+    };
     let mut out = vec![0u8; final_len];
     out[..AVB_HEADER_SIZE].copy_from_slice(&header);
     out[AVB_HEADER_SIZE..AVB_HEADER_SIZE + auth_size].copy_from_slice(&auth_block);

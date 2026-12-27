@@ -773,7 +773,7 @@ fn cmd_prelock_check(args: &[String]) -> Result<(), String> {
             } => (true, verified_boot_state.to_ascii_lowercase()),
             aura_su::BootloaderState::UnknownFailClosed { .. } => (false, String::new()),
         };
-        let st = execute_prelock_check(
+        let mut st = execute_prelock_check(
             &RealSys,
             &state_path,
             &block_dir,
@@ -787,6 +787,24 @@ fn cmd_prelock_check(args: &[String]) -> Result<(), String> {
             now_epoch_s(),
         )
         .map_err(|e| e.to_string())?;
+        if st.stage != VaultSetupStage::VaultLockedYellow {
+            let active_slot = st.slot.as_deref().unwrap_or("_b");
+            let vb_path = Path::new(&block_dir).join(format!("vbmeta{active_slot}"));
+            if let Ok(vb_bytes) = std::fs::read(&vb_path) {
+                let reported = crate::daemon_suite::probe_boot_vbmeta_digests(&vb_bytes);
+                if let Some(ref mut detail) = st.last_prelock {
+                    aura_avb::apply_boot_digest_check(detail, &vb_bytes, &reported);
+                    if !detail.all_passed {
+                        if st.stage == VaultSetupStage::DryRunVerified {
+                            st.stage = VaultSetupStage::DryRunFlashed;
+                            st.dry_run_boot_id = None;
+                        }
+                        aura_avb::save_vault_state_atomic(&RealSys, &state_path, &st)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?

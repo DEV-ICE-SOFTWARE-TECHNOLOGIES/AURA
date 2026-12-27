@@ -86,7 +86,7 @@ pub use state::{
 };
 pub use state::{
     VAULT_BACKUP_DIR, VAULT_PKMD_PATH, VAULT_STATE_PATH, VaultBackupRecord, VaultPersistedState,
-    VaultPrelockCheckDetail, VaultSetupStage, evaluate_prelock_check,
+    VaultPrelockCheckDetail, VaultSetupStage, apply_boot_digest_check, evaluate_prelock_check,
 };
 pub use vault::{
     VAULT_KEYS_PATH, VAULT_MAGIC, VaultArgon2Params, VaultKeyBundle, decrypt_vault_bundle,
@@ -102,6 +102,6 @@ pub use vbmeta::{
     parse_vbmeta, rebuild_vbmeta_updating_partition,
 };
 pub use verify::{
-    ChainVerificationReport, VerificationCheck, verify_lock_set, verify_lock_set_with_budget,
-    verify_partition_footer, verify_vbmeta_signature,
+    ChainVerificationReport, VerificationCheck, check_vbmeta_boot_digests, verify_lock_set,
+    verify_lock_set_with_budget, verify_partition_footer, verify_vbmeta_signature,
 };

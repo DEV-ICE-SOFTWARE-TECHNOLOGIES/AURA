@@ -11,6 +11,12 @@ export const VAULT_I18N = {
     backupSave: "Download encrypted vault-keys.enc backup",
     backupConfirm: "I have safely stored the encrypted key backup (AURAVLT1).",
     relockBtn: "4. Start 1-Click AVB Yellow Relock",
+    relockConnectFastboot: "4b. Connect Fastboot & Flash avb_custom_key",
+    relockFinishLock: "4c. Connect Reloaded Bootloader & Lock",
+    waitingBootloaderBanner:
+      "Device rebooting to Bootloader — once in Fastboot Mode, click here to connect USB & flash avb_custom_key.",
+    waitingReloadBanner:
+      "Custom AVB key flashed & bootloader reloading — once back in Fastboot Mode, click once more to lock (flashing lock).",
     redWarn:
       "WARNING: `fastboot flashing lock` performs a FACTORY RESET (/data wipe). NEVER disable 'OEM Unlocking' in Developer Options.",
     confirmDevice:
@@ -32,6 +38,12 @@ export const VAULT_I18N = {
     backupSave: "Verschlüsseltes vault-keys.enc Backup herunterladen",
     backupConfirm: "Ich habe das verschlüsselte Key-Backup (AURAVLT1) sicher gespeichert.",
     relockBtn: "4. 1-Klick AVB Yellow Relock starten",
+    relockConnectFastboot: "4b. Fastboot verbinden & avb_custom_key flashen",
+    relockFinishLock: "4c. Neu geladenen Bootloader verbinden & sperren",
+    waitingBootloaderBanner:
+      "Gerät startet in den Bootloader neu — sobald es im Fastboot-Modus ist, hier klicken, um USB zu verbinden & avb_custom_key zu flashen.",
+    waitingReloadBanner:
+      "Custom-AVB-Key geflasht & Bootloader lädt neu — sobald es wieder im Fastboot-Modus ist, noch einmal klicken zum Sperren (flashing lock).",
     redWarn:
       "WARNUNG: `fastboot flashing lock` führt einen FACTORY RESET (/data Wipe) durch. 'OEM-Entsperrung' in den Entwickleroptionen NIEMALS ausschalten.",
     confirmDevice:
@@ -134,28 +146,51 @@ export async function runAutoRelockSequence({
   connectFastboot,
   sendCmd,
   flashPartition,
+  rebootBootloader = null,
   pkmdBytes,
+  phase = "full",
   onProgress = () => {},
 }) {
   if (!pkmdBytes || pkmdBytes.byteLength < 8) {
     throw new Error("Missing verified avb_pkmd.bin bytes");
   }
-  if (typeof adbRebootBootloader === "function") {
-    onProgress("adb_reboot_bootloader");
-    await adbRebootBootloader();
+  if (phase === "full" || phase === "reboot_adb") {
+    if (typeof adbRebootBootloader === "function") {
+      onProgress("adb_reboot_bootloader");
+      await adbRebootBootloader();
+    }
+    if (phase === "reboot_adb") {
+      return { ok: true, step: "waiting_bootloader" };
+    }
   }
-  onProgress("connect_fastboot");
-  await connectFastboot();
+  if (phase === "full" || phase === "flash_key") {
+    onProgress("connect_fastboot");
+    await connectFastboot();
 
-  onProgress("erase_avb_custom_key");
-  await sendCmd("erase:avb_custom_key");
+    onProgress("erase_avb_custom_key");
+    await sendCmd("erase:avb_custom_key");
 
-  onProgress("flash_avb_custom_key");
-  await flashPartition("avb_custom_key", pkmdBytes);
+    onProgress("flash_avb_custom_key");
+    await flashPartition("avb_custom_key", pkmdBytes);
 
-  onProgress("flashing_lock");
-  await sendCmd("flashing lock");
+    if (typeof rebootBootloader === "function") {
+      onProgress("reboot_bootloader");
+      await rebootBootloader();
+    }
+    if (phase === "flash_key") {
+      return { ok: true, step: "waiting_bootloader_reload" };
+    }
+  }
+  if (phase === "full" || phase === "lock") {
+    if (phase === "lock") {
+      onProgress("connect_fastboot");
+      await connectFastboot();
+    }
+    onProgress("flashing_lock");
+    await sendCmd("flashing lock");
 
-  onProgress("confirm_on_device");
-  return { ok: true, step: "confirm_on_device" };
+    onProgress("confirm_on_device");
+    return { ok: true, step: "confirm_on_device" };
+  }
+  throw new Error(`Unsupported relock phase: ${phase}`);
 }

@@ -60,6 +60,10 @@ pub struct VaultBackupRecord {
     pub created_epoch_s: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Result of post-reboot pre-lock verification (`prelock-check`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultPrelockCheckDetail {
@@ -70,6 +74,8 @@ pub struct VaultPrelockCheckDetail {
     pub oem_unlock_allowed: bool,
     pub vbmeta_key_matched: bool,
     pub vbmeta_flags_zero: bool,
+    #[serde(default = "default_true")]
+    pub slot_digests_matched: bool,
     pub all_passed: bool,
     pub reasons: Vec<String>,
 }
@@ -175,8 +181,40 @@ pub fn evaluate_prelock_check(
         oem_unlock_allowed,
         vbmeta_key_matched,
         vbmeta_flags_zero,
+        slot_digests_matched: true,
         all_passed,
         reasons,
+    }
+}
+
+/// Applies the zero-I/O bootloader digest cross-check (`ro.boot.vbmeta.<part>.digest`)
+/// to an existing [`VaultPrelockCheckDetail`]. Any mismatch fails the pre-lock gate.
+pub fn apply_boot_digest_check(
+    detail: &mut VaultPrelockCheckDetail,
+    vbmeta_bytes: &[u8],
+    reported_digests: &[(String, String)],
+) {
+    match crate::verify::check_vbmeta_boot_digests(vbmeta_bytes, reported_digests) {
+        Ok(mismatches) if !mismatches.is_empty() => {
+            detail.slot_digests_matched = false;
+            detail.all_passed = false;
+            for msg in mismatches {
+                if !detail.reasons.contains(&msg) {
+                    detail.reasons.push(msg);
+                }
+            }
+        }
+        Ok(_) => {
+            detail.slot_digests_matched = true;
+        }
+        Err(e) => {
+            let msg = format!("vbmeta digest cross-check failed: {e}");
+            detail.slot_digests_matched = false;
+            detail.all_passed = false;
+            if !detail.reasons.contains(&msg) {
+                detail.reasons.push(msg);
+            }
+        }
     }
 }
 

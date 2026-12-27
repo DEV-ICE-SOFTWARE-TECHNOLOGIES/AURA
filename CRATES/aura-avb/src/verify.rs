@@ -263,6 +263,36 @@ pub fn verify_lock_set_with_budget(
     }
 }
 
+/// Compares bootloader-reported `ro.boot.vbmeta.<part>.digest` hex values (if provided)
+/// against every `HashDescriptor` embedded in `vbmeta_bytes`. Returns mismatch descriptions
+/// (empty = all reported partitions match `vbmeta`).
+pub fn check_vbmeta_boot_digests(
+    vbmeta_bytes: &[u8],
+    reported_digests: &[(String, String)],
+) -> AvbResult<Vec<String>> {
+    let parsed = parse_vbmeta(vbmeta_bytes)?;
+    let mut mismatches = Vec::new();
+    for desc in &parsed.descriptors {
+        if let AvbDescriptor::Hash(h) = desc
+            && let Some((_, actual_raw)) = reported_digests
+                .iter()
+                .find(|(part, dig)| part == &h.partition_name && !dig.trim().is_empty())
+        {
+            let expected: String = h.digest.iter().map(|b| format!("{b:02x}")).collect();
+            let actual = actual_raw.trim().to_ascii_lowercase();
+            if actual != expected {
+                let exp_short = &expected[..expected.len().min(16)];
+                let act_short = &actual[..actual.len().min(16)];
+                mismatches.push(format!(
+                    "{} digest mismatch (vbmeta={exp_short}, booted={act_short}) — restore stock {} or re-sign before locking",
+                    h.partition_name, h.partition_name
+                ));
+            }
+        }
+    }
+    Ok(mismatches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +503,33 @@ mod tests {
             libavb_modpow_f4_verify(&pkmd, &parsed.signature_bytes, expected_hash.as_slice());
             verify_vbmeta_signature(&vb, Some(&pkmd)).unwrap();
         }
+    }
+
+    #[test]
+    fn check_vbmeta_boot_digests_accepts_match_and_flags_vendor_boot_mismatch() {
+        let kp = AvbKeyPair::generate_with_seed(2048, [0xC3u8; 32]).unwrap();
+        let vb = build_signed_vbmeta(
+            &[AvbDescriptor::Hash(HashDescriptor {
+                image_size: 4096,
+                hash_algorithm: "sha256".into(),
+                flags: 0,
+                partition_name: "vendor_boot".into(),
+                salt: vec![0x01; 32],
+                digest: vec![0xAB; 32],
+            })],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            &VbMetaBuildOptions::default(),
+        )
+        .unwrap();
+
+        let matched = vec![("vendor_boot".to_string(), "ab".repeat(32))];
+        assert!(check_vbmeta_boot_digests(&vb, &matched).unwrap().is_empty());
+
+        let mismatched = vec![("vendor_boot".to_string(), "cd".repeat(32))];
+        let errs = check_vbmeta_boot_digests(&vb, &mismatched).unwrap();
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].contains("vendor_boot"));
+        assert!(errs[0].contains("mismatch"));
     }
 }

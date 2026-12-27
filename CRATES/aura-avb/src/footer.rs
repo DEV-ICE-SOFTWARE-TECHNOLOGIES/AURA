@@ -106,7 +106,7 @@ pub fn append_signed_avb_hash_footer(
             rollback_index,
             rollback_index_location: 0,
             release_string: "aura-avb 1.0".to_string(),
-            min_size: 4096,
+            min_size: 0,
             required_libavb_version_minor: 0,
         },
     )?;
@@ -274,5 +274,10 @@ mod tests {
         let parsed = parse_avb_footer(&img).unwrap();
         assert_eq!(parsed.original_image_size, 5000);
         assert_eq!(parsed.vbmeta_offset, 8192);
+        assert_eq!(
+            parsed.vbmeta_size,
+            256 + parsed.vbmeta.header.authentication_data_block_size
+                + parsed.vbmeta.header.auxiliary_data_block_size
+        );
     }
 }

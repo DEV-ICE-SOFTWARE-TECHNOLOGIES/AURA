@@ -101,14 +101,14 @@ impl DefaultGuiLauncher {
         // HyperOS 4 late-load safety: ensure SurfaceFlinger is alive before binding AuraBridge.dex.
         wait_for_surfaceflinger_ready(2500);
 
-        let bin = std::env::current_exe().unwrap_or_else(|_| {
-            let runtime_bin = PathBuf::from(aura_su::AURA_RUNTIME_BIN);
-            if runtime_bin.is_file() {
-                runtime_bin
-            } else {
-                PathBuf::from(format!("{AURA_MODULE_DIR}/system/bin/aura"))
-            }
-        });
+        let runtime_bin = PathBuf::from(aura_su::AURA_RUNTIME_BIN);
+        let bin = if runtime_bin.is_file() {
+            runtime_bin
+        } else if let Ok(exe) = std::env::current_exe() {
+            exe
+        } else {
+            PathBuf::from(format!("{AURA_MODULE_DIR}/system/bin/aura"))
+        };
 
         let mut cmd = Command::new(&bin);
         cmd.args(args)
