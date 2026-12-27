@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261276] — 2026-12-27
+
+### Changes
+- fix(aura-su-lkm,aura-cli): harden kernel stealth and default StrictZeroTouch for banking/medical apps (`c29017f`)
+- fix(webflash): await WebUSB ADB connect directly in Vault auto-sync (`b0223e3`)
+
+---
+
 ## [V261275] — 2026-12-27
 
 ### Changes
