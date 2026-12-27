@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261250] — 2026-12-27
+
+### Changes
+- fix(su,ui): treat native AURA-SU as default sole manager without takeover prompt (`35cda58`)
+- fix(su,tune): detect native AURA-SU, auto-apply Stage 1 tuning with live ZSTD-ZRAM, and drop /data/local/tmp poll spam (`e7f2aa1`)
+
+---
+
 ## [V261249] — 2026-12-27
 
 ### Changes
