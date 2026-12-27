@@ -2,6 +2,15 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261261] — 2026-12-27
+
+### Changes
+- fix(registry): remove obsolete AURA runtime entry from Online Hub and enforce module/ROM-only catalog (`b943a06`)
+- feat(aura-core): make dashboard and status tiles interactive with touch-to-expand and drill-down (`5452900`)
+- feat(aura-su): add interactive 120Hz root permission prompts with zero-touch protection (`7bca203`)
+
+---
+
 ## [V261260] — 2026-12-27
 
 ### Changes
