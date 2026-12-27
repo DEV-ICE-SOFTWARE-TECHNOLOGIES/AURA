@@ -43,6 +43,7 @@ pub mod suite_ui;
 pub mod telemetry;
 pub mod terminal_ui;
 pub mod theme;
+pub mod tiles;
 pub mod tune_ui;
 pub mod typography;
 pub mod vault_ui;
@@ -145,6 +146,7 @@ pub use suite_ui::{
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use terminal_ui::{TermRowUi, TermSpanUi, TerminalUiState, extra_key_bytes};
 pub use theme::{Palette, Rgba, ThemeId, ibm};
+pub use tiles::TileExpandState;
 pub use tune_ui::{TuneProfileUi, TuneUiState, TuneUiStatus, cycle_optional_profile};
 pub use typography::{FontFace, embedded_font_bytes};
 pub use vault_ui::{VaultKeyMode, VaultOtaStage, VaultUiState};

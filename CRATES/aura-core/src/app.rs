@@ -48,6 +48,7 @@ use crate::suite_ui::{
 use crate::telemetry::DeviceTelemetry;
 use crate::terminal_ui::{TerminalUiState, extra_key_bytes};
 use crate::theme::{Palette, ThemeId, ibm};
+use crate::tiles::TileExpandState;
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
 use crate::vault_ui::VaultUiState;
 use tiny_skia::Pixmap;
@@ -319,6 +320,13 @@ pub enum UiAction {
     SubmitSuPromptDecision {
         request_id: u64,
         decision: SuPromptDecisionUi,
+    },
+    ToggleTileExpand(String),
+    DrillDown {
+        tab: NavTab,
+        root_subtab: Option<RootSubtab>,
+        slots_subtab: Option<usize>,
+        files_subtab: Option<FilesSubtab>,
     },
 }
 
@@ -628,6 +636,7 @@ pub struct AuraApp {
     pub tune_ui: TuneUiState,
     pub vault_ui: VaultUiState,
     pub su_prompt_ui: SuPromptUiState,
+    pub tiles: TileExpandState,
     pub terminal_ui: TerminalUiState,
     pub files_ui: FilesUiState,
     pub linux_ui: LinuxUiState,
@@ -791,6 +800,7 @@ impl AuraApp {
             tune_ui: TuneUiState::default(),
             vault_ui: VaultUiState::default(),
             su_prompt_ui: SuPromptUiState::default(),
+            tiles: TileExpandState::default(),
             terminal_ui: TerminalUiState::default(),
             files_ui: FilesUiState::default(),
             linux_ui: LinuxUiState::default(),
@@ -1208,6 +1218,7 @@ impl AuraApp {
             || self.module_indicator.is_active()
             || self.inspector_transition.is_active()
             || self.storage_fill.is_active()
+            || self.tiles.is_animating()
             || self.scroll.is_moving()
             || !self.pulses.is_empty()
     }
@@ -1503,6 +1514,9 @@ impl AuraApp {
         changed |= self.onboarding.anim.advance(dt);
         changed |= self.command_palette.anim.advance(dt);
         changed |= self.post_ota_modal_anim.advance(dt);
+        changed |= self
+            .tiles
+            .tick(dt, self.nav_animation == NavAnimationMode::Instant);
         changed |= self.view_transition.advance(dt);
         if self.scale_anim.advance(dt) {
             self.ui_scale = self.scale_anim.value();
@@ -3778,6 +3792,56 @@ impl AuraApp {
                     decision,
                 }
             }
+            UiAction::ToggleTileExpand(id) => {
+                let instant = self.nav_animation == NavAnimationMode::Instant;
+                self.tiles.toggle(&id, instant);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::DrillDown {
+                tab,
+                root_subtab,
+                slots_subtab,
+                files_subtab,
+            } => {
+                if let Some(rs) = root_subtab {
+                    self.root_subtab = rs;
+                }
+                if let Some(ss) = slots_subtab {
+                    self.slots_subtab = ss;
+                }
+                if let Some(fs) = files_subtab {
+                    self.files_subtab = fs;
+                }
+                if tab == NavTab::Root && self.root_requires_manager_takeover() {
+                    self.request_su_manager_modal();
+                    return FrameOutcome::Redraw;
+                }
+                self.switch_tab(tab);
+                self.emit_sound(SoundCue::NavForward);
+                match tab {
+                    NavTab::Terminal if !self.terminal_ui.active => FrameOutcome::TermSpawn {
+                        session_id: self.terminal_ui.session_id.clone(),
+                        cols: self.terminal_ui.cols,
+                        rows: self.terminal_ui.rows,
+                        init_cmd: None,
+                    },
+                    NavTab::Files if !self.files_ui.live_loaded => FrameOutcome::FsList {
+                        uri: self.files_ui.current_uri.clone(),
+                    },
+                    NavTab::Linux if !self.linux_ui.probed => FrameOutcome::LinuxProbe,
+                    NavTab::SecurityAndHardware if !self.security_hw_ui.live_probed => {
+                        FrameOutcome::SentinelRefresh
+                    }
+                    NavTab::SlotsAndStorage if !self.slots_ui.live_probed => {
+                        FrameOutcome::SlotsRefresh
+                    }
+                    NavTab::RecoveryAndSeamless if !self.recovery_tools_ui.live_probed => {
+                        FrameOutcome::RecoveryToolsProbe
+                    }
+                    _ => FrameOutcome::Redraw,
+                }
+            }
         }
     }
 
@@ -4620,5 +4684,30 @@ size_mb = 45
         let out = app.handle_event(InputEvent::KeyPress(KeyCode::Back));
         assert_eq!(out, FrameOutcome::Redraw);
         assert!(app.exit_confirm_open);
+    }
+
+    #[test]
+    fn interactive_tile_ignores_scroll_drag_and_expands_on_tap() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 540, 960);
+        let _ = app.render_display_list();
+        let (rect, _) = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| matches!(a, UiAction::ToggleTileExpand(id) if id == "ov_tile_0"))
+            .expect("ov_tile_0 hit region")
+            .clone();
+        let cx = (rect.x + rect.w * 0.5) as i32;
+        let cy = (rect.y + rect.h * 0.5) as i32;
+
+        // Dragging vertically (scroll gesture) must NOT expand tile.
+        app.handle_event(InputEvent::TouchDown { x: cx, y: cy });
+        app.handle_event(InputEvent::TouchMove { x: cx, y: cy - 80 });
+        app.handle_event(InputEvent::TouchUp { x: cx, y: cy - 80 });
+        assert!(!app.tiles.is_expanded("ov_tile_0"));
+
+        // Clean tap expands tile cleanly.
+        app.handle_event(InputEvent::TouchDown { x: cx, y: cy });
+        app.handle_event(InputEvent::TouchUp { x: cx, y: cy });
+        assert!(app.tiles.is_expanded("ov_tile_0"));
     }
 }

@@ -19,6 +19,7 @@ use crate::capability::{
 use crate::cloud_backup::{BackupUiMode, BackupWizardStep, CloudBackupPreset, FilesSubtab};
 use crate::command_palette::{QUICK_FILTER_CHIPS, search_commands};
 use crate::display_list::DisplayList;
+use crate::grants_ui::RootSubtab;
 use crate::haptics::{HapticCategory, HapticStrength};
 use crate::i18n::Language;
 use crate::icons::{CarbonIcon, draw_hamburger_morph, draw_icon};
@@ -5895,14 +5896,24 @@ fn render_slots_and_storage(
                 alpha_scale(pal.text_primary, ss_alpha),
             );
             let badge = if is_active { "ACTIVE" } else { "INACTIVE" };
+            let skey = if title.contains("_a") {
+                "slot_a"
+            } else {
+                "slot_b"
+            };
+            let sexp = app.tiles.is_expanded(skey);
             dl.draw_text(
-                badge,
-                rect.x + rect.w - 80.0 * dp,
+                &format!("{badge} {}", if sexp { "▴" } else { "▾" }),
+                rect.x + rect.w - 94.0 * dp,
                 rect.y + 14.0 * dp,
                 FontFace::PlexMonoRegular,
                 (10.0 * dp).round(),
                 alpha_scale(accent, ss_alpha),
             );
+            hits.push((
+                clip_rect(rect, clip),
+                UiAction::ToggleTileExpand(skey.into()),
+            ));
             let mut ly = rect.y + 40.0 * dp;
             for line in lines {
                 dl.draw_text(
@@ -6339,11 +6350,161 @@ fn render_overview(
                 sub_sz,
                 alpha_scale(pal.text_secondary, tk),
             );
+            // Interactive IBM Carbon affordance: Drill-Down (→) or Expandable (▾/▴)
+            let tile_action = match idx {
+                2 => Some((
+                    "→",
+                    UiAction::DrillDown {
+                        tab: NavTab::Root,
+                        root_subtab: Some(RootSubtab::Controls),
+                        slots_subtab: None,
+                        files_subtab: None,
+                    },
+                )),
+                4 => Some((
+                    "→",
+                    UiAction::DrillDown {
+                        tab: NavTab::DeskInstrument,
+                        root_subtab: None,
+                        slots_subtab: None,
+                        files_subtab: None,
+                    },
+                )),
+                5 => Some((
+                    "→",
+                    UiAction::DrillDown {
+                        tab: NavTab::Modules,
+                        root_subtab: None,
+                        slots_subtab: None,
+                        files_subtab: None,
+                    },
+                )),
+                6 => Some((
+                    "→",
+                    UiAction::DrillDown {
+                        tab: NavTab::Files,
+                        root_subtab: None,
+                        slots_subtab: None,
+                        files_subtab: Some(FilesSubtab::StorageWorlds),
+                    },
+                )),
+                _ => {
+                    let key = format!("ov_tile_{idx}");
+                    let exp = app.tiles.is_expanded(&key);
+                    Some((if exp { "▴" } else { "▾" }, UiAction::ToggleTileExpand(key)))
+                }
+            };
+            if let Some((glyph, act)) = tile_action {
+                dl.draw_text(
+                    glyph,
+                    rect.x + rect.w - ip - (12.0 * dp),
+                    rect.y + rect.h - (22.0 * dp),
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    alpha_scale(pal.link_primary, tk),
+                );
+                hits.push((clip_rect(rect, clip), act));
+            }
         }
     }
 
     let rows = metrics_data.len().div_ceil(cols);
-    y += rows as f32 * (tile_h + gap) + 16.0 * dp;
+    y += rows as f32 * (tile_h + gap) + 8.0 * dp;
+
+    // Inline expanded detail drawer for any expanded Overview telemetry tile
+    let expanded_ov = [0usize, 1, 3, 7]
+        .into_iter()
+        .find(|i| app.tiles.is_expanded(&format!("ov_tile_{i}")));
+    if let Some(ei) = expanded_ov {
+        let key = format!("ov_tile_{ei}");
+        let p = app.tiles.progress(&key);
+        let eh = ((52.0 * dp) * p).round().max(1.0);
+        let er = Rect::new(x0, y, cw, eh);
+        if ss_alpha > 0.01 && p > 0.1 && is_visible(er, clip) {
+            dl.fill_rect(er, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(er, 1.0, alpha_scale(pal.link_primary, ss_alpha));
+            dl.fill_rect(
+                Rect::new(er.x, er.y, (3.0 * dp).round(), er.h),
+                alpha_scale(pal.link_primary, ss_alpha),
+            );
+            let detail = match ei {
+                0 => format!("ABI {} · {} · Codename {}", t.abi, t.model, t.codename),
+                1 => format!(
+                    "Android {} · API {} · {}",
+                    t.android_version, t.api_level, t.runtime_env
+                ),
+                3 => format!(
+                    "{}×{} @ {} Hz · {}° · Scale {:.0}%",
+                    m.width,
+                    m.height,
+                    t.refresh_hz,
+                    app.rotation.degrees(),
+                    app.ui_scale * 100.0
+                ),
+                _ => format!(
+                    "Kernel {} · AURA {}",
+                    t.kernel_release,
+                    crate::aura_build_version()
+                ),
+            };
+            dl.draw_text(
+                &truncate_to_width(
+                    &detail,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    cw - 28.0 * dp,
+                ),
+                er.x + 12.0 * dp,
+                er.y + (eh * 0.5 - 6.0 * dp).max(4.0),
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+        }
+        y += eh + 8.0 * dp;
+    }
+
+    // Compact 1-row quick-launch drill-down strip
+    if ss_alpha > 0.01 {
+        let qitems = [
+            ("Grants", NavTab::Root, Some(RootSubtab::Grants)),
+            ("Tune", NavTab::Root, Some(RootSubtab::Tune)),
+            ("Term", NavTab::Terminal, None),
+            ("Linux", NavTab::Linux, None),
+            ("Files", NavTab::Files, None),
+            ("Vault", NavTab::Root, Some(RootSubtab::Vault)),
+            ("Desk", NavTab::DeskInstrument, None),
+        ];
+        let qgap = (3.0 * dp).round();
+        let qw = ((cw - qgap * (qitems.len() as f32 - 1.0)) / qitems.len() as f32).floor();
+        let qh = (30.0 * dp).round();
+        for (qi, (lbl, tab, rs)) in qitems.into_iter().enumerate() {
+            let qr = Rect::new(x0 + qi as f32 * (qw + qgap), y, qw, qh);
+            if is_visible(qr, clip) {
+                dl.fill_rect(qr, alpha_scale(card_bg, ss_alpha));
+                dl.stroke_rect(qr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                let lw = measure_text(lbl, FontFace::PlexMonoRegular, (9.0 * dp).round());
+                dl.draw_text(
+                    lbl,
+                    qr.x + ((qr.w - lw) * 0.5).max(2.0),
+                    qr.y + 9.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (9.0 * dp).round(),
+                    alpha_scale(pal.link_primary, ss_alpha),
+                );
+                hits.push((
+                    clip_rect(qr, clip),
+                    UiAction::DrillDown {
+                        tab,
+                        root_subtab: rs,
+                        slots_subtab: None,
+                        files_subtab: None,
+                    },
+                ));
+            }
+        }
+        y += qh + 10.0 * dp;
+    }
 
     // Animated Data Partition Utilization Bar (glides smoothly downward & fades out)
     let (bar_slide, bar_fade) = part_curve(ss, 4);
@@ -6393,6 +6554,15 @@ fn render_overview(
             Rect::new(track.x, track.y, track.w * anim_pct, track.h),
             alpha_scale(pal.interactive, bar_k),
         );
+        hits.push((
+            clip_rect(bar_tile, clip),
+            UiAction::DrillDown {
+                tab: NavTab::Files,
+                root_subtab: None,
+                slots_subtab: None,
+                files_subtab: Some(FilesSubtab::StorageWorlds),
+            },
+        ));
     }
     y += bar_tile.h + 20.0 * dp;
 
@@ -12280,6 +12450,19 @@ fn render_system(
             FontFace::PlexSansMedium,
             (14.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let d_exp = app.tiles.is_expanded("sys_daemon");
+        hits.push((
+            clip_rect(daemon_rect, clip),
+            UiAction::ToggleTileExpand("sys_daemon".into()),
+        ));
+        dl.draw_text(
+            if d_exp { "▴" } else { "▾" },
+            daemon_rect.x + daemon_rect.w - 22.0 * dp,
+            daemon_rect.y + 40.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.0 * dp).round(),
+            alpha_scale(pal.link_primary, ss_alpha),
         );
         let daemon_sub = if rt.aura_version.is_empty() {
             format!(

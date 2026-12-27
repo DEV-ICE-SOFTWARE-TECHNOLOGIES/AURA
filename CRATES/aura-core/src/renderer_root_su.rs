@@ -684,8 +684,47 @@ pub(crate) fn render_root_tune(
             (9.5 * dp).round(),
             alpha_scale(pal.text_secondary, ss_alpha),
         );
+        let t_exp = app.tiles.is_expanded("tune_nodes");
+        dl.draw_text(
+            if t_exp { "▴" } else { "▾" },
+            scard.x + scard.w - 22.0 * dp,
+            scard.y + 56.0 * dp,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.link_primary, ss_alpha),
+        );
+        hits.push((
+            clip_rect(scard, clip),
+            UiAction::ToggleTileExpand("tune_nodes".into()),
+        ));
     }
     y += status_h + 12.0 * dp;
+    if app.tiles.is_expanded("tune_nodes") && ss_alpha > 0.01 {
+        let bh = (56.0 * dp).round();
+        let br = Rect::new(x0, y, cw, bh);
+        if is_visible(br, clip) {
+            dl.fill_rect(br, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(br, 1.0, alpha_scale(pal.link_primary, ss_alpha));
+            let line = format!(
+                "Matched {}/{} · Skipped {} · Failed {} · RAM {} MB",
+                st.matched_nodes, st.total_nodes, st.skipped_nodes, st.failed_nodes, st.ram_mb
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &line,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    cw - 28.0 * dp,
+                ),
+                br.x + 12.0 * dp,
+                br.y + 20.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+        }
+        y += bh + 10.0 * dp;
+    }
 
     // 2. 2x2 Profile Selector Grid
     let gap = (6.0 * dp).round();
