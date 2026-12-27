@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261259] — 2026-12-27
+
+### Changes
+- feat(core,su,cli): unlock all 12 workspace routes, add kernel init_boot OTA sync, live Desk sampling, and Post-OTA restart/reboot/recovery modal (`b78a60c`)
+
+---
+
 ## [V261258] — 2026-12-27
 
 ### Changes
