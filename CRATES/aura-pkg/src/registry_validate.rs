@@ -3,12 +3,22 @@
 //! Enforces strict HTTPS URLs, valid SHA-256 / Ed25519 hex digests, exclusion of legacy
 //! AROMA/ANI packages, and consistency between `registry.json` and `registry.tsv`.
 
-use aura_core::registry::{is_excluded_legacy_project, parse_registry_tsv};
+use aura_core::registry::{
+    is_excluded_legacy_project, is_excluded_runtime_self_entry, parse_registry_tsv,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const ALLOWED_HUB_TEMPLATES: &[&str] =
-    &["runtime", "module", "mod", "rom", "kernel", "system-tool"];
+pub const ALLOWED_HUB_TEMPLATES: &[&str] = &[
+    "module",
+    "mod",
+    "rom",
+    "gapps",
+    "ittk",
+    "linux",
+    "kernel",
+    "system-tool",
+];
 
 #[derive(Debug, Error)]
 pub enum RegistryValidationError {
@@ -191,6 +201,12 @@ pub fn validate_registry_pair(
                 "legacy AROMA/ANI project '{repo}' is not permitted in AURA Online Hub"
             )));
         }
+        if is_excluded_runtime_self_entry(repo, &entry.template, &entry.zip_name) {
+            return Err(RegistryValidationError::Schema(format!(
+                "AURA runtime entry '{repo}' ('{}') is not permitted in Online Hub — AURA updates via its built-in Self-Updater",
+                entry.zip_name
+            )));
+        }
         if entry.name.trim().is_empty() || entry.tag.trim().is_empty() {
             return Err(RegistryValidationError::Schema(format!(
                 "repo '{repo}' has empty name or tag"
@@ -277,7 +293,55 @@ mod tests {
         let report = validate_registry_pair(json, tsv).unwrap();
         assert!(report.valid);
         assert_eq!(report.json_count, report.tsv_count);
-        assert!(report.json_count >= 1);
+        for repo in &report.repos {
+            assert!(!is_excluded_runtime_self_entry(repo, "", ""));
+        }
+    }
+
+    #[test]
+    fn rejects_aura_runtime_self_entry_and_allows_empty_registry() {
+        let empty_json = r#"{
+            "schema_version": 1,
+            "generated_at": "2026-12-27T00:00:00Z",
+            "count": 0,
+            "projects": []
+        }"#;
+        let empty_tsv = "# AURA Registry v1\n";
+        let ok = validate_registry_pair(empty_json, empty_tsv).unwrap();
+        assert!(ok.valid);
+        assert_eq!(ok.json_count, 0);
+
+        let runtime_tpl = r#"{
+            "schema_version": 1,
+            "generated_at": "2026-12-27T00:00:00Z",
+            "count": 1,
+            "projects": [{
+                "repo": "dev/custom-runtime",
+                "name": "Custom Runtime",
+                "template": "runtime",
+                "tag": "V1",
+                "zip_name": "custom.zip",
+                "download_url": "https://example.com/custom.zip",
+                "sha256_url": "https://example.com/SHA256SUMS.txt"
+            }]
+        }"#;
+        assert!(validate_registry_pair(runtime_tpl, "").is_err());
+
+        let self_repo = r#"{
+            "schema_version": 1,
+            "generated_at": "2026-12-27T00:00:00Z",
+            "count": 1,
+            "projects": [{
+                "repo": "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA",
+                "name": "AURA",
+                "template": "module",
+                "tag": "V261201",
+                "zip_name": "AURA-V261201.zip",
+                "download_url": "https://example.com/AURA-V261201.zip",
+                "sha256_url": "https://example.com/SHA256SUMS.txt"
+            }]
+        }"#;
+        assert!(validate_registry_pair(self_repo, "").is_err());
     }
 
     #[test]

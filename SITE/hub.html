@@ -78,9 +78,12 @@
     <div class="hub-toolbar">
       <div class="hub-filters" id="hubFilters">
         <button type="button" class="hub-filter-btn active" data-filter="all">ALL</button>
-        <button type="button" class="hub-filter-btn" data-filter="runtime">RUNTIME</button>
         <button type="button" class="hub-filter-btn" data-filter="module">MODULE</button>
+        <button type="button" class="hub-filter-btn" data-filter="mod">MOD</button>
         <button type="button" class="hub-filter-btn" data-filter="rom">ROM</button>
+        <button type="button" class="hub-filter-btn" data-filter="gapps">GAPPS</button>
+        <button type="button" class="hub-filter-btn" data-filter="ittk">ITTK</button>
+        <button type="button" class="hub-filter-btn" data-filter="linux">LINUX</button>
         <button type="button" class="hub-filter-btn" data-filter="system-tool">SYSTEM-TOOL</button>
       </div>
       <input type="search" id="hubSearch" class="hub-search" placeholder="Search projects, repos, topics..." aria-label="Search Online Hub" />
@@ -136,9 +139,16 @@
         return hay.split(/[^a-z0-9_-]+/).some((t) => t === "ani" || t.startsWith("ani-") || t.startsWith("ani_"));
       }
 
+      function isExcludedRuntimeSelf(p) {
+        const repo = String(p.repo || "").trim().toLowerCase();
+        const tpl = String(p.template || "").trim().toLowerCase();
+        const zn = String(p.zip_name || "").trim().toLowerCase();
+        return repo === "dev-ice-software-technologies/aura" || tpl === "runtime" || (zn.startsWith("aura-v") && zn.endsWith(".zip"));
+      }
+
       function render() {
         const q = (searchEl.value || "").trim().toLowerCase();
-        const auraOnly = allProjects.filter((p) => !isExcludedLegacy(p));
+        const auraOnly = allProjects.filter((p) => !isExcludedLegacy(p) && !isExcludedRuntimeSelf(p));
         const filtered = auraOnly.filter((p) => {
           if (activeFilter !== "all" && (p.template || "").toLowerCase() !== activeFilter) return false;
           if (!q) return true;
@@ -147,9 +157,9 @@
             .toLowerCase()
             .includes(q);
         });
-        status.textContent = `Showing ${filtered.length} of ${auraOnly.length} registered AURA project(s)`;
+        status.textContent = `Showing ${filtered.length} of ${auraOnly.length} registered AURA community package(s)`;
         if (!filtered.length) {
-          grid.innerHTML = `<div class="hub-card"><h3>No matching projects</h3><p class="hub-desc">Try another filter or register your repo with <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main</code>.</p></div>`;
+          grid.innerHTML = `<div class="hub-card"><h3>${auraOnly.length ? "No matching packages" : "No community packages registered yet"}</h3><p class="hub-desc">AURA itself updates exclusively via its built-in Self-Updater (never listed here). Browse the <strong>Curated Starter Catalog</strong> below or package your module/ROM/GApps/ITTK/Linux project with <code>DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main</code>.</p></div>`;
           return;
         }
         grid.innerHTML = filtered.map((p) => `

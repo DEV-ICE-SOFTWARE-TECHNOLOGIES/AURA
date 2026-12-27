@@ -106,8 +106,8 @@ pub use onboarding::{OnboardingPreferences, OnboardingState, OnboardingStep, Wor
 pub use options::{AURA_OPTIONS_SCHEMA_VERSION, AuraOptions};
 pub use registry::{
     EMBEDDED_REGISTRY_TSV, EMBEDDED_STARTER_CATALOG_JSON, HubProject, ONLINE_HUB_TSV_URL,
-    StarterCatalogItem, default_hub_projects, default_starter_catalog, parse_registry_tsv,
-    parse_starter_catalog_json,
+    StarterCatalogItem, default_hub_projects, default_starter_catalog,
+    is_excluded_runtime_self_entry, parse_registry_tsv, parse_starter_catalog_json,
 };
 pub use renderer::{render_shell, render_shell_to_display_list};
 pub use resolver::{

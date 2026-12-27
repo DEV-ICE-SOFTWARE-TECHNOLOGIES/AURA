@@ -1,11 +1,12 @@
 # AURA Online Hub Registry
 
-Auto-synced at `2026-12-21T10:21:11Z` · **1** active project(s).
+Auto-synced at `2026-12-27T10:14:48Z` · **0** active community project(s).
+
+*No community packages registered yet.* AURA itself updates exclusively via its built-in Self-Updater (not listed in the Online Hub). Browse the curated starters in `REGISTRY/starter-catalog.json` while waiting for community submissions.
 
 | Project | Template | Release | Size | Package |
 | :--- | :--- | :--- | ---: | :--- |
-| [DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA) | `runtime` | `V261231` | 2.7 MB | [AURA-V261231.zip](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261231/AURA-V261231.zip) |
 
 ## Register Your AURA Project
 
-Add topic `aura-installer` (or `aura-module`) to your public GitHub repo and package your release with `DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main`.
+The Online Hub indexes installable user packages only: **modules** (Schema v3/v2), **mods**, **Custom ROMs**, **AURA GApps**, **ITTK automations**, **AURA Linux profiles**, **kernels**, and **system tools**. Add topic `aura-installer`, `aura-module`, `aura-rom`, `aura-gapps`, `aura-ittk`, or `aura-linux` to your public GitHub repo and package your release with `DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main`.

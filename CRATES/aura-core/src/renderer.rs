@@ -8706,6 +8706,54 @@ fn render_rescue(
     }
 
     if app.installer_hub_expanded {
+        if app.hub_projects.is_empty() {
+            let empty_h = (64.0 * dp).round();
+            let empty_r = Rect::new(x0, y, cw, empty_h);
+            if g_fade > 0.01 && is_visible(empty_r, clip) {
+                dl.fill_rect(empty_r, alpha_scale(card_bg, g_fade));
+                dl.fill_rect(
+                    Rect::new(empty_r.x, empty_r.y, (3.0 * dp).max(2.0), empty_r.h),
+                    alpha_scale(pal.border_strong, g_fade),
+                );
+                let title = if app.language == Language::De {
+                    "Noch keine Community-Pakete registriert"
+                } else {
+                    "No community packages registered yet"
+                };
+                let body = if app.language == Language::De {
+                    "AURA aktualisiert sich über den eingebauten Self-Updater. Nutze unten den Starter-Katalog oder DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main."
+                } else {
+                    "AURA updates via its built-in Self-Updater. Browse the Starter Catalog below or publish modules via DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main."
+                };
+                dl.draw_text(
+                    &truncate_to_width(
+                        title,
+                        FontFace::PlexSansMedium,
+                        (13.0 * dp).round(),
+                        (empty_r.w - 32.0 * dp).max(80.0),
+                    ),
+                    empty_r.x + 16.0 * dp,
+                    empty_r.y + 12.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (13.0 * dp).round(),
+                    alpha_scale(pal.text_primary, g_fade),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        body,
+                        FontFace::PlexSansRegular,
+                        (11.0 * dp).round(),
+                        (empty_r.w - 32.0 * dp).max(80.0),
+                    ),
+                    empty_r.x + 16.0 * dp,
+                    empty_r.y + 35.0 * dp,
+                    FontFace::PlexSansRegular,
+                    (11.0 * dp).round(),
+                    alpha_scale(pal.text_secondary, g_fade),
+                );
+            }
+            y += empty_h + 6.0 * dp;
+        }
         let hub_row_h = (82.0 * dp).round();
         for (idx, proj) in app.hub_projects.iter().enumerate() {
             let rk_in =

@@ -76,7 +76,22 @@ pub fn is_excluded_legacy_project(repo: &str, name: &str, zip_name: &str) -> boo
     false
 }
 
-/// Parse pipe-delimited `registry.tsv` into structured [`HubProject`] entries (AURA-only).
+/// Returns true if an entry represents the AURA runtime itself (updates via Self-Updater only).
+pub fn is_excluded_runtime_self_entry(repo: &str, template: &str, zip_name: &str) -> bool {
+    if repo
+        .trim()
+        .eq_ignore_ascii_case("DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA")
+    {
+        return true;
+    }
+    if template.trim().eq_ignore_ascii_case("runtime") {
+        return true;
+    }
+    let zn = zip_name.trim().to_ascii_lowercase();
+    zn.starts_with("aura-v") && zn.ends_with(".zip")
+}
+
+/// Parse pipe-delimited `registry.tsv` into structured [`HubProject`] entries (user packages only).
 pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -90,6 +105,7 @@ pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
         }
         let repo = cols[0].trim();
         let name = cols[1].trim();
+        let template = cols[2].trim();
         let zip_name = cols[5].trim();
         let download_url = cols[6].trim();
         if repo.is_empty() || name.is_empty() || download_url.is_empty() {
@@ -98,10 +114,13 @@ pub fn parse_registry_tsv(raw: &str) -> Vec<HubProject> {
         if is_excluded_legacy_project(repo, name, zip_name) {
             continue;
         }
+        if is_excluded_runtime_self_entry(repo, template, zip_name) {
+            continue;
+        }
         out.push(HubProject {
             repo: repo.to_owned(),
             name: name.to_owned(),
-            template: cols[2].trim().to_owned(),
+            template: template.to_owned(),
             tag: cols[3].trim().to_owned(),
             size_mb: cols[4].trim().to_owned(),
             zip_name: zip_name.to_owned(),
@@ -125,9 +144,36 @@ mod tests {
     #[test]
     fn parses_embedded_registry_snapshot() {
         let projects = default_hub_projects();
-        assert!(!projects.is_empty());
-        assert_eq!(projects[0].repo, "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA");
-        assert!(projects[0].download_url.ends_with(".zip"));
+        for p in &projects {
+            assert!(!is_excluded_runtime_self_entry(
+                &p.repo,
+                &p.template,
+                &p.zip_name
+            ));
+            assert!(!is_excluded_legacy_project(&p.repo, &p.name, &p.zip_name));
+            assert!(p.download_url.ends_with(".zip"));
+        }
+    }
+
+    #[test]
+    fn excludes_aura_runtime_self_entries() {
+        let sample = "\
+DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA|AURA|runtime|V261201|2.7|AURA-V261201.zip|https://example.com/AURA-V261201.zip||Runtime
+Someone/Fork|Fork|runtime|V1|1.0|fork.zip|https://example.com/fork.zip||Runtime fork
+Someone/Rehosted|AURA|module|V261260|4.0|AURA-V261260.zip|https://example.com/AURA-V261260.zip||Self zip
+Owner/Mod1|Mod One|module|V1|1.0|mod1.zip|https://example.com/mod1.zip||Module
+Owner/Mod2|Mod Two|mod|V1|1.0|mod2.zip|https://example.com/mod2.zip||Mod
+Owner/Rom|Custom ROM|rom|V1|1024.0|rom.zip|https://example.com/rom.zip||ROM
+Owner/GApps|AURA GApps|gapps|V1|120.0|gapps.zip|https://example.com/gapps.zip||GApps
+Owner/Ittk|ITTK Pack|ittk|V1|0.2|ittk.zip|https://example.com/ittk.zip||ITTK
+Owner/Linux|Linux Profile|linux|V1|0.5|linux.zip|https://example.com/linux.zip||Linux
+";
+        let list = parse_registry_tsv(sample);
+        let templates: Vec<&str> = list.iter().map(|p| p.template.as_str()).collect();
+        assert_eq!(
+            templates,
+            vec!["module", "mod", "rom", "gapps", "ittk", "linux"]
+        );
     }
 
     #[test]

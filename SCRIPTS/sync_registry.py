@@ -5,6 +5,10 @@ Generates:
   - REGISTRY/registry.json (full structured metadata for SITE/hub.html & API clients)
   - REGISTRY/registry.tsv  (pipe-delimited compact index for AURA's native Rust Online Hub)
   - REGISTRY/REGISTRY.md   (human-readable Markdown catalog)
+
+Only installable user packages are indexed (modules, mods, Custom ROMs, AURA GApps,
+ITTK automations, AURA Linux profiles, kernels, system tools). The AURA runtime itself
+is strictly excluded and updates via its built-in Self-Updater.
 """
 
 from __future__ import annotations
@@ -20,13 +24,14 @@ import urllib.request
 from pathlib import Path
 
 AURA_OWNER_REPO = "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA"
-SEED_REPOS = [
-    AURA_OWNER_REPO,
-]
+SEED_REPOS: list[str] = []
 DISCOVERY_TOPICS = [
     "aura-installer",
-    "aura-runtime",
     "aura-module",
+    "aura-rom",
+    "aura-gapps",
+    "aura-ittk",
+    "aura-linux",
 ]
 
 
@@ -45,6 +50,16 @@ def is_excluded_legacy_project(
             if seg == "ani" or seg.startswith("ani-") or seg.startswith("ani_"):
                 return True
     return False
+
+
+def is_excluded_runtime_self_entry(repo: str, template: str, zip_name: str) -> bool:
+    """Exclude the AURA runtime itself (uses built-in Self-Updater, never Online Hub)."""
+    if repo.strip().lower() == AURA_OWNER_REPO.lower():
+        return True
+    if template.strip().lower() == "runtime":
+        return True
+    zn = zip_name.strip().lower()
+    return zn.startswith("aura-v") and zn.endswith(".zip")
 
 
 def gh_get(url: str) -> dict | list | None:
@@ -67,13 +82,18 @@ def gh_get(url: str) -> dict | list | None:
         return None
 
 
-def discover_repos(existing_repos: list[str], extra_repo: str) -> list[str]:
+def discover_repos(existing_repos: list[str], extra_repo: str) -> tuple[list[str], bool]:
     found: list[str] = []
+    api_ok = False
 
     def add(r: str) -> None:
         r = r.strip().strip("/")
-        if "/" in r and r not in found:
-            found.append(r)
+        if "/" not in r or r in found:
+            return
+        if is_excluded_runtime_self_entry(r, "", ""):
+            print(f"[registry] Excluded AURA runtime self-repo: {r}")
+            return
+        found.append(r)
 
     for s in SEED_REPOS:
         add(s)
@@ -86,30 +106,40 @@ def discover_repos(existing_repos: list[str], extra_repo: str) -> list[str]:
         q = urllib.parse.quote(f"topic:{topic} archived:false")
         res = gh_get(f"https://api.github.com/search/repositories?q={q}&sort=updated&per_page=50")
         if isinstance(res, dict):
+            api_ok = True
             for item in res.get("items") or []:
                 fn = item.get("full_name")
                 if fn:
                     add(fn)
-    return found
+    return found, api_ok
 
 
 def infer_template(repo_meta: dict, zip_name: str) -> str:
     topics = {t.lower() for t in (repo_meta.get("topics") or [])}
     desc = (repo_meta.get("description") or "").lower()
     zn = zip_name.lower()
-    full_name = repo_meta.get("full_name")
-    if full_name == AURA_OWNER_REPO:
-        return "runtime"
-    if "aura-su" in topics or "root" in topics:
-        return "system-tool"
-    if "custom-rom" in topics or "rom" in topics or "custom rom" in desc:
+    if "aura-gapps" in topics or "gapps" in topics or "gapps" in zn:
+        return "gapps"
+    if "aura-ittk" in topics or "ittk" in topics or "ittk" in zn:
+        return "ittk"
+    if "aura-linux" in topics or "linux-profile" in topics:
+        return "linux"
+    if "aura-rom" in topics or "custom-rom" in topics or "rom" in topics or "custom rom" in desc:
         return "rom"
+    if "kernel" in topics or "kernel" in zn:
+        return "kernel"
+    if "aura-mod" in topics:
+        return "mod"
     if "system-tool" in topics or "recovery-tool" in topics or "tool" in zn:
         return "system-tool"
     return "module"
 
 
 def inspect_repo(full_name: str) -> dict | None:
+    if is_excluded_runtime_self_entry(full_name, "", ""):
+        print(f"[registry] Excluded AURA runtime self-repo: {full_name}")
+        return None
+
     meta = gh_get(f"https://api.github.com/repos/{full_name}")
     if not isinstance(meta, dict) or meta.get("archived") or meta.get("disabled"):
         return None
@@ -142,6 +172,10 @@ def inspect_repo(full_name: str) -> dict | None:
     if is_excluded_legacy_project(meta["full_name"], meta["name"], zip_name, topics):
         print(f"[registry] Excluded non-AURA (AROMA/ANI) project: {meta['full_name']}")
         return None
+    template = infer_template(meta, zip_name)
+    if is_excluded_runtime_self_entry(meta["full_name"], template, zip_name):
+        print(f"[registry] Excluded AURA runtime entry: {meta['full_name']}")
+        return None
     desc = (meta.get("description") or "AURA-powered universal Android package").strip()
     desc = desc.replace("|", "/").replace("\n", " ").replace("\r", "")
 
@@ -150,7 +184,7 @@ def inspect_repo(full_name: str) -> dict | None:
         "name": meta["name"],
         "owner": (meta.get("owner") or {}).get("login", full_name.split("/")[0]),
         "description": desc,
-        "template": infer_template(meta, zip_name),
+        "template": template,
         "tag": str(rel.get("tag_name") or "latest"),
         "release_name": str(rel.get("name") or rel.get("tag_name") or "Latest"),
         "zip_name": zip_name,
@@ -167,7 +201,7 @@ def inspect_repo(full_name: str) -> dict | None:
 
 def write_outputs(projects: list[dict], out_json: Path, out_tsv: Path, out_md: Path) -> None:
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    projects.sort(key=lambda p: (0 if p["repo"] == AURA_OWNER_REPO else 1, -p["stars"], p["repo"].lower()))
+    projects.sort(key=lambda p: (-p["stars"], p["repo"].lower()))
 
     out_json.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -203,11 +237,20 @@ def write_outputs(projects: list[dict], out_json: Path, out_tsv: Path, out_md: P
     md = [
         "# AURA Online Hub Registry",
         "",
-        f"Auto-synced at `{now}` · **{len(projects)}** active project(s).",
+        f"Auto-synced at `{now}` · **{len(projects)}** active community project(s).",
         "",
-        "| Project | Template | Release | Size | Package |",
-        "| :--- | :--- | :--- | ---: | :--- |",
     ]
+    if not projects:
+        md.append(
+            "*No community packages registered yet.* AURA itself updates exclusively via its built-in Self-Updater (not listed in the Online Hub). Browse the curated starters in `REGISTRY/starter-catalog.json` while waiting for community submissions."
+        )
+        md.append("")
+    md.extend(
+        [
+            "| Project | Template | Release | Size | Package |",
+            "| :--- | :--- | :--- | ---: | :--- |",
+        ]
+    )
     for p in projects:
         md.append(
             f"| [{p['repo']}](https://github.com/{p['repo']}) | `{p['template']}` | `{p['tag']}` | {p['size_mb']} MB | [{p['zip_name']}]({p['download_url']}) |"
@@ -215,7 +258,9 @@ def write_outputs(projects: list[dict], out_json: Path, out_tsv: Path, out_md: P
     md.append("")
     md.append("## Register Your AURA Project")
     md.append("")
-    md.append("Add topic `aura-installer` (or `aura-module`) to your public GitHub repo and package your release with `DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA@main`.")
+    md.append(
+        "The Online Hub indexes installable user packages only: **modules** (Schema v3/v2), **mods**, **Custom ROMs**, **AURA GApps**, **ITTK automations**, **AURA Linux profiles**, **kernels**, and **system tools**. Add topic `aura-installer`, `aura-module`, `aura-rom`, `aura-gapps`, `aura-ittk`, or `aura-linux` to your public GitHub repo and package your release with `DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/ACTION@main`."
+    )
     out_md.write_text("\n".join(md) + "\n", encoding="utf-8")
 
 
@@ -231,15 +276,27 @@ def main() -> int:
     out_tsv = Path(args.out_tsv)
     out_md = Path(args.out_md)
 
-    existing: list[str] = []
+    existing_entries: list[dict] = []
     if out_json.is_file():
         try:
             old = json.loads(out_json.read_text(encoding="utf-8"))
-            existing = [p["repo"] for p in (old.get("projects") or []) if "repo" in p]
+            existing_entries = [p for p in (old.get("projects") or []) if isinstance(p, dict) and "repo" in p]
         except Exception:
-            existing = []
+            existing_entries = []
 
-    candidates = discover_repos(existing, args.extra_repo)
+    had_stale_entries = any(
+        is_excluded_runtime_self_entry(str(p.get("repo", "")), str(p.get("template", "")), str(p.get("zip_name", "")))
+        or is_excluded_legacy_project(str(p.get("repo", "")), str(p.get("name", "")), str(p.get("zip_name", "")), p.get("topics"))
+        for p in existing_entries
+    )
+    existing_valid_repos = [
+        str(p["repo"])
+        for p in existing_entries
+        if not is_excluded_runtime_self_entry(str(p.get("repo", "")), str(p.get("template", "")), str(p.get("zip_name", "")))
+        and not is_excluded_legacy_project(str(p.get("repo", "")), str(p.get("name", "")), str(p.get("zip_name", "")), p.get("topics"))
+    ]
+
+    candidates, api_ok = discover_repos(existing_valid_repos, args.extra_repo)
     projects: list[dict] = []
     for full_name in candidates:
         info = inspect_repo(full_name)
@@ -248,8 +305,8 @@ def main() -> int:
         else:
             print(f"[registry] Skipped/pruned {full_name}")
 
-    if not projects and out_json.is_file():
-        print("[registry] No live repos reachable (e.g. private/offline); preserving existing registry.")
+    if not projects and not api_ok and not had_stale_entries and existing_valid_repos and out_json.is_file():
+        print("[registry] No live repos reachable (offline); preserving existing valid registry.")
         return 0
 
     write_outputs(projects, out_json, out_tsv, out_md)
