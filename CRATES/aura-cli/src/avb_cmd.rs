@@ -369,16 +369,32 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
             || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
         let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
         let lkm_bin = std::fs::read(&lkm_path).map_err(|e| format!("read {lkm_path}: {e}"))?;
+        let daemon_bin = match flag_value(args, "--daemon") {
+            Some(p) => Some(std::fs::read(&p).map_err(|e| format!("read {p}: {e}"))?),
+            None => None,
+        };
+        let trigger_apk = match flag_value(args, "--trigger") {
+            Some(p) => Some(std::fs::read(&p).map_err(|e| format!("read {p}: {e}"))?),
+            None => None,
+        };
+        let bridge_dex = match flag_value(args, "--bridge-dex") {
+            Some(p) => Some(std::fs::read(&p).map_err(|e| format!("read {p}: {e}"))?),
+            None => None,
+        };
         let hook = SignedAvbFooterHook {
             key: &key,
             algo,
             rollback_index: effective_rb,
             salt_override: None,
         };
-        let sc = self_contained.then_some(SelfContainedPayload {
-            aura_daemon_bin: None,
-            trigger_template_apk: None,
-            bridge_dex: None,
+        let sc = (self_contained
+            || daemon_bin.is_some()
+            || trigger_apk.is_some()
+            || bridge_dex.is_some())
+        .then_some(SelfContainedPayload {
+            aura_daemon_bin: daemon_bin.as_deref(),
+            trigger_template_apk: trigger_apk.as_deref(),
+            bridge_dex: bridge_dex.as_deref(),
             cold_start_bootstrap: true,
         });
         let patched = patch_init_boot_aura_su_with_strategy(
