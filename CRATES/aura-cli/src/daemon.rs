@@ -2439,6 +2439,10 @@ mod unix_server {
         trigger_handles: &mut Vec<std::thread::JoinHandle<()>>,
         trigger_boot_checked: &mut bool,
     ) {
+        if *trigger_boot_checked {
+            return;
+        }
+
         let drop_in = Path::new("/data/local/tmp/AuraTrigger.apk");
         let persisted_tpl = Path::new(aura_su::AURA_RUNTIME_TRIGGER_TEMPLATE);
         if drop_in.is_file()
@@ -2453,10 +2457,6 @@ mod unix_server {
                 let _ = fs::remove_file(drop_in);
                 *trigger_boot_checked = false;
             }
-        }
-
-        if *trigger_boot_checked {
-            return;
         }
 
         let boot_done = aura_su::CommandRunner::run(sys, "getprop", &["sys.boot_completed"])
@@ -2761,6 +2761,17 @@ mod unix_server {
             patch_live_selinux_trigger_policy();
             if state.euid == 0 {
                 bootstrap_and_verify_uapi(&state, &sys);
+                #[cfg(feature = "full")]
+                {
+                    let tune_state_arc = Arc::clone(&state);
+                    std::thread::spawn(move || {
+                        tune_state_arc
+                            .tune_state
+                            .lock()
+                            .expect("tune_state lock")
+                            .apply_boot_default();
+                    });
+                }
             }
             if let Some(handle) = spawn_abstract_trigger_listener(Arc::clone(&state)) {
                 active_trigger_socket = Some(state.current_auth_config().socket_name);
@@ -2774,8 +2785,6 @@ mod unix_server {
             state.euid
         );
 
-        #[cfg(target_os = "linux")]
-        let mut last_grant_poll = std::time::Instant::now();
         #[cfg(all(target_os = "linux", feature = "full"))]
         let mut last_tune_poll = std::time::Instant::now();
         #[cfg(target_os = "linux")]
@@ -2786,13 +2795,6 @@ mod unix_server {
         let mut trigger_boot_checked = false;
 
         while !STOP_DAEMON.load(Ordering::SeqCst) {
-            #[cfg(target_os = "linux")]
-            if !once && state.euid == 0 && last_grant_poll.elapsed() >= Duration::from_secs(2) {
-                last_grant_poll = std::time::Instant::now();
-                if Path::new("/data/local/tmp/aura_grants.sig").is_file() {
-                    sync_signed_grants(&state, &sys);
-                }
-            }
             #[cfg(all(target_os = "linux", feature = "full"))]
             if !once && state.euid == 0 && last_tune_poll.elapsed() >= Duration::from_secs(2) {
                 last_tune_poll = std::time::Instant::now();

@@ -518,12 +518,25 @@ pub struct TuneAction {
     pub subsystem: String,
 }
 
+/// Per-node skip or failure entry recorded by [`apply_stage1_plan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuneNodeFailure {
+    pub node: String,
+    pub value: String,
+    pub subsystem: String,
+    pub reason: String,
+}
+
 /// Outcome summary returned by [`apply_stage1_plan`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TuneApplyReport {
     pub dry_run: bool,
     pub applied: Vec<TuneAction>,
     pub skipped_missing: Vec<String>,
+    #[serde(default)]
+    pub skipped_unsupported: Vec<TuneNodeFailure>,
+    #[serde(default)]
+    pub failed: Vec<TuneNodeFailure>,
 }
 
 /// Mockable sysfs/procfs adapter keeping `aura-tune` pure and testable without root.
@@ -531,6 +544,16 @@ pub trait TuneSysAdapter {
     fn node_exists(&self, path: &str) -> bool;
     fn read_node(&self, path: &str) -> Option<String>;
     fn write_node(&mut self, path: &str, value: &str) -> TuneResult<()>;
+
+    /// Optionally performs safe swapoff -> reset -> comp_algorithm -> disksize -> mkswap -> swapon.
+    /// Returns `None` when the adapter does not implement live ZRAM swap reconfiguration.
+    fn reconfigure_zram(
+        &mut self,
+        _algorithm: &str,
+        _disksize_bytes: u64,
+    ) -> Option<TuneResult<()>> {
+        None
+    }
 }
 
 /// In-memory mock sysfs/procfs adapter for CI tests and WASM demos.
@@ -598,6 +621,46 @@ impl TuneSysAdapter for MockTuneSys {
 pub struct LinuxTuneSys;
 
 #[cfg(target_os = "linux")]
+fn run_swap_tool(tool: &str, args: &[&str], node: &str) -> TuneResult<()> {
+    let sys_path = format!("/system/bin/{tool}");
+    let bin = if std::path::Path::new(&sys_path).is_file() {
+        sys_path.as_str()
+    } else {
+        tool
+    };
+    let output = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| TuneError::Io {
+            node: node.to_string(),
+            message: format!("spawn {bin}: {e}"),
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(TuneError::Io {
+            node: node.to_string(),
+            message: format!(
+                "{bin} {} exited {:?}: {stderr}",
+                args.join(" "),
+                output.status.code()
+            ),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn parse_mem_available_bytes(meminfo: &str) -> Option<u64> {
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 impl TuneSysAdapter for LinuxTuneSys {
     fn node_exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()
@@ -612,6 +675,96 @@ impl TuneSysAdapter for LinuxTuneSys {
             node: path.to_string(),
             message: e.to_string(),
         })
+    }
+
+    fn reconfigure_zram(&mut self, algorithm: &str, disksize_bytes: u64) -> Option<TuneResult<()>> {
+        const ZRAM_DEV: &str = "/dev/block/zram0";
+        const ZRAM_SYS: &str = "/sys/block/zram0";
+        const ZRAM_ALGO: &str = "/sys/block/zram0/comp_algorithm";
+        const ZRAM_SIZE: &str = "/sys/block/zram0/disksize";
+        const ZRAM_RESET: &str = "/sys/block/zram0/reset";
+        const ZRAM_MM_STAT: &str = "/sys/block/zram0/mm_stat";
+        const HEADROOM_BYTES: u64 = 512 * 1024 * 1024;
+
+        let algo_raw = match std::fs::read_to_string(ZRAM_ALGO) {
+            Ok(s) => s,
+            Err(e) => {
+                return Some(Err(TuneError::Io {
+                    node: ZRAM_ALGO.into(),
+                    message: e.to_string(),
+                }));
+            }
+        };
+        let mut active_algo = None;
+        let mut algo_supported = false;
+        for tok in algo_raw.split_whitespace() {
+            let clean = tok.trim_matches(|c| c == '[' || c == ']');
+            if tok.starts_with('[') && tok.ends_with(']') {
+                active_algo = Some(clean.to_string());
+            }
+            if clean == algorithm {
+                algo_supported = true;
+            }
+        }
+        if !algo_supported {
+            return Some(Err(TuneError::InvalidParam(format!(
+                "zram algorithm '{algorithm}' unavailable (supported: {})",
+                algo_raw.trim()
+            ))));
+        }
+
+        let current_size = std::fs::read_to_string(ZRAM_SIZE)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let swap_active = std::fs::read_to_string("/proc/swaps")
+            .map(|s| s.lines().any(|l| l.starts_with(ZRAM_DEV)))
+            .unwrap_or(false);
+
+        if swap_active && active_algo.as_deref() == Some(algorithm) && disksize_bytes > 0 {
+            let diff = current_size.abs_diff(disksize_bytes);
+            if diff.saturating_mul(20) <= disksize_bytes {
+                return Some(Ok(()));
+            }
+        }
+
+        // OOM safety guard before tearing down active swap.
+        if swap_active {
+            let mem_avail = std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|s| parse_mem_available_bytes(&s))
+                .unwrap_or(0);
+            let orig_data = std::fs::read_to_string(ZRAM_MM_STAT)
+                .ok()
+                .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            if mem_avail <= orig_data.saturating_add(HEADROOM_BYTES) {
+                return Some(Err(TuneError::Io {
+                    node: ZRAM_SYS.into(),
+                    message: format!(
+                        "insufficient MemAvailable ({mem_avail} B) for safe swapoff (orig_data={orig_data} B + 512 MiB headroom)"
+                    ),
+                }));
+            }
+            if let Err(e) = run_swap_tool("swapoff", &[ZRAM_DEV], ZRAM_DEV) {
+                return Some(Err(e));
+            }
+        }
+
+        let reconfig_res = (|| -> TuneResult<()> {
+            self.write_node(ZRAM_RESET, "1")?;
+            self.write_node(ZRAM_ALGO, algorithm)?;
+            self.write_node(ZRAM_SIZE, &disksize_bytes.to_string())?;
+            run_swap_tool("mkswap", &[ZRAM_DEV], ZRAM_DEV)?;
+            run_swap_tool("swapon", &[ZRAM_DEV], ZRAM_DEV)?;
+            Ok(())
+        })();
+
+        if reconfig_res.is_err() && swap_active {
+            let _ = run_swap_tool("swapon", &[ZRAM_DEV], ZRAM_DEV);
+        }
+
+        Some(reconfig_res)
     }
 }
 
@@ -718,23 +871,175 @@ pub fn build_stage1_plan(profile: &Stage1Profile) -> TuneResult<Vec<TuneAction>>
     Ok(actions)
 }
 
-/// Applies (or dry-runs) a Stage 1 plan honestly, skipping absent sysfs/procfs nodes.
+/// Applies (or dry-runs) a Stage 1 plan honestly, skipping absent/unsupported nodes
+/// and continuing past individual node failures so partial tuning still succeeds cleanly.
 pub fn apply_stage1_plan<S: TuneSysAdapter>(
     sys: &mut S,
     plan: &[TuneAction],
     dry_run: bool,
 ) -> TuneResult<TuneApplyReport> {
+    const ZRAM_ALGO_NODE: &str = "/sys/block/zram0/comp_algorithm";
+    const ZRAM_SIZE_NODE: &str = "/sys/block/zram0/disksize";
+    const TCP_CC_NODE: &str = "/proc/sys/net/ipv4/tcp_congestion_control";
+    const TCP_AVAIL_NODE: &str = "/proc/sys/net/ipv4/tcp_available_congestion_control";
+    const QDISC_NODE: &str = "/proc/sys/net/core/default_qdisc";
+
     let mut report = TuneApplyReport {
         dry_run,
         ..TuneApplyReport::default()
     };
+
+    let mut zram_handled = false;
+    if !dry_run {
+        let algo_act = plan.iter().find(|a| a.node == ZRAM_ALGO_NODE);
+        let size_act = plan.iter().find(|a| a.node == ZRAM_SIZE_NODE);
+        if let (Some(aa), Some(sa)) = (algo_act, size_act)
+            && sys.node_exists(ZRAM_ALGO_NODE)
+            && sys.node_exists(ZRAM_SIZE_NODE)
+            && let Ok(disksize_bytes) = sa.value.trim().parse::<u64>()
+            && let Some(res) = sys.reconfigure_zram(aa.value.trim(), disksize_bytes)
+        {
+            zram_handled = true;
+            match res {
+                Ok(()) => {
+                    report.applied.push(aa.clone());
+                    report.applied.push(sa.clone());
+                }
+                Err(err) => {
+                    let reason = err.to_string();
+                    report.failed.push(TuneNodeFailure {
+                        node: aa.node.clone(),
+                        value: aa.value.clone(),
+                        subsystem: aa.subsystem.clone(),
+                        reason: reason.clone(),
+                    });
+                    report.failed.push(TuneNodeFailure {
+                        node: sa.node.clone(),
+                        value: sa.value.clone(),
+                        subsystem: sa.subsystem.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+
     for action in plan {
+        if zram_handled && (action.node == ZRAM_ALGO_NODE || action.node == ZRAM_SIZE_NODE) {
+            continue;
+        }
         if !sys.node_exists(&action.node) {
             report.skipped_missing.push(action.node.clone());
             continue;
         }
-        if !dry_run {
-            sys.write_node(&action.node, &action.value)?;
+
+        if action.node == TCP_CC_NODE {
+            let mut chosen = action.value.clone();
+            if let Some(avail_raw) = sys.read_node(TCP_AVAIL_NODE) {
+                let avail_trimmed = avail_raw.trim();
+                if !avail_trimmed.is_empty() {
+                    let avail: Vec<&str> = avail_trimmed.split_whitespace().collect();
+                    if !avail.contains(&chosen.as_str()) {
+                        if chosen.starts_with("bbr") && avail.contains(&"bbr") {
+                            chosen = "bbr".into();
+                        } else {
+                            report.skipped_unsupported.push(TuneNodeFailure {
+                                node: action.node.clone(),
+                                value: action.value.clone(),
+                                subsystem: action.subsystem.clone(),
+                                reason: format!("unavailable (available: {avail_trimmed})"),
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !dry_run && let Err(err) = sys.write_node(&action.node, &chosen) {
+                report.failed.push(TuneNodeFailure {
+                    node: action.node.clone(),
+                    value: chosen,
+                    subsystem: action.subsystem.clone(),
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+            let mut applied = action.clone();
+            applied.value = chosen;
+            report.applied.push(applied);
+            continue;
+        }
+
+        if action.node == QDISC_NODE {
+            if !dry_run {
+                match sys.write_node(&action.node, &action.value) {
+                    Ok(()) => report.applied.push(action.clone()),
+                    Err(first_err) if action.value == "fq" => {
+                        match sys.write_node(&action.node, "fq_codel") {
+                            Ok(()) => {
+                                let mut fallback = action.clone();
+                                fallback.value = "fq_codel".into();
+                                report.applied.push(fallback);
+                            }
+                            Err(fb_err) => {
+                                report.skipped_unsupported.push(TuneNodeFailure {
+                                    node: action.node.clone(),
+                                    value: action.value.clone(),
+                                    subsystem: action.subsystem.clone(),
+                                    reason: format!("{first_err}; fallback fq_codel: {fb_err}"),
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        report.skipped_unsupported.push(TuneNodeFailure {
+                            node: action.node.clone(),
+                            value: action.value.clone(),
+                            subsystem: action.subsystem.clone(),
+                            reason: err.to_string(),
+                        });
+                    }
+                }
+            } else {
+                report.applied.push(action.clone());
+            }
+            continue;
+        }
+
+        if action.node.starts_with("/sys/block/")
+            && action.node.ends_with("/queue/scheduler")
+            && let Some(sched_raw) = sys.read_node(&action.node)
+        {
+            let sched_trimmed = sched_raw.trim();
+            if !sched_trimmed.is_empty() {
+                let tokens: Vec<&str> = sched_trimmed.split_whitespace().collect();
+                let active_token = format!("[{}]", action.value);
+                if tokens.iter().any(|&t| t == active_token) {
+                    report.applied.push(action.clone());
+                    continue;
+                }
+                let available = tokens
+                    .iter()
+                    .any(|&t| t.trim_matches(|c| c == '[' || c == ']') == action.value);
+                if !available {
+                    report.skipped_unsupported.push(TuneNodeFailure {
+                        node: action.node.clone(),
+                        value: action.value.clone(),
+                        subsystem: action.subsystem.clone(),
+                        reason: format!("unavailable (available: {sched_trimmed})"),
+                    });
+                    continue;
+                }
+            }
+        }
+
+        if !dry_run && let Err(err) = sys.write_node(&action.node, &action.value) {
+            report.failed.push(TuneNodeFailure {
+                node: action.node.clone(),
+                value: action.value.clone(),
+                subsystem: action.subsystem.clone(),
+                reason: err.to_string(),
+            });
+            continue;
         }
         report.applied.push(action.clone());
     }
@@ -808,5 +1113,138 @@ mod tests {
         bad_uclamp.uclamp[0].uclamp_min = 90;
         bad_uclamp.uclamp[0].uclamp_max = 50;
         assert!(bad_uclamp.validate().is_err());
+    }
+
+    struct FaultInjectTuneSys {
+        inner: MockTuneSys,
+        fail_node: Option<String>,
+        zram_result: Option<TuneResult<()>>,
+        zram_calls: usize,
+    }
+
+    impl TuneSysAdapter for FaultInjectTuneSys {
+        fn node_exists(&self, path: &str) -> bool {
+            self.inner.node_exists(path)
+        }
+
+        fn read_node(&self, path: &str) -> Option<String> {
+            self.inner.read_node(path)
+        }
+
+        fn write_node(&mut self, path: &str, value: &str) -> TuneResult<()> {
+            if self.fail_node.as_deref() == Some(path) {
+                return Err(TuneError::Io {
+                    node: path.to_string(),
+                    message: "EACCES".into(),
+                });
+            }
+            self.inner.write_node(path, value)
+        }
+
+        fn reconfigure_zram(
+            &mut self,
+            algorithm: &str,
+            disksize_bytes: u64,
+        ) -> Option<TuneResult<()>> {
+            self.zram_calls += 1;
+            let res = self.zram_result.take()?;
+            if res.is_ok() {
+                let _ = self
+                    .inner
+                    .write_node("/sys/block/zram0/comp_algorithm", algorithm);
+                let _ = self
+                    .inner
+                    .write_node("/sys/block/zram0/disksize", &disksize_bytes.to_string());
+            }
+            Some(res)
+        }
+    }
+
+    #[test]
+    fn apply_stage1_skips_unsupported_tcp_and_continues_on_node_failure() {
+        let mut inner = MockTuneSys::with_standard_android_nodes();
+        inner.nodes.insert(
+            "/proc/sys/net/ipv4/tcp_available_congestion_control".into(),
+            "reno cubic\n".into(),
+        );
+        inner.nodes.insert(
+            "/sys/block/sda/queue/scheduler".into(),
+            "[mq-deadline] kyber bfq none\n".into(),
+        );
+        let mut sys = FaultInjectTuneSys {
+            inner,
+            fail_node: Some("/proc/sys/net/core/default_qdisc".into()),
+            zram_result: Some(Err(TuneError::Io {
+                node: "/sys/block/zram0".into(),
+                message: "EBUSY".into(),
+            })),
+            zram_calls: 0,
+        };
+
+        let profile = Stage1Profile::preset(TuneProfileKind::Balanced, 12_288);
+        let plan = build_stage1_plan(&profile).unwrap();
+        let report = apply_stage1_plan(&mut sys, &plan, false).unwrap();
+
+        assert_eq!(sys.zram_calls, 1);
+        assert_eq!(report.failed.len(), 2);
+        assert_eq!(report.skipped_unsupported.len(), 2);
+        assert!(
+            report
+                .skipped_unsupported
+                .iter()
+                .any(|f| f.node.ends_with("tcp_congestion_control")
+                    && f.reason.contains("reno cubic"))
+        );
+        assert!(
+            report
+                .skipped_unsupported
+                .iter()
+                .any(|f| f.node.ends_with("default_qdisc"))
+        );
+        assert_eq!(
+            sys.read_node("/proc/sys/vm/swappiness").as_deref(),
+            Some("100")
+        );
+        assert_eq!(
+            sys.read_node("/sys/kernel/mm/lru_gen/enabled").as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            sys.read_node("/dev/cpuctl/top-app/cpu.uclamp.min")
+                .as_deref(),
+            Some("10")
+        );
+    }
+
+    #[test]
+    fn apply_stage1_falls_back_from_bbr3_to_bbr_and_reconfigures_zram() {
+        let mut inner = MockTuneSys::with_standard_android_nodes();
+        inner.nodes.insert(
+            "/proc/sys/net/ipv4/tcp_available_congestion_control".into(),
+            "reno cubic bbr\n".into(),
+        );
+        let mut sys = FaultInjectTuneSys {
+            inner,
+            fail_node: None,
+            zram_result: Some(Ok(())),
+            zram_calls: 0,
+        };
+
+        let profile = Stage1Profile::preset(TuneProfileKind::Gaming, 12_288);
+        let plan = build_stage1_plan(&profile).unwrap();
+        let report = apply_stage1_plan(&mut sys, &plan, false).unwrap();
+
+        assert_eq!(sys.zram_calls, 1);
+        assert!(report.failed.is_empty());
+        assert!(report.skipped_unsupported.is_empty());
+        assert_eq!(
+            sys.read_node("/proc/sys/net/ipv4/tcp_congestion_control")
+                .as_deref(),
+            Some("bbr")
+        );
+        assert_eq!(
+            sys.read_node("/sys/block/zram0/comp_algorithm").as_deref(),
+            Some("zstd")
+        );
     }
 }

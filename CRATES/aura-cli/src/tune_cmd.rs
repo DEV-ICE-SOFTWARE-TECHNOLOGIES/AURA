@@ -38,7 +38,7 @@ pub fn cmd_tune(args: &[String]) -> Result<(), String> {
         Some(v) => v
             .parse::<u64>()
             .map_err(|_| format!("invalid --ram-mb '{v}'"))?,
-        None => 8192,
+        None => aura_tune::detect_total_ram_mb(),
     };
     let kind = match flag_value(rest, "--profile") {
         Some(p) => TuneProfileKind::from_slug(&p).ok_or_else(|| {

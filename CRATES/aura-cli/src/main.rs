@@ -1643,6 +1643,7 @@ mod live_linux {
 
     fn default_variant_for_family(family: RootFamily) -> RootVariant {
         match family {
+            RootFamily::AuraSu => RootVariant::AuraSuNative,
             RootFamily::Magisk => RootVariant::MagiskOfficial,
             RootFamily::KernelSu => RootVariant::KernelSuNext,
             RootFamily::APatch => RootVariant::APatch,
@@ -2826,6 +2827,7 @@ mod suite_cmds {
 
     fn parse_root_method(raw: &str) -> Result<(RootFamily, RootVariant), String> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "aura" | "aura_su" | "aura-su" => Ok((RootFamily::AuraSu, RootVariant::AuraSuNative)),
             "magisk" | "official" => Ok((RootFamily::Magisk, RootVariant::MagiskOfficial)),
             "canary" => Ok((RootFamily::Magisk, RootVariant::MagiskCanary)),
             "alpha" | "magisk_alpha" => Ok((RootFamily::Magisk, RootVariant::MagiskAlpha)),
@@ -2835,13 +2837,14 @@ mod suite_cmds {
             "sukisu" | "sukisu_ultra" => Ok((RootFamily::KernelSu, RootVariant::SukiSuUltra)),
             "apatch" => Ok((RootFamily::APatch, RootVariant::APatch)),
             other => Err(format!(
-                "unknown root method '{other}' (expected magisk|kitsune|alpha|ksu|ksu_next|sukisu|apatch)"
+                "unknown root method '{other}' (expected aura-su|magisk|kitsune|alpha|ksu|ksu_next|sukisu|apatch)"
             )),
         }
     }
 
     fn parse_root_variant(raw: &str, default_family: RootFamily) -> Result<RootVariant, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "aura_su" | "aura_su_native" | "aura-su" => Ok(RootVariant::AuraSuNative),
             "magisk" | "magisk_official" => Ok(RootVariant::MagiskOfficial),
             "magisk_canary" | "canary" => Ok(RootVariant::MagiskCanary),
             "magisk_alpha" | "alpha" => Ok(RootVariant::MagiskAlpha),

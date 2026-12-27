@@ -380,3 +380,54 @@ fn recovery_context_marks_bootmode_only_and_rejects_live_toggles() {
         }
     ));
 }
+
+#[test]
+fn native_aura_su_detected_live_and_offline_in_recovery() {
+    let uapi_json = r#"{
+        "abi_version": 1,
+        "kmi": "android14-6.1",
+        "boot_mode": "early_boot",
+        "trust_mode": "aura_full",
+        "frp_guard_active": false,
+        "active_vfs_rules": 2,
+        "active_uid_grants": 1,
+        "authenticated": true
+    }"#;
+    let sys_live = MockSys::new()
+        .with_dir("/sys/module/aura_su")
+        .with_file("/data/adb/aura/uapi_live.json", uapi_json)
+        .with_file("/proc/bootconfig", "androidboot.slot_suffix = \"_b\"\n");
+
+    let live_backend = probe_backend(&sys_live, ExecutionContext::BootedAndroid);
+    let live_caps = live_backend.capabilities();
+    assert_eq!(live_caps.family, Some(RootFamily::AuraSu));
+    assert_eq!(live_caps.variant, Some(RootVariant::AuraSuNative));
+    assert_eq!(live_caps.display_root_method(), "AURA-SU");
+    assert_eq!(live_caps.kmi_string.as_deref(), Some("android14-6.1"));
+    assert!(live_caps.version_name.contains("early_boot"));
+
+    let schema = live_backend
+        .settings_schema(&sys_live, ExecutionContext::BootedAndroid)
+        .unwrap();
+    let lkm = schema_item(&schema, "aura_su.lkm.status").unwrap();
+    assert!(matches!(
+        &lkm.control,
+        SettingControl::ReadOnlyBadge { value, .. } if value.contains("Loaded")
+    ));
+    let uapi = schema_item(&schema, "aura_su.uapi.status").unwrap();
+    assert!(matches!(
+        &uapi.control,
+        SettingControl::ReadOnlyBadge { value, .. } if value.contains("Authenticated") && value.contains("aura_full")
+    ));
+
+    let sys_rec = MockSys::new()
+        .with_file("/data/adb/aura/su.key", "00")
+        .with_file("/proc/bootconfig", "androidboot.slot_suffix = \"_b\"\n");
+    let rec_backend = probe_backend(&sys_rec, ExecutionContext::CustomRecovery);
+    assert_eq!(rec_backend.capabilities().family, Some(RootFamily::AuraSu));
+    assert_eq!(
+        rec_backend.capabilities().variant,
+        Some(RootVariant::RecoveryOffline)
+    );
+    assert!(rec_backend.capabilities().version_name.contains("AURA-SU"));
+}

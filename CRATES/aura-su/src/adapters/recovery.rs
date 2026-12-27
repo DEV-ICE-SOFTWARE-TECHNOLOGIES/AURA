@@ -34,6 +34,7 @@ impl RootBackend for RecoveryBackend {
         let mut groups = Vec::new();
 
         let status_label = match self.caps.family {
+            Some(RootFamily::AuraSu) => "AURA-SU Detected Offline (BOOTMODE ONLY toggles locked)",
             Some(RootFamily::Magisk) => "Magisk Detected Offline (BOOTMODE ONLY toggles locked)",
             Some(RootFamily::KernelSu) => {
                 "KernelSU Detected Offline (BOOTMODE ONLY toggles locked)"
@@ -111,7 +112,11 @@ impl RootBackend for RecoveryBackend {
         if let Some(res) = apply_boot_patch_trigger(sys, &self.caps, key, &value) {
             return res;
         }
-        if key.starts_with("magisk.") || key.starts_with("ksu.") || key.starts_with("apatch.") {
+        if key.starts_with("aura_su.")
+            || key.starts_with("magisk.")
+            || key.starts_with("ksu.")
+            || key.starts_with("apatch.")
+        {
             ensure_context_allows(ctx, SettingAvailability::BootmodeOnly, key)?;
             return Err(RootError::UnsupportedInContext { key: key.into() });
         }

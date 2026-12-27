@@ -190,8 +190,8 @@ impl TuneDaemonState {
             }
         };
         let matched = report.applied.len();
-        let skipped = report.skipped_missing.len();
-        let failed = 0usize;
+        let skipped = report.skipped_missing.len() + report.skipped_unsupported.len();
+        let failed = report.failed.len();
         self.total_nodes = total;
         self.matched_nodes = matched;
         self.skipped_nodes = skipped;
@@ -201,6 +201,10 @@ impl TuneDaemonState {
             self.controller.active_profile = profile_kind;
         }
         Ok(report)
+    }
+
+    pub fn apply_boot_default(&mut self) {
+        let _ = self.apply_profile(self.config.default_profile, false);
     }
 
     pub fn ensure_probed(&mut self) {

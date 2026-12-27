@@ -22,6 +22,7 @@ pub enum ExecutionContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootFamily {
+    AuraSu,
     Magisk,
     KernelSu,
     APatch,
@@ -31,6 +32,7 @@ pub enum RootFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootVariant {
+    AuraSuNative,
     MagiskOfficial,
     MagiskCanary,
     MagiskAlpha,
@@ -78,6 +80,7 @@ impl RootCapabilities {
     /// Human-readable name of the active root method (e.g. `"KernelSU-Next"`, `"Magisk"`).
     pub fn display_root_method(&self) -> &'static str {
         match self.variant {
+            Some(RootVariant::AuraSuNative) => "AURA-SU",
             Some(RootVariant::KernelSuNext) => "KernelSU-Next",
             Some(RootVariant::SukiSuUltra) => "SukiSU Ultra",
             Some(RootVariant::KernelSuOfficial) => "KernelSU",
@@ -88,6 +91,7 @@ impl RootCapabilities {
             Some(RootVariant::APatch) => "APatch",
             Some(RootVariant::RecoveryOffline) => "Recovery",
             Some(RootVariant::Unrooted) | None => match self.family {
+                Some(RootFamily::AuraSu) => "AURA-SU",
                 Some(RootFamily::KernelSu) => "KernelSU",
                 Some(RootFamily::Magisk) => "Magisk",
                 Some(RootFamily::APatch) => "APatch",

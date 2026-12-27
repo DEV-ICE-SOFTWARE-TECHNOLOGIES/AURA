@@ -51,6 +51,11 @@ impl GhostAuditReport {
 /// Maps a finding category to a concrete 1-tap remediation matching the active root backend.
 pub fn map_remediation(category: &str, variant: RootVariant, package: &str) -> String {
     match (variant, category) {
+        (RootVariant::AuraSuNative, _) => {
+            format!(
+                "Keep {package} ungranted (AURA-SU Zero-Touch isolates ungranted UIDs automatically)"
+            )
+        }
         (RootVariant::KitsuneMask, _) => {
             format!("Add {package} to Kitsune SuList / MagiskHide enforce list")
         }

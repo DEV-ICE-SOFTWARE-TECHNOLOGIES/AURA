@@ -5402,6 +5402,7 @@ fn render_overview(
 fn root_eyebrow_label(app: &AuraApp) -> &'static str {
     let caps = &app.root_schema.capabilities;
     match caps.variant {
+        Some(RootVariant::AuraSuNative) => "AURA-SU · NATIVE GKI 2.0",
         Some(RootVariant::KitsuneMask) => "MAGISK · KITSUNE MASK",
         Some(RootVariant::MagiskAlpha) => "MAGISK · ALPHA",
         Some(RootVariant::MagiskCanary) => "MAGISK · CANARY",
@@ -5415,6 +5416,7 @@ fn root_eyebrow_label(app: &AuraApp) -> &'static str {
         Some(RootVariant::APatch) => "APATCH · KERNELPATCH",
         Some(RootVariant::RecoveryOffline) => "RECOVERY OFFLINE",
         Some(RootVariant::Unrooted) | None => match caps.family {
+            Some(RootFamily::AuraSu) => "AURA-SU",
             Some(RootFamily::Magisk) => "MAGISK",
             Some(RootFamily::KernelSu) => "KERNELSU",
             Some(RootFamily::APatch) => "APATCH",

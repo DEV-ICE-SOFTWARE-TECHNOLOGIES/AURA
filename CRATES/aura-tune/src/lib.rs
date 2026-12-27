@@ -23,8 +23,8 @@ pub use stage1::LinuxTuneSys;
 pub use stage1::{
     CgroupUclampSpec, EfficiencyCapConfig, FeatureLkmKind, IoSchedulerConfig, MglruConfig,
     MockTuneSys, Stage1Profile, TcpCongestionConfig, TuneAction, TuneApplyReport, TuneError,
-    TuneProfileKind, TuneResult, TuneSysAdapter, ZramConfig, apply_stage1_plan, build_stage1_plan,
-    check_kmi_lkm_compat,
+    TuneNodeFailure, TuneProfileKind, TuneResult, TuneSysAdapter, ZramConfig, apply_stage1_plan,
+    build_stage1_plan, check_kmi_lkm_compat,
 };
 pub use stage2_dtbo::{
     DtboGpuOpp, DtboGpuTuneDecision, DtboGpuTuneRequest, FdtHeaderInfo, inspect_fdt_blob,

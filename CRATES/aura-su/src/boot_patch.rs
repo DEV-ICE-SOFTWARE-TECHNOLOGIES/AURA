@@ -260,6 +260,7 @@ pub fn allocate_staging_dir(
     pid: u32,
 ) -> RootResult<PathBuf> {
     let slug = match method {
+        RootFamily::AuraSu => "aura_su",
         RootFamily::Magisk => "magisk",
         RootFamily::KernelSu => "ksu",
         RootFamily::APatch => "apatch",
@@ -362,7 +363,7 @@ pub fn inspect_boot_target(
             assert_apatch_boot_only(&dev)?;
             (PartitionKind::Boot, boot_name.clone(), dev)
         }
-        RootFamily::Magisk | RootFamily::KernelSu => {
+        RootFamily::Magisk | RootFamily::KernelSu | RootFamily::AuraSu => {
             if let Ok(dev) = resolve_partition_block(sys, &init_boot_name) {
                 (PartitionKind::InitBoot, init_boot_name, dev)
             } else {
@@ -419,6 +420,7 @@ pub fn generate_openrecoveryscript(
     target_slot: &str,
 ) -> String {
     let method_label = match method {
+        RootFamily::AuraSu => "aura-su",
         RootFamily::Magisk => "magisk",
         RootFamily::KernelSu => "kernelsu",
         RootFamily::APatch => "apatch",
@@ -441,6 +443,7 @@ pub fn generate_openrecoveryscript(
 
 fn aura_su_method_subdir(method: RootFamily, variant: RootVariant) -> Option<&'static str> {
     match (method, variant) {
+        (RootFamily::AuraSu, _) => Some("aura_su"),
         (RootFamily::Magisk, RootVariant::KitsuneMask) => Some("kitsune"),
         (RootFamily::Magisk, RootVariant::MagiskAlpha | RootVariant::MagiskCanary) => {
             Some("magisk_alpha")
@@ -576,7 +579,7 @@ pub fn discover_aura_su_artifacts(
                     }
                 }
             }
-            RootFamily::None => {}
+            RootFamily::AuraSu | RootFamily::None => {}
         }
     }
 
@@ -680,6 +683,13 @@ pub fn patch_boot_image(
             let (out, masked) = run_apatch_patch(sys, req, &target, &staging_dir, &mut notes)?;
             superkey_masked = Some(masked);
             out
+        }
+        RootFamily::AuraSu => {
+            let _ = sys.remove_dir_all(&staging_dir);
+            return Err(RootError::Backend(
+                "native AURA-SU init_boot patching runs via `aura setup` or `patch_init_boot_for_aura_su`"
+                    .into(),
+            ));
         }
         RootFamily::None => unreachable!(),
     };

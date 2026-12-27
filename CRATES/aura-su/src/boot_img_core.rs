@@ -806,10 +806,10 @@ pub fn patch_boot_image_bytes(
             })?;
             validate_superkey(sk)?;
         }
-        RootFamily::KernelSu => {
+        RootFamily::KernelSu | RootFamily::AuraSu => {
             if info.has_kernel && info.kmi.as_ref().is_none_or(|k| !k.is_gki2) {
                 return Err(RootError::InvalidKmi(
-                    "KernelSU LKM requires a GKI 2.0 kernel image with valid KMI (androidNN-X.Y)"
+                    "KernelSU/AURA-SU LKM requires a GKI 2.0 kernel image with valid KMI (androidNN-X.Y)"
                         .into(),
                 ));
             }

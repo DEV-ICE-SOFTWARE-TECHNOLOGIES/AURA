@@ -7,7 +7,9 @@ use aura_core::{
     SettingControl, SettingGroup, SettingItem, SettingSchema, SettingValue,
 };
 
-use crate::adapters::{APatchBackend, KernelSuBackend, MagiskBackend, RecoveryBackend};
+use crate::adapters::{
+    APatchBackend, AuraSuBackend, KernelSuBackend, MagiskBackend, RecoveryBackend,
+};
 use crate::error::{RootError, RootResult};
 use crate::ipc::AURAD_STATE_PATH;
 use crate::kmi::detect_kmi_with_fallback;
@@ -54,6 +56,16 @@ pub fn probe_backend(sys: &dyn SysEnv, ctx: ExecutionContext) -> Box<dyn RootBac
         return Box::new(RecoveryBackend::new(caps));
     }
 
+    if let Some(mut caps) = probe_aura_su(sys) {
+        if caps.kmi_string.is_none() {
+            caps.kmi_string = kmi_string;
+        }
+        caps.is_gki2 = is_gki2 || caps.kmi_string.is_some();
+        caps.supports_ab_inactive_slot = supports_ab_inactive_slot;
+        caps.supports_live_boot_patch = true;
+        return Box::new(AuraSuBackend::new(caps));
+    }
+
     if let Some(mut caps) = probe_kernelsu(sys) {
         caps.kmi_string = kmi_string;
         caps.is_gki2 = is_gki2;
@@ -93,6 +105,18 @@ pub fn probe_backend(sys: &dyn SysEnv, ctx: ExecutionContext) -> Box<dyn RootBac
 }
 
 fn probe_offline_capabilities(sys: &dyn SysEnv) -> RootCapabilities {
+    if sys.is_file(Path::new("/data/adb/aura/su.key"))
+        || sys.is_file(Path::new("/data/adb/aura/bin/aura-init"))
+    {
+        return RootCapabilities {
+            family: Some(RootFamily::AuraSu),
+            variant: Some(RootVariant::RecoveryOffline),
+            version_name: "AURA-SU (Recovery Offline)".into(),
+            supports_default_unmount: true,
+            supports_app_profiles: true,
+            ..RootCapabilities::default()
+        };
+    }
     if sys.is_file(Path::new("/data/adb/magisk.db")) {
         return RootCapabilities {
             family: Some(RootFamily::Magisk),
@@ -126,6 +150,60 @@ fn probe_offline_capabilities(sys: &dyn SysEnv) -> RootCapabilities {
         version_name: "Recovery Offline".into(),
         ..RootCapabilities::default()
     }
+}
+
+fn probe_aura_su(sys: &dyn SysEnv) -> Option<RootCapabilities> {
+    #[derive(serde::Deserialize)]
+    struct UapiLiveInfo {
+        #[serde(default)]
+        authenticated: bool,
+        #[serde(default)]
+        boot_mode: Option<String>,
+        #[serde(default)]
+        kmi: Option<String>,
+    }
+
+    let uapi = sys
+        .read_to_string(Path::new("/data/adb/aura/uapi_live.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<UapiLiveInfo>(&raw).ok());
+
+    let lkm_present = sys.is_dir(Path::new("/sys/module/aura_su"))
+        || sys.is_file(Path::new("/sys/module/aura_su/parameters/kmi"));
+    let uapi_auth = uapi.as_ref().is_some_and(|u| u.authenticated);
+
+    if !lkm_present && !uapi_auth {
+        return None;
+    }
+
+    let boot_mode = uapi
+        .as_ref()
+        .and_then(|u| u.boot_mode.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kmi_string = uapi
+        .as_ref()
+        .and_then(|u| u.kmi.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let version_name = match boot_mode {
+        Some(mode) => format!("AURA-SU {} ({mode})", env!("CARGO_PKG_VERSION")),
+        None => format!("AURA-SU {} (GKI 2.0)", env!("CARGO_PKG_VERSION")),
+    };
+
+    Some(RootCapabilities {
+        family: Some(RootFamily::AuraSu),
+        variant: Some(RootVariant::AuraSuNative),
+        version_name,
+        version_code: 100,
+        supports_default_unmount: true,
+        supports_app_profiles: true,
+        supports_live_boot_patch: true,
+        kmi_string,
+        ..RootCapabilities::default()
+    })
 }
 
 fn probe_magisk(sys: &dyn SysEnv) -> Option<RootCapabilities> {
