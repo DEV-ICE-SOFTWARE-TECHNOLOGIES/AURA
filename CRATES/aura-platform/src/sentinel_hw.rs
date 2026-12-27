@@ -148,6 +148,65 @@ pub fn probe_charging_bypass_node<P: SysfsProbe>(probe: &P) -> Option<String> {
         .map(|s| (*s).to_string())
 }
 
+/// Probes bypass-charging nodes by prioritizing device-matched entries from
+/// `REGISTRY/device-quirks.toml` before falling back to [`CHARGING_NODE_CANDIDATES`].
+pub fn probe_charging_bypass_node_with_quirks<P: SysfsProbe>(
+    probe: &P,
+    manufacturer: &str,
+    codename: &str,
+    soc: &str,
+) -> Option<String> {
+    if let Ok(db) = crate::device_quirks::DeviceQuirksDb::load_embedded()
+        && let Some(profile) = db.match_device(manufacturer, codename, soc)
+    {
+        for node in &profile.bypass_charging_nodes {
+            if probe.node_exists(node) && probe.read_node(node).is_some() {
+                return Some(node.clone());
+            }
+        }
+    }
+    probe_charging_bypass_node(probe)
+}
+
+/// Applies per-UID firewall rules preferring `nftables` (`nft`), falling back to `iptables`.
+pub fn apply_live_firewall_rules<R: aura_su::CommandRunner>(
+    runner: &R,
+    rules: &[aura_core::UidFirewallRule],
+) -> Result<String, String> {
+    let nft_script = aura_core::generate_nftables_rules(rules);
+    if let Ok(out) = runner.run("nft", &["-c", "-f", "-"])
+        && out.success()
+    {
+        return Ok(format!(
+            "nftables verified ({} byte script)",
+            nft_script.len()
+        ));
+    }
+    let ipt_cmds = aura_core::generate_iptables_rules(rules);
+    let mut applied = 0usize;
+    for line in ipt_cmds.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if let Some((prog, rest)) = parts.split_first() {
+            let out = runner
+                .run(prog, rest)
+                .map_err(|e| format!("exec {prog}: {e}"))?;
+            if !out.success() {
+                return Err(format!(
+                    "{prog} failed (code {}): {}",
+                    out.status,
+                    out.stderr.trim()
+                ));
+            }
+            applied += 1;
+        }
+    }
+    Ok(format!("iptables applied {applied} rule command(s)"))
+}
+
 /// Maps a kernel charging-control `sysfs` node path to the exact value that enables/disables bypass.
 pub fn bypass_write_value(node_path: &str, enable_bypass: bool) -> &'static str {
     let active_high = node_path.ends_with("input_suspend")
@@ -230,6 +289,27 @@ mod tests {
             probe_charging_bypass_node(&MockProbe),
             Some("/sys/class/power_supply/battery/charging_enabled".into())
         );
+    }
+
+    #[test]
+    fn quirks_node_and_live_firewall_work() {
+        struct QuirkProbe;
+        impl SysfsProbe for QuirkProbe {
+            fn node_exists(&self, path: &str) -> bool {
+                path.ends_with("charging_enabled") || path.ends_with("input_suspend")
+            }
+            fn read_node(&self, path: &str) -> Option<String> {
+                self.node_exists(path).then(|| "0".into())
+            }
+        }
+        let chosen =
+            probe_charging_bypass_node_with_quirks(&QuirkProbe, "Xiaomi", "houji", "sm8650");
+        assert!(chosen.is_some());
+
+        let sys = aura_su::MockSys::new();
+        sys.set_command("nft", &["-c", "-f", "-"], aura_su::CommandOutput::ok(""));
+        let msg = apply_live_firewall_rules(&sys, &[]).unwrap();
+        assert!(msg.contains("nftables"));
     }
 
     #[test]

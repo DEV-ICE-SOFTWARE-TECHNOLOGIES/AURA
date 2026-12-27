@@ -195,6 +195,57 @@ impl NamespaceSnapshotProvider for LinuxNamespaceSnapshotProvider {
     }
 }
 
+/// Enters `target_pid`'s mount namespace inside an isolated worker thread via `setns(fd, CLONE_NEWNS)`
+/// so `aurad`'s own mount namespace is never mutated. Fails closed on non-root / `EPERM`.
+#[cfg(target_os = "linux")]
+pub fn audit_pid_with_setns(target_pid: u32) -> Result<NamespaceSnapshot, String> {
+    if target_pid == 0 {
+        return Err("invalid target PID 0".into());
+    }
+    let handle = std::thread::spawn(move || {
+        use std::os::unix::io::AsRawFd;
+        let ns_path = format!("/proc/{target_pid}/ns/mnt");
+        let ns_file = std::fs::File::open(&ns_path)
+            .map_err(|e| format!("open {ns_path} (uid=0 required for setns): {e}"))?;
+        let rc = unsafe { libc::setns(ns_file.as_raw_fd(), libc::CLONE_NEWNS) };
+        if rc != 0 {
+            return Err(format!(
+                "setns(CLONE_NEWNS) for pid {target_pid} failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let proc_mounts = std::fs::read_to_string("/proc/self/mountinfo")
+            .or_else(|_| std::fs::read_to_string("/proc/self/mounts"))
+            .map_err(|e| format!("read mountinfo inside ns {target_pid}: {e}"))?;
+        let proc_maps =
+            std::fs::read_to_string(format!("/proc/{target_pid}/maps")).unwrap_or_default();
+        let selinux_context = std::fs::read_to_string(format!("/proc/{target_pid}/attr/current"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let adb_dir_visible = std::path::Path::new("/data/adb").exists();
+        let su_binary_visible = [
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/vendor/bin/su",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists());
+        Ok(NamespaceSnapshot {
+            proc_mounts,
+            proc_maps,
+            suspicious_props: Vec::new(),
+            adb_dir_visible,
+            su_binary_visible,
+            selinux_context,
+        })
+    });
+    handle
+        .join()
+        .map_err(|_| "setns audit worker thread panicked".to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +276,12 @@ mod tests {
         );
         assert_eq!(leaky.leak_count(), 4);
         assert_eq!(leaky.warning_count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn setns_audit_fails_closed_for_invalid_pid() {
+        assert!(audit_pid_with_setns(0).is_err());
+        assert!(audit_pid_with_setns(u32::MAX).is_err());
     }
 }

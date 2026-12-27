@@ -86,7 +86,14 @@ pub struct TelemetryRingBuffer {
 
 impl Default for TelemetryRingBuffer {
     fn default() -> Self {
-        Self::with_demo_data(DEFAULT_RING_CAPACITY)
+        #[cfg(any(test, target_arch = "wasm32"))]
+        {
+            Self::with_demo_data(DEFAULT_RING_CAPACITY)
+        }
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        {
+            Self::new(DEFAULT_RING_CAPACITY)
+        }
     }
 }
 
@@ -98,6 +105,7 @@ impl TelemetryRingBuffer {
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn with_demo_data(cap: usize) -> Self {
         let mut rb = Self::new(cap);
         for i in 0..cap.clamp(16, 48) {

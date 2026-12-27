@@ -48,7 +48,7 @@
       ]
     },
     "desk_instrument_g100_de": {
-      "sha256": "08373ef212fcb7f4b16a46b91a7729e667bc699fe1cd2b33045fb38c42fc8377",
+      "sha256": "e5a430aec0a559f38d819d9639a8030349fd500c2e16d1a803624e453479180d",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -59,7 +59,7 @@
       ]
     },
     "desk_instrument_g100_en": {
-      "sha256": "08373ef212fcb7f4b16a46b91a7729e667bc699fe1cd2b33045fb38c42fc8377",
+      "sha256": "e5a430aec0a559f38d819d9639a8030349fd500c2e16d1a803624e453479180d",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -70,7 +70,7 @@
       ]
     },
     "desk_instrument_white_de": {
-      "sha256": "66d3e998f4627243d2d77e66f9c7eacd004549998a480031a4fb8c88413419c9",
+      "sha256": "c3bd7ae51d24e562cd40a2c2768389c7cc5af03ad5670bb9aaec13cd0cf51eff",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -81,7 +81,7 @@
       ]
     },
     "desk_instrument_white_en": {
-      "sha256": "66d3e998f4627243d2d77e66f9c7eacd004549998a480031a4fb8c88413419c9",
+      "sha256": "c3bd7ae51d24e562cd40a2c2768389c7cc5af03ad5670bb9aaec13cd0cf51eff",
       "width": 540,
       "height": 960,
       "mean_rgba": [

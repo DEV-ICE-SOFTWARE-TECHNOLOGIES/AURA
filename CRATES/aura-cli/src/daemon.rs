@@ -2644,6 +2644,12 @@ mod unix_server {
         }
     }
 
+    /// Loads persisted ITTK automation rules from `/data/adb/aura/automations.toml` if present.
+    pub fn load_persisted_automations() -> Option<aura_core::AutomationConfig> {
+        let raw = std::fs::read_to_string("/data/adb/aura/automations.toml").ok()?;
+        aura_core::AutomationConfig::from_toml_strict(&raw).ok()
+    }
+
     pub fn run_daemon(args: &[String]) -> Result<(), String> {
         let mut socket_path = PathBuf::from(AURAD_SOCKET_PATH);
         let mut trigger_cert_override: Option<String> = None;
@@ -2700,6 +2706,10 @@ mod unix_server {
                 b"sesame-handoff\n",
                 0o600,
             );
+        }
+
+        if let Some(cfg) = load_persisted_automations() {
+            eprintln!("aurad: loaded {} ITTK automation rule(s)", cfg.rules.len());
         }
 
         // Idempotent `daemon start`: if an existing aurad is already healthy on the socket, exit 0.

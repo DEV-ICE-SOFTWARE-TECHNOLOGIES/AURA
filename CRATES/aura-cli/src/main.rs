@@ -4402,15 +4402,29 @@ mod suite_cmds {
         let sub = args.first().map(String::as_str).unwrap_or("status");
         let state = aura_core::DeskInstrumentState::default();
         match sub {
-            "status" | "config" => {
+            "status" | "config" | "sample" => {
+                #[cfg(target_os = "linux")]
+                let sample = aura_platform::desk_daemon::sample_live_desk_telemetry();
+                #[cfg(not(target_os = "linux"))]
+                let sample = aura_core::DeskSample::default();
                 println!(
-                    "{{\"active\":{},\"layout\":\"{:?}\",\"trigger\":\"{:?}\",\"idle_timeout_secs\":{},\"dream_service_bypass\":{},\"oled_pixel_shift\":{}}}",
-                    state.active,
-                    state.layout,
-                    state.trigger_mode,
-                    state.idle_timeout_secs,
-                    state.dream_service_bypass,
-                    state.oled_pixel_shift
+                    "{}",
+                    serde_json::json!({
+                        "active": state.active,
+                        "layout": format!("{:?}", state.layout),
+                        "trigger": format!("{:?}", state.trigger_mode),
+                        "idle_timeout_secs": state.idle_timeout_secs,
+                        "dream_service_bypass": state.dream_service_bypass,
+                        "oled_pixel_shift": state.oled_pixel_shift,
+                        "live_sample": {
+                            "cpu_pct": sample.cpu_pct,
+                            "watts": sample.watts,
+                            "batt_temp_c": sample.batt_temp_c,
+                            "soc_temp_c": sample.soc_temp_c,
+                            "net_down_kbps": sample.net_down_kbps,
+                            "net_up_kbps": sample.net_up_kbps,
+                        }
+                    })
                 );
                 Ok(())
             }
@@ -4425,7 +4439,7 @@ mod suite_cmds {
                 Ok(())
             }
             other => Err(format!(
-                "unknown `aura desk` action '{other}' (expected start|stop|status|config)"
+                "unknown `aura desk` action '{other}' (expected start|stop|status|config|sample)"
             )),
         }
     }
@@ -4437,13 +4451,26 @@ mod suite_cmds {
             .find(|w| w[0] == "--package")
             .map(|w| w[1].as_str())
             .unwrap_or("com.example.banking");
+        let pid = args
+            .windows(2)
+            .find(|w| w[0] == "--pid")
+            .and_then(|w| w[1].parse::<u32>().ok());
         match sub {
             "scan" => {
-                let snap = aura_platform::ghost_probe::NamespaceSnapshot::default();
+                #[cfg(target_os = "linux")]
+                let snap = if let Some(target_pid) = pid {
+                    aura_platform::ghost_probe::audit_pid_with_setns(target_pid)?
+                } else {
+                    use aura_platform::ghost_probe::NamespaceSnapshotProvider;
+                    aura_platform::ghost_probe::LinuxNamespaceSnapshotProvider
+                        .capture_for_app(pkg, None)?
+                };
+                #[cfg(not(target_os = "linux"))]
+                return Err("live Ghost namespace scanning requires Linux".into());
                 let report = aura_platform::ghost_probe::analyze_namespace_snapshot(
                     pkg,
-                    None,
-                    RootVariant::Unrooted,
+                    pid,
+                    RootVariant::AuraSuNative,
                     &snap,
                 );
                 println!(
@@ -4453,7 +4480,7 @@ mod suite_cmds {
                 Ok(())
             }
             "remediate" => {
-                let msg = aura_core::map_remediation("mount", RootVariant::SukiSuUltra, pkg);
+                let msg = aura_core::map_remediation("mount", RootVariant::AuraSuNative, pkg);
                 println!("{msg}");
                 Ok(())
             }
@@ -4467,8 +4494,24 @@ mod suite_cmds {
         let sub = args.first().map(String::as_str).unwrap_or("status");
         match sub {
             "status" => {
+                #[cfg(target_os = "linux")]
+                let bypass_node =
+                    aura_platform::sentinel_hw::probe_charging_bypass_node_with_quirks(
+                        &aura_platform::sentinel_hw::LinuxSysfsProbe,
+                        "",
+                        "",
+                        "",
+                    );
+                #[cfg(not(target_os = "linux"))]
+                let bypass_node: Option<String> = None;
                 println!(
-                    "{{\"bypass\":\"smart_limit\",\"firewall\":\"nftables_ready\",\"usb_lockdown\":\"standby\",\"duress\":\"disabled\"}}"
+                    "{}",
+                    serde_json::json!({
+                        "bypass_node": bypass_node,
+                        "firewall": "nftables_or_iptables",
+                        "usb_lockdown": "standby",
+                        "duress": "disabled",
+                    })
                 );
                 Ok(())
             }
@@ -4488,11 +4531,26 @@ mod suite_cmds {
                 Ok(())
             }
             "firewall" => {
-                let nft = aura_core::generate_nftables_rules(&[]);
-                print!("{nft}");
+                if args.iter().any(|a| a == "--apply") {
+                    let msg = aura_platform::sentinel_hw::apply_live_firewall_rules(&RealSys, &[])?;
+                    println!("{msg}");
+                } else {
+                    let nft = aura_core::generate_nftables_rules(&[]);
+                    print!("{nft}");
+                }
                 Ok(())
             }
             "usb-lockdown" => {
+                #[cfg(target_os = "linux")]
+                if args.iter().any(|a| a == "--lock") {
+                    let node = aura_platform::sentinel_hw::apply_usb_lockdown_sysfs(true)?;
+                    println!("{{\"locked\":true,\"node\":\"{node}\"}}");
+                    return Ok(());
+                } else if args.iter().any(|a| a == "--unlock") {
+                    let node = aura_platform::sentinel_hw::apply_usb_lockdown_sysfs(false)?;
+                    println!("{{\"locked\":false,\"node\":\"{node}\"}}");
+                    return Ok(());
+                }
                 let s = aura_core::UsbLockdownState {
                     enabled: true,
                     screen_locked: true,
@@ -4514,8 +4572,24 @@ mod suite_cmds {
     }
 
     pub(crate) fn cmd_automation(args: &[String]) -> Result<(), String> {
-        let sub = args.first().map(String::as_str).unwrap_or("demo");
+        const AUTOMATIONS_PATH: &str = "/data/adb/aura/automations.toml";
+        let sub = args.first().map(String::as_str).unwrap_or("list");
         match sub {
+            "list" => {
+                let path = Path::new(AUTOMATIONS_PATH);
+                if !path.exists() {
+                    println!("{{\"rules\":[],\"path\":\"{AUTOMATIONS_PATH}\"}}");
+                    return Ok(());
+                }
+                let text = fs::read_to_string(path)
+                    .map_err(|e| format!("read {AUTOMATIONS_PATH}: {e}"))?;
+                let cfg = aura_core::AutomationConfig::from_toml_strict(&text)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?
+                );
+                Ok(())
+            }
             "validate" => {
                 let path = args
                     .get(1)
@@ -4525,15 +4599,27 @@ mod suite_cmds {
                 println!("Valid automation config: {} rule(s)", cfg.rules.len());
                 Ok(())
             }
-            "demo" => {
+            "apply" => {
+                let path = args
+                    .get(1)
+                    .ok_or("`aura automation apply` requires <file.toml>")?;
+                let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+                let cfg = aura_core::AutomationConfig::from_toml_strict(&text)?;
+                aura_su::write_file_atomic(
+                    &RealSys,
+                    Path::new(AUTOMATIONS_PATH),
+                    text.as_bytes(),
+                    0o600,
+                )
+                .map_err(|e| e.to_string())?;
                 println!(
-                    "{{\"engine\":\"ittk\",\"max_chain_depth\":{},\"sandbox\":\"no_shell_exec\"}}",
-                    aura_core::MAX_AUTOMATION_CHAIN_DEPTH
+                    "Applied {} ITTK rule(s) -> {AUTOMATIONS_PATH} (0600)",
+                    cfg.rules.len()
                 );
                 Ok(())
             }
             other => Err(format!(
-                "unknown `aura automation` action '{other}' (expected validate|demo)"
+                "unknown `aura automation` action '{other}' (expected list|validate|apply)"
             )),
         }
     }
@@ -4566,27 +4652,67 @@ mod suite_cmds {
 
     pub(crate) fn cmd_dna(args: &[String]) -> Result<(), String> {
         let sub = args.first().map(String::as_str).unwrap_or("export");
-        let dna = aura_core::AuraDnaLockfile {
-            schema_version: 1,
-            created_label: "current".into(),
-            boot_fingerprint: "android".into(),
-            kmi: "android14-6.1".into(),
-            root_method: "unified".into(),
-            modules: vec![],
-            settings: Default::default(),
-            linux_profiles: vec![],
+        let build_live_dna = || -> aura_core::AuraDnaLockfile {
+            let kmi = std::fs::read_to_string("/proc/version")
+                .ok()
+                .and_then(|v| {
+                    v.split_whitespace()
+                        .nth(2)
+                        .map(|s| s.split('-').take(2).collect::<Vec<_>>().join("-"))
+                })
+                .unwrap_or_else(|| "unknown".into());
+            let mut dna = aura_core::AuraDnaLockfile {
+                schema_version: 1,
+                created_label: aura_core::aura_build_version().to_string(),
+                boot_fingerprint: aura_core::scrub_privacy(
+                    &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
+                )
+                .trim()
+                .chars()
+                .take(96)
+                .collect(),
+                kmi,
+                root_method: if Path::new(aura_su::AURA_SU_PUBKEY_PATH).exists() {
+                    "aura_su".into()
+                } else {
+                    "unified".into()
+                },
+                modules: vec![],
+                settings: Default::default(),
+                linux_profiles: vec![],
+            };
+            dna.sanitize_dna_lockfile();
+            dna
         };
         match sub {
             "export" => {
-                println!("{}", dna.to_toml()?);
+                let dna = build_live_dna();
+                println!("{}", aura_core::scrub_privacy(&dna.to_toml()?));
                 Ok(())
             }
             "qr" => {
+                let dna = build_live_dna();
                 println!("{}", aura_core::encode_dna_qr_payload(&dna)?);
                 Ok(())
             }
+            "import" => {
+                let path = args
+                    .get(1)
+                    .ok_or("`aura dna import` requires <lockfile.toml>")?;
+                let raw = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+                let scrubbed = aura_core::scrub_privacy(&raw);
+                let mut dna = aura_core::AuraDnaLockfile::from_toml(&scrubbed)?;
+                dna.sanitize_dna_lockfile();
+                println!(
+                    "Validated sanitized AURA DNA lockfile (schema v{}, kmi={}, {} modules)",
+                    dna.schema_version,
+                    dna.kmi,
+                    dna.modules.len()
+                );
+                Ok(())
+            }
             other => Err(format!(
-                "unknown `aura dna` action '{other}' (expected export|qr)"
+                "unknown `aura dna` action '{other}' (expected export|qr|import)"
             )),
         }
     }
@@ -4607,7 +4733,36 @@ mod suite_cmds {
 
     pub(crate) fn cmd_blackbox(args: &[String]) -> Result<(), String> {
         let sub = args.first().map(String::as_str).unwrap_or("timeline");
-        let tl = aura_core::build_crash_timeline(&[], "");
+        let mut pstore_buf = String::new();
+        let mut events: Vec<String> = Vec::new();
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(entries) = fs::read_dir("/sys/fs/pstore") {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    if (name.starts_with("console-ramoops") || name.starts_with("dmesg-ramoops"))
+                        && let Ok(text) = fs::read_to_string(&p)
+                    {
+                        events.push(format!("pstore:{name} ({} bytes)", text.len()));
+                        let tail_start = text.len().saturating_sub(16_384);
+                        pstore_buf.push_str(&text[tail_start..]);
+                        pstore_buf.push('\n');
+                    }
+                }
+            }
+            if pstore_buf.is_empty()
+                && let Ok(out) = std::process::Command::new("dmesg").output()
+                && out.status.success()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let tail_start = text.len().saturating_sub(8_192);
+                pstore_buf.push_str(&text[tail_start..]);
+                events.push("dmesg:bounded_tail".into());
+            }
+        }
+        let scrubbed_pstore = aura_core::scrub_privacy(&pstore_buf);
+        let tl = aura_core::build_crash_timeline(&events, &scrubbed_pstore);
         match sub {
             "timeline" => {
                 println!(
