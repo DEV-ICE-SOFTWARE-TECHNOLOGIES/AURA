@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261271] — 2026-12-27
+
+### Changes
+- feat(aura-su): add SwitchRoot-proof gzip self-contained empty-/data bootstrap for AVB Yellow factory-reset survival (`586918a`)
+
+---
+
 ## [V261270] — 2026-12-27
 
 ### Changes
