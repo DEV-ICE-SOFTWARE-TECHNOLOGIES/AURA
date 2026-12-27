@@ -2,6 +2,15 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261257] — 2026-12-27
+
+### Changes
+- feat(hardening,ux,docs): add fuzz_avb_vbmeta, doctor --report scrubbing, Wave A/B palette commands, and AURA 1.0 docs sync (`ef88f30`)
+- feat(pkg,templates): add Pure-Rust AURA GApps anti-bootloop gates and declarative zero-blob recipes (`80fb7e4`)
+- feat(platform,cli,core): wire live Ghost setns, Sentinel quirks/firewall, Desk sysfs sampling, ITTK persistence, DNA, and Blackbox pstore (`61a5f37`)
+
+---
+
 ## [V261256] — 2026-12-27
 
 ### Changes
