@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261256] — 2026-12-27
+
+### Changes
+- feat(term,linux,files): add real /dev/ptmx PTY, AuraBridge IME forwarding, live Linux probe/rootfs extractor, and Linux VFS/container/WebDAV/1-Tap backends (`04a8638`)
+- feat(platform,core,super): add triple-buffered 120-FPS DRM damage tracking, NEON tile scheduler, and liblp slot cloning (`6e7b48e`)
+
+---
+
 ## [V261255] — 2026-12-27
 
 ### Changes
