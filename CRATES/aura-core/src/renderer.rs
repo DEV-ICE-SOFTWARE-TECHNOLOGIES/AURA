@@ -8487,9 +8487,9 @@ fn render_setup_wizard(
                     dp,
                 );
                 let p_tone = match setup.payload_source {
-                    SetupPayloadSource::OfflineBundle { .. } => BadgeTone::Success,
-                    SetupPayloadSource::OnlineSourcesJson => BadgeTone::Info,
-                    SetupPayloadSource::OfflineNoNetwork => BadgeTone::Warning,
+                    SetupPayloadSource::BundledKmiPool { .. } => BadgeTone::Success,
+                    SetupPayloadSource::OnlineKmiFallback => BadgeTone::Info,
+                    SetupPayloadSource::OfflineNoPool => BadgeTone::Warning,
                 };
                 let (pbg, pfg) = badge_colors(p_tone, pal);
                 draw_carbon_tag(
@@ -8609,7 +8609,7 @@ fn render_setup_wizard(
 
             // 2b. Root Method Selection
             dl.draw_text(
-                "ROOT METHOD (AURA-SU · BOOT_PATCH)",
+                "ROOT METHOD (AURA-SU · ZERO-TOUCH)",
                 x0,
                 y,
                 FontFace::PlexMonoRegular,

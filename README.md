@@ -83,16 +83,18 @@ su -c "/data/adb/aura/bin/aura root uapi-status" # -> connected: true, authentic
 adb reboot bootloader && fastboot flash init_boot_b stock_init_boot.img && fastboot reboot
 ```
 
-### Option 2 — Setup ZIP or Web Installer *(Existing Root / Custom Recovery)*
-Download **`AURA-ONLINE-SETUP-VXXXXXX.zip`** (~5 MB, manifest-only — downloads the single matching `aura_su.ko` via Pure-Rust `rustls`) or **`AURA-OFFLINE-SETUP-VXXXXXX.zip`** (bundles ephemeral CI-built GKI 2.0 `aura_su.ko` pools for `android14-6.1`, `android15-6.6`, `android16-6.12` with lazy single-KMI extraction) from [GitHub Releases](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest) or use the **[Web Installer](https://dev-ice-software-technologies.github.io/AURA/webflash.html)** in Chrome/Edge.
+### Option 2 — Self-Contained Release ZIP or Web Installer *(100% Offline, Zero Internet Required)*
+Download the single self-contained **`AURA-VXXXXXX.zip`** from [GitHub Releases](https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest) — it bundles **`aura-arm64`**, **`AuraBridge.dex`**, **`AuraTrigger.apk`**, **`aura-init`**, and all CI-built GKI 2.0 **`aura_su.ko`** KMI pools (`android14-6.1`, `android15-6.6`, `android16-6.12`) with lazy single-KMI extraction, so **no internet connection is ever required**. Or push it directly via the **[Web Installer](https://dev-ice-software-technologies.github.io/AURA/webflash.html)** in Chrome/Edge.
 
-Resolve & patch from the KMI pool manifest:
+> **Using Magisk, KernelSU, SukiSU or APatch already?** AURA installs exclusively native **`AURA-SU`** and no longer bundles third-party root installers. You can still select **Keep Current Root** to run AURA as your Root Manager and test the full suite before switching to `AURA-SU`.
+
+Resolve & patch directly from the single release ZIP:
 ```bash
 aura root patch-init-boot \
   --input stock_init_boot.img --output out_init_boot.img \
   --init aura-init --pubkey <64hex> \
   --kmi-manifest kmi-pool-manifest.json --boot stock_boot.img \
-  --pool-zip AURA-OFFLINE-SETUP-VXXXXXX.zip --slot _b --trust-mode aura_full
+  --pool-zip AURA-VXXXXXX.zip --slot _b --trust-mode aura_full
 
 # Multi-module EROFS Schema v3 stress test (dry-run or live sandbox on device)
 aura su stress-test --dry-run --json
@@ -112,7 +114,7 @@ aura tune app-profile com.miHoYo.GenshinImpact gaming
 | --- | --- | --- |
 | **Native `aura_su.ko` + `"aura_su_v1"` UAPI** | **LIVE VERIFIED** | Ed25519 challenge-verify, pinning, global `Enforcing`, per-UID `su` shim, `10/10` KCFI |
 | **Randomized Launcher Icon & 120 Hz UI** | **LIVE VERIFIED** | Pure-Rust V2 signer, auto-provision/hot-reload, `AuraBridge.dex` (`88.9 FPS`) & DRM/KMS (`~70 FPS`) |
-| **Pure-Rust `init_boot` Patcher & Legacy Adapters** | **LIVE VERIFIED** | LZ4-legacy, CPIO `rdev`, `AVB0`/`AVBf` footer (zero `avbtool`); optional Magisk/KSU/APatch adapters |
+| **Pure-Rust `init_boot` Patcher & Companion Root Adapters** | **LIVE VERIFIED** | LZ4-legacy/frame/gzip, CPIO `rdev`, `AVB0`/`AVBf` footer (zero `avbtool`); manages existing Magisk/KSU/APatch installs (AURA installs only `AURA-SU`) |
 | **Systemless Modules 2.0 (`Schema v3`)** | **VERIFIED & HARDENED** | 4 visibility scopes, scope-aware & parent-whiteout conflict detection, atomic RCU transaction rollback, `aura su stress-test --dry-run\|--live-sandbox` |
 | **AURA Tune — Stage 1 (KMI-Safe Runtime)** | **LIVE VERIFIED** | Zero custom kernel forks; ZSTD-ZRAM, MGLRU, TCP BBR, I/O, EAS/`uclamp` (`21/21` Android 17 nodes), 120 Hz UI & low-power Per-App Auto-Switch (`tune-profiles.toml`) |
 | **AURA Tune — Stage 2 (DTBO OPP) & Feature LKMs** | **PLANNED (P3)** | Safety gates (`WritePermit`), `device-quirks.toml` & FDT header verifier exist; binary OPP rewriter & feature-LKM CI builds pending |
@@ -137,7 +139,7 @@ aura tune app-profile com.miHoYo.GenshinImpact gaming
 | `CRATES/aura-{super,recovery,files,term,linux,webui,wasm}` | `super`/`aura_core`, donor recovery, 5-world VFS + Cloud Backup, Terminal, Linux, localhost WebUI, 0-import WASM | `MIT OR Apache-2.0` |
 | `KERNEL/aura-su-lkm/` | Minimal ARM64 GKI 2.0 LKM (`aura_su.ko`): `"aura_su_v1"` Netlink, Ed25519 pinning, scoped `u:r:su:s0` + trigger socket SELinux policy, Zero-Touch hooks, RCU VFS, FRP-Write-Guard. **Zero `.ko` in Git.** | **`GPL-2.0-only`** |
 | `ANDROID/bridge/` & `ANDROID/trigger/` | Minimal `AuraBridge.dex` (`0x01..0x0C` HWUI DisplayList) & frozen Zero-UI `a.a.A` launcher stub | `MIT OR Apache-2.0` |
-| `PACKAGING/`, `SCRIPTS/`, `REGISTRY/`, `SITE/` | Dual Setup ZIPs, `build-aura-su-lkm.sh`, Hub & legacy `sources.json`, GitHub Pages portal | `MIT OR Apache-2.0` |
+| `PACKAGING/`, `SCRIPTS/`, `REGISTRY/`, `SITE/` | Single self-contained `AURA-VXXXXXX.zip` packaging, `build-aura-su-lkm.sh`, Online Hub registry, GitHub Pages portal | `MIT OR Apache-2.0` |
 
 ---
 

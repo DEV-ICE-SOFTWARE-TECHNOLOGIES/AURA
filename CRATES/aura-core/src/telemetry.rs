@@ -112,8 +112,8 @@ impl DeviceTelemetry {
             ],
             downloads: vec![
                 DownloadArtifact {
-                    name: "AURA-ONLINE-SETUP.zip".into(),
-                    path: "/sdcard/Download/AURA-ONLINE-SETUP.zip".into(),
+                    name: "AURA-V261253.zip".into(),
+                    path: "/sdcard/Download/AURA-V261253.zip".into(),
                     size_bytes: 3_420_160,
                 },
                 DownloadArtifact {

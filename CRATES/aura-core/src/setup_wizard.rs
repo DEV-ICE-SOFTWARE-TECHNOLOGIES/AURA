@@ -69,45 +69,23 @@ pub enum SetupInstallMode {
 }
 
 /// Root method action selected in Step 2 (gated with `LOCKED BL` when bootloader is locked).
+///
+/// AURA installs exclusively native `AURA-SU`. Users running an existing third-party
+/// root solution (Magisk, KernelSU, SukiSU, APatch) select `KeepCurrent` to use AURA
+/// as their Root Manager without replacing their setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupRootChoice {
     #[default]
     KeepCurrent,
     AuraSu,
-    Magisk,
-    Kitsune,
-    KernelSuLkm,
-    SukiSuSusfs,
-    APatch,
 }
 
 impl SetupRootChoice {
-    pub const ALL: [SetupRootChoice; 7] = [
-        SetupRootChoice::KeepCurrent,
-        SetupRootChoice::AuraSu,
-        SetupRootChoice::Magisk,
-        SetupRootChoice::Kitsune,
-        SetupRootChoice::KernelSuLkm,
-        SetupRootChoice::SukiSuSusfs,
-        SetupRootChoice::APatch,
-    ];
+    pub const ALL: [SetupRootChoice; 2] = [SetupRootChoice::KeepCurrent, SetupRootChoice::AuraSu];
 
     pub const fn requires_unlocked_bl(self) -> bool {
         !matches!(self, SetupRootChoice::KeepCurrent)
-    }
-
-    /// Matching method ID inside `REGISTRY/sources.json` (if root patching is selected).
-    pub const fn source_method_id(self) -> Option<&'static str> {
-        match self {
-            SetupRootChoice::KeepCurrent => None,
-            SetupRootChoice::AuraSu => Some("aura_su"),
-            SetupRootChoice::Magisk => Some("magisk"),
-            SetupRootChoice::Kitsune => Some("kitsune"),
-            SetupRootChoice::KernelSuLkm => Some("ksu"),
-            SetupRootChoice::SukiSuSusfs => Some("sukisu"),
-            SetupRootChoice::APatch => Some("apatch"),
-        }
     }
 
     pub const fn label(self, lang: Language) -> &'static str {
@@ -116,58 +94,65 @@ impl SetupRootChoice {
             (SetupRootChoice::KeepCurrent, Language::De) => "Aktuelles Root behalten",
             (SetupRootChoice::AuraSu, Language::En) => "AURA-SU (Native GKI 2.0 · Zero-Touch)",
             (SetupRootChoice::AuraSu, Language::De) => "AURA-SU (Nativ GKI 2.0 · Zero-Touch)",
-            (SetupRootChoice::Magisk, _) => "Magisk (boot_patch)",
-            (SetupRootChoice::Kitsune, _) => "Kitsune Mask (SuList)",
-            (SetupRootChoice::KernelSuLkm, _) => "KernelSU (GKI LKM)",
-            (SetupRootChoice::SukiSuSusfs, _) => "SukiSU Ultra + SUSFS",
-            (SetupRootChoice::APatch, _) => "APatch (boot ONLY)",
         }
     }
 }
 
-/// Origin of root payloads detected during Pre-Flight.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Origin of `aura_su.ko` KMI pool detected during Pre-Flight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SetupPayloadSource {
-    /// Embedded verified payloads inside `AURA-OFFLINE-SETUP-VXXXXXX.zip`.
-    OfflineBundle { methods: Vec<String> },
-    /// Slim `AURA-ONLINE-SETUP-VXXXXXX.zip` with reachable network + `REGISTRY/sources.json` (SHA-256).
-    #[default]
-    OnlineSourcesJson,
-    /// Slim `AURA-ONLINE-SETUP-VXXXXXX.zip` with no network connectivity.
-    OfflineNoNetwork,
+    /// Self-contained `AURA-VXXXXXX.zip` bundling GKI 2.0 `aura_su.ko` KMI pools offline.
+    BundledKmiPool { kmis: Vec<String> },
+    /// Standalone binary without ZIP — falls back to SHA-256 verified GitHub release download.
+    OnlineKmiFallback,
+    /// Standalone binary without ZIP and no network connectivity.
+    OfflineNoPool,
+}
+
+impl Default for SetupPayloadSource {
+    fn default() -> Self {
+        Self::BundledKmiPool {
+            kmis: vec![
+                "android14-6.1".into(),
+                "android15-6.6".into(),
+                "android16-6.12".into(),
+            ],
+        }
+    }
 }
 
 impl SetupPayloadSource {
     pub fn badge(&self) -> &'static str {
         match self {
-            SetupPayloadSource::OfflineBundle { .. } => "OFFLINE BUNDLE",
-            SetupPayloadSource::OnlineSourcesJson => "ONLINE · SHA-256",
-            SetupPayloadSource::OfflineNoNetwork => "OFFLINE",
+            SetupPayloadSource::BundledKmiPool { .. } => "AURA-SU · OFFLINE",
+            SetupPayloadSource::OnlineKmiFallback => "ONLINE · SHA-256",
+            SetupPayloadSource::OfflineNoPool => "NO KMI POOL",
         }
     }
 
     pub fn summary(&self, lang: Language) -> String {
         match (self, lang) {
-            (SetupPayloadSource::OfflineBundle { methods }, Language::De) => format!(
-                "AURA-OFFLINE-SETUP ({} Root-Payloads eingebettet, Lazy-Extraction)",
-                methods.len()
+            (SetupPayloadSource::BundledKmiPool { kmis }, Language::De) => format!(
+                "Eigenständige AURA-VXXXXXX.zip ({} GKI 2.0 KMIs eingebettet, offline bereit)",
+                kmis.len()
             ),
-            (SetupPayloadSource::OfflineBundle { methods }, Language::En) => format!(
-                "AURA-OFFLINE-SETUP ({} embedded root payload(s), lazy-extracted)",
-                methods.len()
+            (SetupPayloadSource::BundledKmiPool { kmis }, Language::En) => format!(
+                "Self-contained AURA-VXXXXXX.zip ({} GKI 2.0 KMIs bundled, offline ready)",
+                kmis.len()
             ),
-            (SetupPayloadSource::OnlineSourcesJson, Language::De) => {
-                "AURA-ONLINE-SETUP (SHA-256-verifizierter Download via sources.json)".into()
+            (SetupPayloadSource::OnlineKmiFallback, Language::De) => {
+                "Standalone-Binary: lädt passendes aura_su.ko per SHA-256 nach".into()
             }
-            (SetupPayloadSource::OnlineSourcesJson, Language::En) => {
-                "AURA-ONLINE-SETUP (SHA-256 verified download via sources.json)".into()
+            (SetupPayloadSource::OnlineKmiFallback, Language::En) => {
+                "Standalone binary: downloads matching aura_su.ko (SHA-256 verified)".into()
             }
-            (SetupPayloadSource::OfflineNoNetwork, Language::De) => {
-                "OFFLINE — kein Netzwerk (nur aktuelles Root oder OFFLINE-SETUP nutzen)".into()
+            (SetupPayloadSource::OfflineNoPool, Language::De) => {
+                "Kein KMI-Pool eingebettet & offline (nur aktuelles Root oder AURA-VXXXXXX.zip)"
+                    .into()
             }
-            (SetupPayloadSource::OfflineNoNetwork, Language::En) => {
-                "OFFLINE — no network (keep current root or flash OFFLINE-SETUP)".into()
+            (SetupPayloadSource::OfflineNoPool, Language::En) => {
+                "No KMI pool bundled & offline (keep current root or use AURA-VXXXXXX.zip)".into()
             }
         }
     }
@@ -237,7 +222,7 @@ impl Default for SetupWizardState {
             bootloader_locked: false,
             temp_root_active: false,
             active_root_backend: "Unknown".into(),
-            payload_source: SetupPayloadSource::OnlineSourcesJson,
+            payload_source: SetupPayloadSource::default(),
             free_storage_mb: 0,
             total_storage_mb: 0,
             zip_path: None,
@@ -283,25 +268,22 @@ impl SetupWizardState {
                 "SukiSU Ultra · SUSFS".into()
             },
             payload_source: if offline_bundle {
-                SetupPayloadSource::OfflineBundle {
-                    methods: vec![
-                        "aura_su".into(),
-                        "magisk".into(),
-                        "kitsune".into(),
-                        "ksu".into(),
-                        "sukisu".into(),
-                        "apatch".into(),
+                SetupPayloadSource::BundledKmiPool {
+                    kmis: vec![
+                        "android14-6.1".into(),
+                        "android15-6.6".into(),
+                        "android16-6.12".into(),
                     ],
                 }
             } else {
-                SetupPayloadSource::OnlineSourcesJson
+                SetupPayloadSource::OnlineKmiFallback
             },
             free_storage_mb: 148_200,
             total_storage_mb: 256_000,
             zip_path: Some(if offline_bundle {
-                "/sdcard/Download/AURA-OFFLINE-SETUP-V261201.zip".into()
+                "/sdcard/Download/AURA-V261253.zip".into()
             } else {
-                "/sdcard/Download/AURA-ONLINE-SETUP-V261201.zip".into()
+                "/data/adb/aura/bin/aura".into()
             }),
             ..Self::default()
         }
@@ -328,11 +310,9 @@ impl SetupWizardState {
             return false;
         }
         match &self.payload_source {
-            SetupPayloadSource::OfflineBundle { methods } => choice
-                .source_method_id()
-                .is_some_and(|id| methods.iter().any(|m| m == id)),
-            SetupPayloadSource::OnlineSourcesJson => true,
-            SetupPayloadSource::OfflineNoNetwork => false,
+            SetupPayloadSource::BundledKmiPool { kmis } => !kmis.is_empty(),
+            SetupPayloadSource::OnlineKmiFallback => true,
+            SetupPayloadSource::OfflineNoPool => false,
         }
     }
 
@@ -447,16 +427,6 @@ impl SetupWizardState {
                 SetupRootChoice::AuraSu.label(lang),
                 self.payload_source.badge()
             ),
-            (choice, Language::De) => format!(
-                "Root-Methode: {} via aura-su::boot_patch ({})",
-                choice.label(lang),
-                self.payload_source.badge()
-            ),
-            (choice, Language::En) => format!(
-                "Root Method: {} via aura-su::boot_patch ({})",
-                choice.label(lang),
-                self.payload_source.badge()
-            ),
         };
         lines.push(root_line);
         lines
@@ -498,54 +468,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locked_bootloader_gates_root_methods_and_system_app_toggle() {
+    fn locked_bootloader_gates_aura_su_and_system_app_toggle() {
         let mut st = SetupWizardState::preview_fixture(true, true);
         assert!(st.is_write_locked());
         assert!(st.can_select_root(SetupRootChoice::KeepCurrent));
         assert!(!st.can_select_root(SetupRootChoice::AuraSu));
-        assert!(!st.can_select_root(SetupRootChoice::Magisk));
-        assert!(!st.can_select_root(SetupRootChoice::APatch));
-        assert!(!st.set_root_choice(SetupRootChoice::KernelSuLkm));
+        assert!(!st.set_root_choice(SetupRootChoice::AuraSu));
         assert_eq!(st.root_choice, SetupRootChoice::KeepCurrent);
         assert!(!st.toggle_system_app());
         assert!(!st.system_app);
     }
 
     #[test]
-    fn aura_su_native_choice_gated_by_lock_and_bundle_presence() {
+    fn aura_su_native_choice_produces_transparent_review_and_plan() {
         let mut st = SetupWizardState::preview_fixture(false, true);
         assert!(st.can_select_root(SetupRootChoice::AuraSu));
         assert!(st.set_root_choice(SetupRootChoice::AuraSu));
-        let lines_en = st.review_lines(Language::En);
-        assert!(lines_en.iter().any(|l| l.contains("Ed25519")));
-
-        // Locked bootloader blocks AURA-SU init_boot write
-        let locked = SetupWizardState::preview_fixture(true, true);
-        assert!(!locked.can_select_root(SetupRootChoice::AuraSu));
-    }
-
-    #[test]
-    fn unlocked_online_and_offline_modes_produce_transparent_review_and_plan() {
-        let mut st = SetupWizardState::preview_fixture(false, true);
-        assert!(st.set_root_choice(SetupRootChoice::SukiSuSusfs));
         st.cycle_trigger_label();
         assert_eq!(st.trigger_label(), "System Service");
         assert!(st.toggle_system_app());
 
         let plan = st.to_plan();
-        assert_eq!(plan.root_choice, SetupRootChoice::SukiSuSusfs);
+        assert_eq!(plan.root_choice, SetupRootChoice::AuraSu);
         assert_eq!(plan.trigger_label, "System Service");
         assert!(plan.randomize_package);
         assert!(plan.self_heal);
         assert!(plan.system_app);
 
+        let lines_en = st.review_lines(Language::En);
+        assert!(lines_en.iter().any(|l| l.contains("Ed25519")));
         let lines_de = st.review_lines(Language::De);
         assert!(lines_de.iter().any(|l| l.contains("/data/adb/aura/")));
         assert!(lines_de.iter().any(|l| l.contains("99-aura.sh")));
 
-        // Offline with no network blocks new root patching
-        st.payload_source = SetupPayloadSource::OfflineNoNetwork;
-        assert!(!st.can_select_root(SetupRootChoice::Magisk));
+        // Offline without bundled KMI pool blocks AURA-SU flashing
+        st.payload_source = SetupPayloadSource::OfflineNoPool;
+        assert!(!st.can_select_root(SetupRootChoice::AuraSu));
         assert!(st.can_select_root(SetupRootChoice::KeepCurrent));
     }
 }

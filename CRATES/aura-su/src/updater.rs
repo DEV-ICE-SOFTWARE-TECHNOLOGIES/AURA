@@ -131,8 +131,18 @@ fn parse_release_object(val: &serde_json::Value) -> Result<ReleaseAssetInfo, Str
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|n| {
                     let low = n.to_ascii_lowercase();
-                    low.starts_with("aura-online-setup-") && low.ends_with(".zip")
+                    low.starts_with("aura-v") && low.ends_with(".zip")
                 })
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|n| {
+                        let low = n.to_ascii_lowercase();
+                        low.starts_with("aura-online-setup-") && low.ends_with(".zip")
+                    })
+            })
         })
         .or_else(|| {
             assets.iter().find(|a| {
@@ -591,11 +601,6 @@ fn apply_module_free_self_update(
             crate::runtime_install::AURA_RUNTIME_KMI_MANIFEST,
             0o600u32,
         ),
-        (
-            "aura-assets/sources.json",
-            crate::runtime_install::AURA_RUNTIME_SOURCES_PATH,
-            0o644u32,
-        ),
     ] {
         let src = staging_dir.join(rel);
         if sys.is_file(&src)
@@ -970,17 +975,17 @@ mod tests {
     }
 
     #[test]
-    fn parse_release_object_prefers_online_setup_zip_and_detects_version_file() {
+    fn parse_release_object_prefers_unified_aura_zip_and_detects_version_file() {
         let json = serde_json::json!({
-            "tag_name": "V261251",
+            "tag_name": "V261253",
             "assets": [
                 {
-                    "name": "AURA-OFFLINE-SETUP-V261251.zip",
-                    "browser_download_url": "https://example.com/offline.zip"
+                    "name": "aura-arm64",
+                    "browser_download_url": "https://example.com/aura-arm64"
                 },
                 {
-                    "name": "AURA-ONLINE-SETUP-V261251.zip",
-                    "browser_download_url": "https://example.com/online.zip"
+                    "name": "AURA-V261253.zip",
+                    "browser_download_url": "https://example.com/AURA-V261253.zip"
                 },
                 {
                     "name": "SHA256SUMS.txt",
@@ -989,29 +994,29 @@ mod tests {
             ]
         });
         let info = parse_release_object(&json).unwrap();
-        assert_eq!(info.asset_name, "AURA-ONLINE-SETUP-V261251.zip");
-        assert_eq!(info.download_url, "https://example.com/online.zip");
+        assert_eq!(info.asset_name, "AURA-V261253.zip");
+        assert_eq!(info.download_url, "https://example.com/AURA-V261253.zip");
 
-        let sys = MockSys::new().with_file(AURA_VERSION_PATH, "V261250\n");
-        assert_eq!(detect_installed_aura_version(&sys, "0.1.0"), "V261250");
+        let sys = MockSys::new().with_file(AURA_VERSION_PATH, "V261252\n");
+        assert_eq!(detect_installed_aura_version(&sys, "0.1.0"), "V261252");
     }
 
     #[test]
     fn module_free_self_update_swaps_binary_and_rolls_back_on_daemon_failure() {
         let zip_bytes = build_update_zip(b"APK_STUB");
         let zip_sha = sha256_hex(&zip_bytes);
-        let dl_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261299/AURA-ONLINE-SETUP-V261299.zip";
+        let dl_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261299/AURA-V261299.zip";
         let sums_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261299/SHA256SUMS.txt";
         let mut files = BTreeMap::new();
         files.insert(
             sums_url.to_string(),
-            format!("{zip_sha}  AURA-ONLINE-SETUP-V261299.zip\n").into_bytes(),
+            format!("{zip_sha}  AURA-V261299.zip\n").into_bytes(),
         );
         files.insert(dl_url.to_string(), zip_bytes);
         let source = MockUpdateSource {
             asset: ReleaseAssetInfo {
                 version: "V261299".into(),
-                asset_name: "AURA-ONLINE-SETUP-V261299.zip".into(),
+                asset_name: "AURA-V261299.zip".into(),
                 download_url: dl_url.into(),
                 sha256sums_url: sums_url.into(),
                 ed25519_sig_hex: None,

@@ -5,23 +5,19 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use aura_core::{
-    DeviceTelemetry, ExecutionContext, RootFamily, RootVariant, RuntimeControlState,
-    SetupGateStatus, SetupInstallMode, SetupPayloadSource, SetupRootChoice, SetupWizardPlan,
-    SetupWizardState,
+    DeviceTelemetry, ExecutionContext, RootFamily, RuntimeControlState, SetupGateStatus,
+    SetupInstallMode, SetupPayloadSource, SetupRootChoice, SetupWizardPlan, SetupWizardState,
 };
 #[cfg(target_os = "linux")]
-use aura_pkg::{
-    PayloadBundleKind, inspect_setup_zip, stream_extract_method_payloads, stream_extract_zip_entry,
-};
+use aura_pkg::{PayloadBundleKind, inspect_setup_zip, stream_extract_zip_entry};
 #[cfg(target_os = "linux")]
 use aura_su::{
     AURA_RUNTIME_BIN, AURA_RUNTIME_INIT_BIN, AURA_RUNTIME_KMI_MANIFEST,
-    AURA_RUNTIME_TRIGGER_TEMPLATE, AuraSuPoolPatchParams, BootPatchArtifacts, BootPatchRequest,
-    BootTargetInfo, KmiLkmSource, KmiPoolManifest, LockedBootloaderGuard, OfflineZipLkmSource,
-    OnlineGithubLkmSource, PartitionKind, ProtectedOperation, RuntimeInstallConfig,
-    detect_active_slot, flash_boot_image_to_block, install_module_free_runtime, is_arm64_arch,
-    load_or_create_su_key, patch_boot_image, patch_init_boot_from_kmi_pool,
-    resolve_partition_block, verify_aarch64_elf, verify_magisk_apk,
+    AURA_RUNTIME_TRIGGER_TEMPLATE, AuraSuPoolPatchParams, BootTargetInfo, KmiLkmSource,
+    KmiPoolManifest, LockedBootloaderGuard, OfflineZipLkmSource, OnlineGithubLkmSource,
+    PartitionKind, ProtectedOperation, RuntimeInstallConfig, detect_active_slot,
+    flash_boot_image_to_block, install_module_free_runtime, is_arm64_arch, load_or_create_su_key,
+    patch_init_boot_from_kmi_pool, resolve_partition_block,
 };
 use aura_su::{
     AURAD_SOCKET_PATH, RealSys, boot_guard, ensure_stealth_trigger, install_trigger_from_template,
@@ -69,19 +65,18 @@ pub fn build_live_setup_wizard_state(
 fn detect_payload_source(zip_path: Option<&str>) -> SetupPayloadSource {
     if let Some(zp) = zip_path
         && let Ok(summary) = inspect_setup_zip(Path::new(zp))
-        && summary.kind == PayloadBundleKind::OfflineBundle
-        && !summary.embedded_methods.is_empty()
+        && summary.kind == PayloadBundleKind::SelfContainedAuraSu
+        && !summary.bundled_kmis.is_empty()
     {
-        return SetupPayloadSource::OfflineBundle {
-            methods: summary.embedded_methods,
+        return SetupPayloadSource::BundledKmiPool {
+            kmis: summary.bundled_kmis,
         };
     }
 
-    // Probe lightweight connectivity without blocking (TCP check or Android connectivity prop).
     if has_basic_network() {
-        SetupPayloadSource::OnlineSourcesJson
+        SetupPayloadSource::OnlineKmiFallback
     } else {
-        SetupPayloadSource::OfflineNoNetwork
+        SetupPayloadSource::OfflineNoPool
     }
 }
 
@@ -109,25 +104,7 @@ fn has_basic_network() -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn map_root_choice(choice: SetupRootChoice) -> Option<(RootFamily, RootVariant, &'static str)> {
-    match choice {
-        SetupRootChoice::KeepCurrent | SetupRootChoice::AuraSu => None,
-        SetupRootChoice::Magisk => {
-            Some((RootFamily::Magisk, RootVariant::MagiskOfficial, "magisk"))
-        }
-        SetupRootChoice::Kitsune => Some((RootFamily::Magisk, RootVariant::KitsuneMask, "kitsune")),
-        SetupRootChoice::KernelSuLkm => {
-            Some((RootFamily::KernelSu, RootVariant::KernelSuOfficial, "ksu"))
-        }
-        SetupRootChoice::SukiSuSusfs => {
-            Some((RootFamily::KernelSu, RootVariant::SukiSuUltra, "sukisu"))
-        }
-        SetupRootChoice::APatch => Some((RootFamily::APatch, RootVariant::APatch, "apatch")),
-    }
-}
-
-/// Executes the selected `SetupWizardPlan` (optional lazy/verified `boot_patch` +
+/// Executes the selected `SetupWizardPlan` (optional native `AURA-SU` `init_boot` patch +
 /// module-free `/data/adb/aura/` runtime installation + randomized Stealth-Trigger + 4-Gate Self-Test).
 #[cfg(target_os = "linux")]
 pub fn execute_setup_wizard_plan(
@@ -276,8 +253,7 @@ fn execute_setup_wizard_plan_inner(
                 kmi_manifest_path = dst_kmi;
             }
             if let Ok(inv) = inspect_setup_zip(Path::new(zp)) {
-                zip_has_offline_aura_su = inv.kind == PayloadBundleKind::OfflineBundle
-                    && inv.embedded_methods.iter().any(|m| m == "aura_su");
+                zip_has_offline_aura_su = inv.kind == PayloadBundleKind::SelfContainedAuraSu;
             }
         }
 
@@ -388,112 +364,6 @@ fn execute_setup_wizard_plan_inner(
             entry.asset_name,
             patched.len()
         ));
-    } else if let Some((family, variant, method_id)) = map_root_choice(plan.root_choice) {
-        if write_guard_active {
-            logs.push(
-                "BLOCKED: LockedBootloaderGuard forbids boot_patch on locked bootloader.".into(),
-            );
-            return (false, Vec::new(), None, None, logs);
-        }
-        let stage_dir = if Path::new("/data/local/tmp").is_dir() {
-            PathBuf::from("/data/local/tmp/aura_setup_payloads")
-        } else {
-            PathBuf::from("/tmp/aura_setup_payloads")
-        };
-        let mut artifacts = BootPatchArtifacts::default();
-        if let Some(zp) = &plan.zip_path {
-            logs.push(format!(
-                "Lazy-extracting `{method_id}` payload from `{zp}` (SHA-256 verified)..."
-            ));
-            match stream_extract_method_payloads(Path::new(zp), method_id, &stage_dir) {
-                Ok(extracted) => {
-                    for item in &extracted {
-                        let bytes = match std::fs::read(&item.dest_path) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                logs.push(format!("Failed to read extracted payload: {e}"));
-                                return (false, Vec::new(), None, None, logs);
-                            }
-                        };
-                        if item.entry_name.ends_with(".apk") {
-                            if let Err(e) = verify_magisk_apk(&bytes) {
-                                logs.push(format!("APK verification failed: {e}"));
-                                return (false, Vec::new(), None, None, logs);
-                            }
-                            artifacts.magisk_apk = Some(item.dest_path.clone());
-                        } else if item.entry_name.ends_with(".ko")
-                            || item.entry_name.contains("ksud")
-                            || item.entry_name.contains("kptools")
-                            || item.entry_name.contains("magiskboot")
-                        {
-                            if let Err(e) = verify_aarch64_elf(&bytes) {
-                                logs.push(format!("EM_AARCH64 ELF check failed: {e}"));
-                                return (false, Vec::new(), None, None, logs);
-                            }
-                            if item.entry_name.ends_with(".ko") {
-                                if artifacts.lkm_dir.is_none() {
-                                    artifacts.lkm_dir =
-                                        item.dest_path.parent().map(Path::to_path_buf);
-                                }
-                                if artifacts.lkm_path.is_none() {
-                                    artifacts.lkm_path = Some(item.dest_path.clone());
-                                }
-                            } else if item.entry_name.contains("ksud") {
-                                artifacts.ksud_bin = Some(item.dest_path.clone());
-                            } else if item.entry_name.contains("kptools") {
-                                artifacts.kptools_bin = Some(item.dest_path.clone());
-                            } else if item.entry_name.contains("magiskboot") {
-                                artifacts.magiskboot_bin = Some(item.dest_path.clone());
-                            }
-                        } else if item.entry_name.contains("kpimg") {
-                            artifacts.kpimg_path = Some(item.dest_path.clone());
-                        }
-                    }
-                    logs.push(format!(
-                        "Verified {} lazy-extracted payload artifact(s) for `{method_id}`.",
-                        extracted.len()
-                    ));
-                }
-                Err(err) => {
-                    logs.push(format!("Lazy payload extraction failed: {err}"));
-                    return (false, Vec::new(), None, None, logs);
-                }
-            }
-        } else {
-            logs.push(format!(
-                "No setup ZIP attached; discovering local payloads for `{method_id}`..."
-            ));
-        }
-
-        let mut req = BootPatchRequest::new(family, variant, ctx);
-        req.artifacts = artifacts;
-        req.pid = std::process::id();
-        req.flash_to_block = true;
-
-        #[cfg(target_os = "linux")]
-        let guard = LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
-        #[cfg(not(target_os = "linux"))]
-        let guard = LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
-        let permit = match guard.issue_write_permit(aura_su::ProtectedOperation::BootPartitionWrite)
-        {
-            Ok(p) => p,
-            Err(e) => {
-                logs.push(format!("LockedBootloaderGuard refused write permit: {e}"));
-                return (false, Vec::new(), None, None, logs);
-            }
-        };
-        match patch_boot_image(&sys, &req, Some(&permit)) {
-            Ok(rep) => {
-                logs.push(format!(
-                    "boot_patch succeeded ({:?} on {}).",
-                    rep.variant, rep.target.partition_name
-                ));
-            }
-            Err(err) => {
-                logs.push(format!("boot_patch failed: {err}"));
-                return (false, Vec::new(), None, None, logs);
-            }
-        }
     }
 
     // 2. Module-Free Permanent Runtime Installation into /data/adb/aura/
@@ -505,11 +375,10 @@ fn execute_setup_wizard_plan_inner(
     let source_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(AURA_RUNTIME_BIN));
     let mut template_apk_path: Option<PathBuf> = None;
     let mut bridge_dex_path: Option<PathBuf> = None;
-    let mut sources_json_path: Option<PathBuf> = None;
     let mut aura_init_path: Option<PathBuf> = None;
     let mut kmi_manifest_path: Option<PathBuf> = None;
 
-    // Lazily extract ONLY minimal runtime assets from $ZIPFILE if present (NEVER payloads/*).
+    // Lazily extract ONLY minimal runtime assets from $ZIPFILE if present (NEVER aura-assets/kmi-pool/*).
     if let Some(zp) = &plan.zip_path {
         let tmp_base = &tmp_stage_base;
         for cand in [
@@ -532,17 +401,6 @@ fn execute_setup_wizard_plan_inner(
                 bridge_dex_path = Some(dst);
                 break;
             }
-        }
-        let dst_sources = tmp_base.join("aura_setup_sources.json");
-        if stream_extract_zip_entry(
-            Path::new(zp),
-            "aura-assets/sources.json",
-            &dst_sources,
-            None,
-        )
-        .is_ok()
-        {
-            sources_json_path = Some(dst_sources);
         }
         let dst_init = tmp_base.join("aura_setup_init");
         if stream_extract_zip_entry(Path::new(zp), "aura-assets/aura-init", &dst_init, None).is_ok()
@@ -569,7 +427,6 @@ fn execute_setup_wizard_plan_inner(
         source_binary: source_bin,
         source_trigger_template: template_apk_path,
         source_bridge_dex: bridge_dex_path,
-        source_sources_json: sources_json_path,
         source_aura_init: aura_init_path,
         source_kmi_manifest: kmi_manifest_path,
         randomize_package: plan.randomize_package,

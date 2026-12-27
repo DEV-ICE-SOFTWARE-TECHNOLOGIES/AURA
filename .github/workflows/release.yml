@@ -94,8 +94,7 @@ jobs:
           PREV_TAG=$(git tag -l "V*" --sort=-creatordate | head -n 1 || true)
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "vcode=${VCODE}" >> "$GITHUB_OUTPUT"
-          echo "online_zip=AURA-ONLINE-SETUP-${TAG}.zip" >> "$GITHUB_OUTPUT"
-          echo "offline_zip=AURA-OFFLINE-SETUP-${TAG}.zip" >> "$GITHUB_OUTPUT"
+          echo "release_zip=AURA-${TAG}.zip" >> "$GITHUB_OUTPUT"
           echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           echo "[release] Next version: ${TAG} (versionCode=${VCODE}, prev=${PREV_TAG:-none})"
 
@@ -144,20 +143,11 @@ jobs:
           grep -a -q "Ldev/ice/aura/AuraBridge;" dist/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from dist/aura-arm64!" && exit 1)
           ls -lh dist/aura-arm64 dist/aura-init-arm64
 
-      - name: Fetch & Verify Upstream Root Payloads (REGISTRY/sources.json)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-        run: |
-          python3 -m py_compile SCRIPTS/fetch_root_payloads.py
-          python3 SCRIPTS/fetch_root_payloads.py --sources REGISTRY/sources.json --out dist/payloads --tag "${RELEASE_TAG}"
-
-      - name: Re-stamp KMI pool manifest & Package Official Dual Setup ZIPs (AURA-ONLINE-SETUP & AURA-OFFLINE-SETUP)
+      - name: Re-stamp KMI pool manifest & Package Single Self-Contained Release ZIP (AURA-VXXXXXX.zip)
         env:
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
           RELEASE_VCODE: ${{ steps.ver.outputs.vcode }}
-          ONLINE_ZIP_NAME: ${{ steps.ver.outputs.online_zip }}
-          OFFLINE_ZIP_NAME: ${{ steps.ver.outputs.offline_zip }}
+          RELEASE_ZIP_NAME: ${{ steps.ver.outputs.release_zip }}
         run: |
           sh -n PACKAGING/flashable-zip/META-INF/com/google/android/update-binary
           sh -n PACKAGING/flashable-zip/customize.sh
@@ -182,14 +172,11 @@ jobs:
 
           tag = os.environ["RELEASE_TAG"]
           vcode = os.environ["RELEASE_VCODE"]
-          online_zip = Path("dist") / os.environ["ONLINE_ZIP_NAME"]
-          offline_zip = Path("dist") / os.environ["OFFLINE_ZIP_NAME"]
+          release_zip = Path("dist") / os.environ["RELEASE_ZIP_NAME"]
           stage = Path("PACKAGING/flashable-zip")
-          payloads_dir = Path("dist/payloads")
           kmi_manifest_bytes = Path("dist/kmi-pool-manifest.json").read_bytes().replace(b"\r\n", b"\n")
           kmi_sums_bytes = Path("dist/kmi-SHA256SUMS.txt").read_bytes().replace(b"\r\n", b"\n")
           kmi_manifest = json.loads(kmi_manifest_bytes.decode("utf-8"))
-          sources_json = Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n")
           bin_data = Path("dist/aura-arm64").read_bytes()
           init_data = Path("dist/aura-init-arm64").read_bytes()
 
@@ -203,7 +190,8 @@ jobs:
               "post-fs-data.sh", "99-aura-daemon.sh", "aura", "aura-init",
           }
 
-          def write_base_setup(zf: zipfile.ZipFile) -> None:
+          # Single self-contained AURA-VXXXXXX.zip bundling everything needed for AURA-SU offline.
+          with zipfile.ZipFile(release_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               for p in sorted(stage.rglob("*")):
                   if not p.is_file():
                       continue
@@ -222,10 +210,6 @@ jobs:
                   ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
                   zf.writestr(zi, data, compress_type=ctype)
 
-              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
-              zi_src.external_attr = 0o644 << 16
-              zf.writestr(zi_src, sources_json, compress_type=zipfile.ZIP_DEFLATED)
-
               zi_kmi = zipfile.ZipInfo("aura-assets/kmi-pool-manifest.json")
               zi_kmi.external_attr = 0o644 << 16
               zf.writestr(zi_kmi, kmi_manifest_bytes, compress_type=zipfile.ZIP_DEFLATED)
@@ -242,50 +226,17 @@ jobs:
               zi_bin.external_attr = 0o755 << 16
               zf.writestr(zi_bin, bin_data, compress_type=zipfile.ZIP_DEFLATED)
 
-          # 1. AURA-ONLINE-SETUP-VXXXXXX.zip (slim ~3-6 MB, manifest only, no payloads/ or .ko blobs)
-          with zipfile.ZipFile(online_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-              write_base_setup(zf)
-          print(f"[OK] Packaged {online_zip} ({online_zip.stat().st_size:,} bytes) for {tag}")
-
-          # 2. AURA-OFFLINE-SETUP-VXXXXXX.zip (full setup + verified payloads/ + aura_su.ko KMI pool)
-          manifest_path = payloads_dir / "manifest.json"
-          offline_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-          for entry in kmi_manifest.get("entries", []):
-              offline_manifest.setdefault("entries", []).append({
-                  "id": "aura_su",
-                  "rel_path": entry["zip_entry"],
-                  "sha256": entry["sha256"],
-                  "size_bytes": entry["size_bytes"],
-                  "kind": "aura_su_lkm",
-              })
-          offline_manifest["entries"].sort(key=lambda e: (e["id"], e["rel_path"]))
-          merged_manifest_bytes = (json.dumps(offline_manifest, indent=2) + "\n").encode("utf-8")
-
-          with zipfile.ZipFile(offline_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-              write_base_setup(zf)
-              for p in sorted(payloads_dir.rglob("*")):
-                  if not p.is_file():
-                      continue
-                  rel = "payloads/" + p.relative_to(payloads_dir).as_posix()
-                  if rel == "payloads/manifest.json":
-                      data = merged_manifest_bytes
-                  else:
-                      data = p.read_bytes()
-                  zi = zipfile.ZipInfo(rel)
-                  is_exec = p.name in {"magiskboot", "ksud-aarch64-linux-android", "kptools-android"}
-                  zi.external_attr = (0o755 if is_exec else 0o644) << 16
-                  ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
-                  zf.writestr(zi, data, compress_type=ctype)
               for entry in kmi_manifest.get("entries", []):
                   ko_file = Path("dist") / entry["asset_name"]
                   zi_ko = zipfile.ZipInfo(entry["zip_entry"])
                   zi_ko.external_attr = 0o644 << 16
                   zf.writestr(zi_ko, ko_file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-          print(f"[OK] Packaged {offline_zip} ({offline_zip.stat().st_size:,} bytes) for {tag}")
+
+          print(f"[OK] Packaged {release_zip} ({release_zip.stat().st_size:,} bytes) for {tag}")
           PY
           (
             cd dist
-            SUM_FILES=("${ONLINE_ZIP_NAME}" "${OFFLINE_ZIP_NAME}" aura-arm64 aura-init-arm64 kmi-pool-manifest.json)
+            SUM_FILES=("${RELEASE_ZIP_NAME}" aura-arm64 aura-init-arm64 kmi-pool-manifest.json)
             for ko in *_aura_su.ko; do
               [ -f "$ko" ] && SUM_FILES+=("$ko")
             done
@@ -423,13 +374,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-          ONLINE_ZIP_NAME: ${{ steps.ver.outputs.online_zip }}
-          OFFLINE_ZIP_NAME: ${{ steps.ver.outputs.offline_zip }}
+          RELEASE_ZIP_NAME: ${{ steps.ver.outputs.release_zip }}
         run: |
           RELEASE_SHA=$(git rev-parse HEAD)
           ASSETS=(
-            "dist/${ONLINE_ZIP_NAME}"
-            "dist/${OFFLINE_ZIP_NAME}"
+            "dist/${RELEASE_ZIP_NAME}"
             "dist/aura-arm64"
             "dist/aura-init-arm64"
             "dist/kmi-pool-manifest.json"

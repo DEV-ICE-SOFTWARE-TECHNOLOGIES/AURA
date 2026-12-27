@@ -1,6 +1,6 @@
-//! Pure-Rust Lazy-Extraction Engine for `AURA-ONLINE-SETUP` and `AURA-OFFLINE-SETUP` ZIPs.
+//! Pure-Rust Lazy-Extraction Engine for self-contained `AURA-VXXXXXX.zip` releases.
 //!
-//! Reads ONLY the ZIP Central Directory to inspect available offline root payloads,
+//! Reads ONLY the ZIP Central Directory to inspect bundled GKI 2.0 `aura_su.ko` KMI pools,
 //! and streams individual selected entries straight from `$ZIPFILE` to disk with
 //! on-the-fly SHA-256 verification (never unpacking the entire archive into `/tmp` RAM).
 
@@ -14,7 +14,6 @@ use zip::ZipArchive;
 
 use crate::archive::{ArchiveError, validate_safe_entry_path};
 
-pub const OFFLINE_PAYLOAD_MANIFEST_ENTRY: &str = "payloads/manifest.json";
 pub const KMI_POOL_MANIFEST_ENTRY: &str = "aura-assets/kmi-pool-manifest.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,10 +27,12 @@ struct LazyKmiPoolEntry {
 struct LazyKmiPoolManifest {
     schema_version: u32,
     #[serde(default)]
+    release_tag: String,
+    #[serde(default)]
     entries: Vec<LazyKmiPoolEntry>,
 }
 
-/// Lazily streams ONLY the single `aura_su.ko` matching `kmi` from an `AURA-OFFLINE-SETUP` ZIP,
+/// Lazily streams ONLY the single `aura_su.ko` matching `kmi` from an `AURA-VXXXXXX.zip` release,
 /// verifying its SHA-256 on the fly against `aura-assets/kmi-pool-manifest.json`.
 /// Never extracts other KMI `.ko` files into RAM or disk.
 pub fn stream_extract_aura_su_lkm(
@@ -91,36 +92,15 @@ pub fn stream_extract_aura_su_lkm(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayloadBundleKind {
-    OfflineBundle,
-    OnlineSetup,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OfflinePayloadEntry {
-    pub id: String,
-    pub rel_path: String,
-    pub sha256: String,
-    #[serde(default)]
-    pub size_bytes: u64,
-    #[serde(default)]
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OfflinePayloadManifest {
-    pub schema_version: u32,
-    #[serde(default)]
-    pub release_tag: String,
-    #[serde(default)]
-    pub entries: Vec<OfflinePayloadEntry>,
+    SelfContainedAuraSu,
+    Standalone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupZipInventory {
     pub kind: PayloadBundleKind,
     pub release_tag: Option<String>,
-    pub embedded_methods: Vec<String>,
-    pub has_magiskboot: bool,
+    pub bundled_kmis: Vec<String>,
     pub entry_count: usize,
 }
 
@@ -132,66 +112,66 @@ pub struct ExtractedEntryReport {
     pub sha256: String,
 }
 
-/// Inspects a setup ZIP file's Central Directory without extracting any payload bytes.
+/// Inspects a release ZIP's Central Directory without extracting any `.ko` payload bytes.
 pub fn inspect_setup_zip(zip_path: &Path) -> Result<SetupZipInventory, ArchiveError> {
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)?;
     let entry_count = archive.len();
     let mut has_manifest = false;
-    let mut has_magiskboot = false;
+    let mut entry_names = std::collections::BTreeSet::new();
 
     for i in 0..entry_count {
         let entry = archive.by_index(i)?;
-        let name = entry.name()?;
+        let name = entry.name()?.into_owned();
         validate_safe_entry_path(&name)?;
-        if name == OFFLINE_PAYLOAD_MANIFEST_ENTRY {
+        if name == KMI_POOL_MANIFEST_ENTRY {
             has_manifest = true;
-        } else if name == "payloads/tools/magiskboot" || name == "tools/magiskboot" {
-            has_magiskboot = true;
         }
+        entry_names.insert(name);
     }
 
     if !has_manifest {
         return Ok(SetupZipInventory {
-            kind: PayloadBundleKind::OnlineSetup,
+            kind: PayloadBundleKind::Standalone,
             release_tag: None,
-            embedded_methods: Vec::new(),
-            has_magiskboot,
+            bundled_kmis: Vec::new(),
             entry_count,
         });
     }
 
-    let mut mf_entry = archive.by_name(OFFLINE_PAYLOAD_MANIFEST_ENTRY)?;
+    let mut mf_entry = archive.by_name(KMI_POOL_MANIFEST_ENTRY)?;
     let mut raw = String::new();
     mf_entry.read_to_string(&mut raw)?;
-    let manifest: OfflinePayloadManifest = serde_json::from_str(&raw).map_err(|e| {
+    let manifest: LazyKmiPoolManifest = serde_json::from_str(&raw).map_err(|e| {
         ArchiveError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("invalid payloads/manifest.json: {e}"),
+            format!("invalid {KMI_POOL_MANIFEST_ENTRY}: {e}"),
         ))
     })?;
 
-    let mut methods: Vec<String> = Vec::new();
-    for entry in &manifest.entries {
-        if entry.id == "magiskboot" || entry.rel_path.ends_with("magiskboot") {
-            has_magiskboot = true;
-            continue;
-        }
-        if !methods.iter().any(|m| m == &entry.id) {
-            methods.push(entry.id.clone());
-        }
-    }
-    methods.sort();
+    let mut bundled_kmis: Vec<String> = manifest
+        .entries
+        .iter()
+        .filter(|e| entry_names.contains(e.zip_entry.as_str()))
+        .map(|e| e.kmi.clone())
+        .collect();
+    bundled_kmis.sort();
+    bundled_kmis.dedup();
+
+    let kind = if bundled_kmis.is_empty() {
+        PayloadBundleKind::Standalone
+    } else {
+        PayloadBundleKind::SelfContainedAuraSu
+    };
 
     Ok(SetupZipInventory {
-        kind: PayloadBundleKind::OfflineBundle,
+        kind,
         release_tag: if manifest.release_tag.is_empty() {
             None
         } else {
             Some(manifest.release_tag)
         },
-        embedded_methods: methods,
-        has_magiskboot,
+        bundled_kmis,
         entry_count,
     })
 }
@@ -254,58 +234,6 @@ pub fn stream_extract_zip_entry(
     })
 }
 
-/// Selectively streams ONLY the verified payload files for `method_id` (plus `tools/magiskboot`
-/// if present) from an `AURA-OFFLINE-SETUP` ZIP into `dest_dir`.
-pub fn stream_extract_method_payloads(
-    zip_path: &Path,
-    method_id: &str,
-    dest_dir: &Path,
-) -> Result<Vec<ExtractedEntryReport>, ArchiveError> {
-    let file = File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file)?;
-    let mut mf_entry = archive.by_name(OFFLINE_PAYLOAD_MANIFEST_ENTRY)?;
-    let mut raw = String::new();
-    mf_entry.read_to_string(&mut raw)?;
-    drop(mf_entry);
-    drop(archive);
-
-    let manifest: OfflinePayloadManifest = serde_json::from_str(&raw).map_err(|e| {
-        ArchiveError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("invalid payloads/manifest.json: {e}"),
-        ))
-    })?;
-
-    let mut extracted = Vec::new();
-    for item in &manifest.entries {
-        if item.id != method_id && item.id != "magiskboot" {
-            continue;
-        }
-        validate_safe_entry_path(&item.rel_path)?;
-        let rel_stripped = item
-            .rel_path
-            .strip_prefix("payloads/")
-            .unwrap_or(&item.rel_path);
-        let dst = dest_dir.join(rel_stripped);
-        let rep = stream_extract_zip_entry(zip_path, &item.rel_path, &dst, Some(&item.sha256))?;
-        extracted.push(rep);
-    }
-
-    if !extracted.iter().any(|e| {
-        manifest
-            .entries
-            .iter()
-            .any(|m| m.id == method_id && m.rel_path == e.entry_name)
-    }) {
-        return Err(ArchiveError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("offline bundle does not contain payloads for method '{method_id}'"),
-        )));
-    }
-
-    Ok(extracted)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,82 +242,11 @@ mod tests {
     use zip::{CompressionMethod, ZipWriter};
 
     #[test]
-    fn lazy_extracts_only_selected_method_and_rejects_corrupt_sha256() {
-        let dir = std::env::temp_dir().join(format!("aura_lazy_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let zip_path = dir.join("AURA-OFFLINE-SETUP-V261299.zip");
-
-        let magisk_bytes = b"PK\x03\x04FAKE_MAGISK_APK_DATA";
-        let ksu_bytes = b"\x7fELF_FAKE_KSUD";
-        let manifest = OfflinePayloadManifest {
-            schema_version: 1,
-            release_tag: "V261299".into(),
-            entries: vec![
-                OfflinePayloadEntry {
-                    id: "magisk".into(),
-                    rel_path: "payloads/magisk/Magisk.apk".into(),
-                    sha256: sha256_hex(magisk_bytes),
-                    size_bytes: magisk_bytes.len() as u64,
-                    kind: "magisk_apk".into(),
-                },
-                OfflinePayloadEntry {
-                    id: "ksu".into(),
-                    rel_path: "payloads/ksu/ksud-aarch64-linux-android".into(),
-                    sha256: sha256_hex(ksu_bytes),
-                    size_bytes: ksu_bytes.len() as u64,
-                    kind: "ksu_lkm".into(),
-                },
-            ],
-        };
-
-        {
-            let f = File::create(&zip_path).unwrap();
-            let mut zw = ZipWriter::new(f);
-            let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            zw.start_file(OFFLINE_PAYLOAD_MANIFEST_ENTRY, stored)
-                .unwrap();
-            zw.write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
-                .unwrap();
-            zw.start_file("payloads/magisk/Magisk.apk", stored).unwrap();
-            zw.write_all(magisk_bytes).unwrap();
-            zw.start_file("payloads/ksu/ksud-aarch64-linux-android", stored)
-                .unwrap();
-            zw.write_all(ksu_bytes).unwrap();
-            zw.finish().unwrap();
-        }
-
-        let inv = inspect_setup_zip(&zip_path).unwrap();
-        assert_eq!(inv.kind, PayloadBundleKind::OfflineBundle);
-        assert_eq!(inv.release_tag.as_deref(), Some("V261299"));
-        assert_eq!(inv.embedded_methods, vec!["ksu", "magisk"]);
-
-        let out_dir = dir.join("out");
-        let extracted = stream_extract_method_payloads(&zip_path, "magisk", &out_dir).unwrap();
-        assert_eq!(extracted.len(), 1);
-        assert!(out_dir.join("magisk/Magisk.apk").is_file());
-        assert!(!out_dir.join("ksu/ksud-aarch64-linux-android").exists());
-
-        // Corrupt SHA-256 must fail closed and delete partial file
-        let bad_dst = dir.join("bad.bin");
-        let err = stream_extract_zip_entry(
-            &zip_path,
-            "payloads/ksu/ksud-aarch64-linux-android",
-            &bad_dst,
-            Some("0000000000000000000000000000000000000000000000000000000000000000"),
-        );
-        assert!(err.is_err());
-        assert!(!bad_dst.exists());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn lazy_extracts_single_matching_aura_su_kmi_and_rejects_mismatch() {
         let dir = std::env::temp_dir().join(format!("aura_lazy_kmi_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let zip_path = dir.join("AURA-OFFLINE-SETUP-V261299.zip");
+        let zip_path = dir.join("AURA-V261299.zip");
 
         let ko_61 = b"\x7fELF_KMI_6_1_PAYLOAD";
         let ko_66 = b"\x7fELF_KMI_6_6_PAYLOAD";
@@ -399,12 +256,12 @@ mod tests {
             "entries": [
                 {
                     "kmi": "android14-6.1",
-                    "zip_entry": "payloads/aura_su/android14-6.1_aura_su.ko",
+                    "zip_entry": "aura-assets/kmi-pool/android14-6.1_aura_su.ko",
                     "sha256": sha256_hex(ko_61),
                 },
                 {
                     "kmi": "android15-6.6",
-                    "zip_entry": "payloads/aura_su/android15-6.6_aura_su.ko",
+                    "zip_entry": "aura-assets/kmi-pool/android15-6.6_aura_su.ko",
                     "sha256": sha256_hex(ko_66),
                 }
             ]
@@ -416,14 +273,19 @@ mod tests {
             let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             zw.start_file(KMI_POOL_MANIFEST_ENTRY, stored).unwrap();
             zw.write_all(manifest.to_string().as_bytes()).unwrap();
-            zw.start_file("payloads/aura_su/android14-6.1_aura_su.ko", stored)
+            zw.start_file("aura-assets/kmi-pool/android14-6.1_aura_su.ko", stored)
                 .unwrap();
             zw.write_all(ko_61).unwrap();
-            zw.start_file("payloads/aura_su/android15-6.6_aura_su.ko", stored)
+            zw.start_file("aura-assets/kmi-pool/android15-6.6_aura_su.ko", stored)
                 .unwrap();
             zw.write_all(ko_66).unwrap();
             zw.finish().unwrap();
         }
+
+        let inv = inspect_setup_zip(&zip_path).unwrap();
+        assert_eq!(inv.kind, PayloadBundleKind::SelfContainedAuraSu);
+        assert_eq!(inv.release_tag.as_deref(), Some("V261299"));
+        assert_eq!(inv.bundled_kmis, vec!["android14-6.1", "android15-6.6"]);
 
         let dst = dir.join("selected.ko");
         let rep = stream_extract_aura_su_lkm(&zip_path, "android14-6.1", &dst).unwrap();
@@ -442,7 +304,7 @@ mod tests {
             let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             zw.start_file(KMI_POOL_MANIFEST_ENTRY, stored).unwrap();
             zw.write_all(manifest.to_string().as_bytes()).unwrap();
-            zw.start_file("payloads/aura_su/android14-6.1_aura_su.ko", stored)
+            zw.start_file("aura-assets/kmi-pool/android14-6.1_aura_su.ko", stored)
                 .unwrap();
             zw.write_all(b"\x7fELF_TAMPERED").unwrap();
             zw.finish().unwrap();

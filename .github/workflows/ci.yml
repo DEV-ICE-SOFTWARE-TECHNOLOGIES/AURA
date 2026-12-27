@@ -86,7 +86,7 @@ jobs:
           test "$INST_LITE_SZ" -le 3670016 || (echo "ERROR: installer-lite exceeds 3.5 MB budget ($INST_LITE_SZ)" && exit 1)
           test "$FULL_SZ" -le 6291456 || (echo "ERROR: full binary exceeds 6.0 MB budget ($FULL_SZ)" && exit 1)
           ls -lh target/aura-arm64 target/aura-recovery-lite-arm64 target/aura-installer-lite-arm64
-      - name: Package dual-mode flashable ZIP (AURA-ONLINE-SETUP-arm64.zip)
+      - name: Package dual-mode flashable ZIP (AURA-arm64.zip)
         run: |
           sh -n PACKAGING/flashable-zip/META-INF/com/google/android/update-binary
           sh -n PACKAGING/flashable-zip/customize.sh
@@ -94,13 +94,13 @@ jobs:
           sh -n PACKAGING/flashable-zip/service.sh
           sh -n PACKAGING/flashable-zip/post-fs-data.sh
           sh -n PACKAGING/flashable-zip/late-load.d/99-aura-daemon.sh
-          python3 -m py_compile SCRIPTS/fetch_root_payloads.py
+          python3 -m py_compile SCRIPTS/generate_kmi_pool_manifest.py
           python3 - << 'PY'
           import zipfile
           from pathlib import Path
 
           stage = Path("PACKAGING/flashable-zip")
-          out_zip = Path("target/AURA-ONLINE-SETUP-arm64.zip")
+          out_zip = Path("target/AURA-arm64.zip")
           lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "aura"}
 
@@ -117,10 +117,6 @@ jobs:
                   ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
                   zf.writestr(zi, data, compress_type=ctype)
 
-              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
-              zi_src.external_attr = 0o644 << 16
-              zf.writestr(zi_src, Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n"), compress_type=zipfile.ZIP_DEFLATED)
-
               bin_data = Path("target/aura-arm64").read_bytes()
               zi = zipfile.ZipInfo("system/bin/aura")
               zi.external_attr = 0o755 << 16
@@ -133,7 +129,7 @@ jobs:
           name: aura-android-static-binaries
           path: |
             target/aura-arm64
-            target/AURA-ONLINE-SETUP-arm64.zip
+            target/AURA-arm64.zip
             CRATES/aura-platform/assets/aura_bridge.dex
 
   build-wasm:

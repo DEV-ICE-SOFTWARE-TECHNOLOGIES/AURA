@@ -128,13 +128,13 @@ pub use ota_range::{
 pub use runtime_install::{
     AURA_CLI_SYMLINK_DIRS, AURA_KSU_LATE_LOAD_HOOK, AURA_RUNTIME_ASSETS_DIR, AURA_RUNTIME_BIN,
     AURA_RUNTIME_BIN_DIR, AURA_RUNTIME_BRIDGE_DEX, AURA_RUNTIME_DIR, AURA_RUNTIME_INIT_BIN,
-    AURA_RUNTIME_KMI_MANIFEST, AURA_RUNTIME_SOURCES_PATH, AURA_RUNTIME_SU_BIN,
-    AURA_RUNTIME_TRIGGER_TEMPLATE, AURA_SERVICE_D_HOOK, AURA_TRIGGER_CONFIG_PATH,
-    DEFAULT_TRIGGER_LABELS, RuntimeInstallConfig, RuntimeInstallReport, TriggerConfig,
-    UninstallReport, ensure_stealth_trigger, install_module_free_runtime,
-    install_trigger_from_template, load_trigger_config, provision_stealth_trigger,
-    re_randomize_trigger, render_ksu_late_load_hook_script, render_service_d_hook_script,
-    run_runtime_self_test, save_trigger_config, uninstall_aura_completely,
+    AURA_RUNTIME_KMI_MANIFEST, AURA_RUNTIME_SU_BIN, AURA_RUNTIME_TRIGGER_TEMPLATE,
+    AURA_SERVICE_D_HOOK, AURA_TRIGGER_CONFIG_PATH, DEFAULT_TRIGGER_LABELS, RuntimeInstallConfig,
+    RuntimeInstallReport, TriggerConfig, UninstallReport, ensure_stealth_trigger,
+    install_module_free_runtime, install_trigger_from_template, load_trigger_config,
+    provision_stealth_trigger, re_randomize_trigger, render_ksu_late_load_hook_script,
+    render_service_d_hook_script, run_runtime_self_test, save_trigger_config,
+    uninstall_aura_completely,
 };
 #[cfg(feature = "full")]
 pub use seamless::{
@@ -164,9 +164,8 @@ pub use slots::{
 };
 #[cfg(feature = "full")]
 pub use sources::{
-    EMBEDDED_SOURCES_JSON, MIN_AARCH64_ELF_BYTES, MIN_MAGISK_APK_BYTES, SourceEntry, SourceKind,
-    SourcesManifest, bundle_fingerprint, verify_aarch64_elf, verify_artifact_sha256,
-    verify_magisk_apk,
+    MIN_AARCH64_ELF_BYTES, MIN_MAGISK_APK_BYTES, bundle_fingerprint, verify_aarch64_elf,
+    verify_artifact_sha256, verify_magisk_apk,
 };
 pub use superkey::{
     APATCH_SUPERKEY_PATH, DEFAULT_GENERATED_SUPERKEY_LEN, MAX_SUPERKEY_LEN, MIN_SUPERKEY_LEN,

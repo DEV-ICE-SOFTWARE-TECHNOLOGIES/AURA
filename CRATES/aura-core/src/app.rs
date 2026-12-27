@@ -3218,7 +3218,7 @@ impl AuraApp {
                             if locked {
                                 "LOCKED BL: Boot-Patching ist bei gesperrtem Bootloader gesperrt."
                             } else {
-                                "OFFLINE: Root-Payload nicht verfügbar (AURA-OFFLINE-SETUP nutzen)."
+                                "OFFLINE: Kein AURA-SU KMI-Pool gefunden (AURA-VXXXXXX.zip nutzen)."
                             }
                             .into(),
                         );

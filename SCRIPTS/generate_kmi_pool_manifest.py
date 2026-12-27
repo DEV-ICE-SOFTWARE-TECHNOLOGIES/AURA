@@ -179,7 +179,7 @@ def main() -> int:
                 "kmi": kmi,
                 "kernel_release_pattern": derive_release_pattern(kmi),
                 "asset_name": asset_name,
-                "zip_entry": f"payloads/aura_su/{asset_name}",
+                "zip_entry": f"aura-assets/kmi-pool/{asset_name}",
                 "size_bytes": len(data),
                 "sha256": digest,
                 "build_id": build_id,

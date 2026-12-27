@@ -284,7 +284,7 @@ pub fn patch_init_boot_from_kmi_pool(
     Ok((patched, report, entry))
 }
 
-/// Lazily streams only the single matching `<kmi>_aura_su.ko` from an `AURA-OFFLINE-SETUP` ZIP.
+/// Lazily streams only the single matching `<kmi>_aura_su.ko` from a self-contained `AURA-VXXXXXX.zip`.
 #[cfg(feature = "full")]
 pub struct OfflineZipLkmSource {
     pub zip_path: PathBuf,
@@ -386,7 +386,7 @@ mod tests {
                 kmi: kmi.into(),
                 kernel_release_pattern: "6.1.*-android14-*".into(),
                 asset_name: format!("{kmi}_aura_su.ko"),
-                zip_entry: format!("payloads/aura_su/{kmi}_aura_su.ko"),
+                zip_entry: format!("aura-assets/kmi-pool/{kmi}_aura_su.ko"),
                 size_bytes: ko.len() as u64,
                 sha256: sha256_hex(ko),
                 build_id: "16614533".into(),

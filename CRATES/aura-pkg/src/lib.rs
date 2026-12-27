@@ -46,9 +46,8 @@ pub use installer::{
 };
 #[cfg(feature = "archive")]
 pub use lazy_payload::{
-    ExtractedEntryReport, KMI_POOL_MANIFEST_ENTRY, OfflinePayloadEntry, OfflinePayloadManifest,
-    PayloadBundleKind, SetupZipInventory, inspect_setup_zip, stream_extract_aura_su_lkm,
-    stream_extract_method_payloads, stream_extract_zip_entry,
+    ExtractedEntryReport, KMI_POOL_MANIFEST_ENTRY, PayloadBundleKind, SetupZipInventory,
+    inspect_setup_zip, stream_extract_aura_su_lkm, stream_extract_zip_entry,
 };
 pub use module_v3::{
     CompatV3, LegacyConversionMeta, LegacyConversionResult, LegacySourceKind,

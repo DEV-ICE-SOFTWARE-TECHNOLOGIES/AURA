@@ -1,11 +1,12 @@
 #!/system/bin/sh
 # AURA Unified Runtime — Module-Free Kiosk Setup Companion Installer
 #
-# Uses SKIPUNZIP=1 so Magisk / KernelSU / APatch NEVER blanket-unpack payloads/*
-# from AURA-OFFLINE-SETUP ZIPs. Launches the 4-Step Kiosk Setup Wizard (`aura setup`),
-# installs AURA cleanly into `/data/adb/aura/` (with service.d / late-load.d hooks),
-# and marks `$MODPATH/remove` for traceless self-deletion of the temporary module
-# UNLESS the user explicitly opted into the expert "System-App Overlay" toggle.
+# Uses SKIPUNZIP=1 so Magisk / KernelSU / APatch NEVER blanket-unpack
+# aura-assets/kmi-pool/* from AURA-VXXXXXX.zip. Launches the 4-Step Kiosk Setup
+# Wizard (`aura setup`), installs AURA cleanly into `/data/adb/aura/` (with
+# service.d / late-load.d hooks), and marks `$MODPATH/remove` for traceless
+# self-deletion of the temporary module UNLESS the user explicitly opted into
+# the expert "System-App Overlay" toggle.
 
 SKIPUNZIP=1
 
@@ -14,10 +15,11 @@ ui_print "  DEV-ICE AURA — Kiosk Setup Wizard"
 ui_print "  Module-Free Runtime · Pure Rust ARM64"
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# Lazily extract ONLY the minimal runtime files (NEVER payloads/*)
+# Lazily extract ONLY the minimal runtime files (NEVER aura-assets/kmi-pool/*)
 unzip -o "$ZIPFILE" module.prop system/bin/aura -d "$MODPATH" >/dev/null 2>&1 \
   || abort "! Failed to extract AURA runtime binary from $ZIPFILE"
-unzip -o "$ZIPFILE" 'aura-assets/*' service.sh post-fs-data.sh action.sh sepolicy.rule -d "$MODPATH" >/dev/null 2>&1 || true
+unzip -o "$ZIPFILE" 'aura-assets/*' -x 'aura-assets/kmi-pool/*' -d "$MODPATH" >/dev/null 2>&1 || true
+unzip -o "$ZIPFILE" service.sh post-fs-data.sh action.sh sepolicy.rule -d "$MODPATH" >/dev/null 2>&1 || true
 
 AURA_BIN="$MODPATH/system/bin/aura"
 if [ ! -f "$AURA_BIN" ]; then
@@ -25,13 +27,9 @@ if [ ! -f "$AURA_BIN" ]; then
 fi
 chmod 0755 "$AURA_BIN"
 
-# Persist declarative sources.json, KMI pool manifest, and aura-init shim if bundled
+# Persist KMI pool manifest and aura-init shim if bundled
 mkdir -p /data/adb/aura /data/adb/aura/bin 2>/dev/null || true
 chmod 0700 /data/adb/aura 2>/dev/null || true
-if [ -f "$MODPATH/aura-assets/sources.json" ]; then
-  cp -f "$MODPATH/aura-assets/sources.json" /data/adb/aura/sources.json 2>/dev/null || true
-  chmod 0600 /data/adb/aura/sources.json 2>/dev/null || true
-fi
 if [ -f "$MODPATH/aura-assets/kmi-pool-manifest.json" ]; then
   cp -f "$MODPATH/aura-assets/kmi-pool-manifest.json" /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || true
   chmod 0600 /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || true

@@ -1,79 +1,11 @@
-use aura_core::{RootFamily, RootVariant};
 use aura_pkg::{PackageArchive, sha256_hex, verify_sha256};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{RootError, RootResult};
 
-pub const EMBEDDED_SOURCES_JSON: &str = include_str!("../../../REGISTRY/sources.json");
-
 pub const MIN_MAGISK_APK_BYTES: usize = 100 * 1024;
 pub const MIN_AARCH64_ELF_BYTES: usize = 4 * 1024;
 const EM_AARCH64: u16 = 183;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceKind {
-    MagiskApk,
-    KsuLkm,
-    ApatchKp,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceEntry {
-    pub id: String,
-    pub kind: SourceKind,
-    pub family: RootFamily,
-    pub variant: RootVariant,
-    pub repo: String,
-    #[serde(default)]
-    pub info_repo: Option<String>,
-    #[serde(default)]
-    pub fallback_sources: Vec<String>,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub prerelease: bool,
-    #[serde(default)]
-    pub channel_json_url: Option<String>,
-    #[serde(default)]
-    pub env_override: Option<String>,
-    #[serde(default)]
-    pub asset_pattern: Option<String>,
-    #[serde(default)]
-    pub ksud_pattern: Option<String>,
-    #[serde(default)]
-    pub lkm_pattern: Option<String>,
-    #[serde(default)]
-    pub asset_names: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourcesManifest {
-    pub schema_version: u32,
-    pub methods: Vec<SourceEntry>,
-}
-
-impl SourcesManifest {
-    pub fn from_json(json_str: &str) -> RootResult<Self> {
-        let parsed: Self = serde_json::from_str(json_str)?;
-        if parsed.schema_version != 1 {
-            return Err(RootError::ArtifactVerificationFailed(format!(
-                "unsupported sources.json schema_version {}",
-                parsed.schema_version
-            )));
-        }
-        Ok(parsed)
-    }
-
-    pub fn embedded() -> RootResult<Self> {
-        Self::from_json(EMBEDDED_SOURCES_JSON)
-    }
-
-    pub fn find_method(&self, id: &str) -> Option<&SourceEntry> {
-        self.methods.iter().find(|m| m.id == id)
-    }
-}
 
 pub fn verify_artifact_sha256(bytes: &[u8], expected_hex: &str) -> RootResult<String> {
     verify_sha256(bytes, expected_hex)?;
@@ -192,23 +124,6 @@ mod tests {
         buf[5] = 1; // ELFDATA2LSB
         buf[18..20].copy_from_slice(&machine.to_le_bytes());
         buf
-    }
-
-    #[test]
-    fn parses_embedded_sources_manifest_with_all_seven_methods() {
-        let manifest = SourcesManifest::embedded().unwrap();
-        assert_eq!(manifest.schema_version, 1);
-        assert_eq!(manifest.methods.len(), 7);
-        assert!(manifest.find_method("magisk").unwrap().required);
-        assert_eq!(
-            manifest.find_method("kitsune").unwrap().fallback_sources,
-            vec!["AndnixSH/KitsuneMagisk"]
-        );
-        assert!(manifest.find_method("magisk_alpha").unwrap().prerelease);
-        assert!(manifest.find_method("ksu").unwrap().required);
-        assert!(manifest.find_method("ksu_next").is_some());
-        assert!(manifest.find_method("sukisu").is_some());
-        assert!(manifest.find_method("apatch").unwrap().required);
     }
 
     #[test]

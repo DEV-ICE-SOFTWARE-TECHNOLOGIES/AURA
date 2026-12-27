@@ -195,10 +195,16 @@
             </div>
             <div class="panel__body">
               <div class="pkg-list">
-                <button class="pkg-item active" type="button" data-url="releases/AURA-ONLINE-SETUP.zip" data-name="AURA-ONLINE-SETUP.zip">
+                <a class="pkg-item active" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest" target="_blank" rel="noopener" style="text-decoration:none;">
                   <div>
-                    <strong>AURA-ONLINE-SETUP.zip (Slim ~3–6 MB)</strong>
-                    <small>4-Step Kiosk Setup · Module-Free /data/adb/aura/ · sources.json</small>
+                    <strong>AURA-VXXXXXX.zip (Self-Contained Release) &#8599;</strong>
+                    <small>Complete AURA-SU offline bundle · all GKI 2.0 KMIs · zero internet required</small>
+                  </div>
+                </a>
+                <button class="pkg-item" type="button" data-url="releases/AURA.zip" data-name="AURA.zip">
+                  <div>
+                    <strong>AURA.zip (Latest CI Artifact)</strong>
+                    <small>4-Step Kiosk Setup · Module-Free /data/adb/aura/</small>
                   </div>
                 </button>
                 <button class="pkg-item" type="button" data-url="releases/aura-arm64" data-name="aura-arm64">
@@ -207,12 +213,6 @@
                     <small>Direct /data/local/tmp/aura live runner</small>
                   </div>
                 </button>
-                <a class="pkg-item" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest" target="_blank" rel="noopener" style="text-decoration:none;">
-                  <div>
-                    <strong>AURA-OFFLINE-SETUP-VXXXXXX.zip (Full AIO) &#8599;</strong>
-                    <small>All verified Magisk / KSU / SukiSU / APatch payloads bundled offline</small>
-                  </div>
-                </a>
               </div>
               <div class="dropzone" id="dropzone">
                 <strong>Or drop any local .zip here</strong>
@@ -306,13 +306,8 @@
                 <div class="spec-tile"><span class="spec-tile__k">SHA-256</span><span class="spec-tile__v" id="wpSha">—</span></div>
               </div>
               <select id="wpMethodSelect" style="padding:9px 10px;background:var(--bg);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.84rem;">
-                <option value="magisk">Magisk Official (init_boot / boot)</option>
-                <option value="kitsune">Kitsune Mask (init_boot / boot)</option>
-                <option value="ksu_next">KernelSU-Next LKM (GKI 2.0)</option>
-                <option value="sukisu">SukiSU Ultra + SUSFS (GKI 2.0)</option>
-                <option value="apatch">APatch KernelPatch (boot ONLY — hard guard)</option>
+                <option value="aura_su">AURA-SU (Native GKI 2.0 init_boot · Zero-Touch)</option>
               </select>
-              <input id="wpSuperkeyInput" type="password" placeholder="APatch SuperKey (8-63 alnum, letter+digit — APatch only)" style="padding:8px 10px;background:var(--bg);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.76rem;" />
               <div class="util-grid">
                 <button class="cds-btn cds-btn--primary" type="button" id="btnWpPatch" disabled>Patch in RAM</button>
                 <button class="util-btn" type="button" id="btnWpFlash" disabled>Flash via WebFastboot</button>
@@ -494,7 +489,7 @@
           const dst = `/sdcard/Download/${name}`;
           await pushBytes(bytes, dst);
           log(`[ok] Pushed to ${dst}`);
-          if (name.startsWith("AURA-ONLINE-SETUP") || name.startsWith("AURA-OFFLINE-SETUP") || name.startsWith("AURA-Universal-Installer")) {
+          if (name.startsWith("AURA-V") || name === "AURA.zip" || name.startsWith("AURA-Universal-Installer")) {
             log("[run] Launching AURA 4-Step Kiosk Setup via magisk --install-module...");
             await shellText(`su -c "nohup magisk --install-module ${dst} > /data/local/tmp/aura_web_install.log 2>&1 &"`);
           }
@@ -774,17 +769,13 @@
         const w = await ensureWpWasm();
         const sel = $("wpMethodSelect").value;
         const map = {
-          magisk: ["magisk", "magisk_official"],
-          kitsune: ["magisk", "kitsune_mask"],
-          ksu_next: ["kernel_su", "kernel_su_next"],
-          sukisu: ["kernel_su", "suki_su_ultra"],
-          apatch: ["a_patch", "a_patch"],
+          aura_su: ["aura_su", "aura_su_native"],
         };
-        const [method, variant] = map[sel] || map.magisk;
+        const [method, variant] = map[sel] || map.aura_su;
         const cfg = JSON.stringify({
           method,
           variant,
-          superkey: sel === "apatch" ? ($("wpSuperkeyInput").value.trim() || null) : null,
+          superkey: null,
           embed_aura_bootstrap: true,
           max_output_size: null,
         });

@@ -17,7 +17,6 @@ use crate::ipc::{
     TRIGGER_CERT_PIN_PATH, TriggerAuthConfig, authorize_peer, authorize_request,
     extract_apk_signing_cert_sha256, resolve_apk_path,
 };
-use crate::sources::EMBEDDED_SOURCES_JSON;
 use crate::sys::SysEnv;
 use crate::takeover::{
     AURA_MODULE_DIR, GateResult, LEGACY_AURA_MODULE_DIR, SelfTestReport, TakeoverDaemonControl,
@@ -32,7 +31,6 @@ pub const AURA_RUNTIME_KMI_MANIFEST: &str = "/data/adb/aura/kmi-pool-manifest.js
 pub const AURA_RUNTIME_ASSETS_DIR: &str = "/data/adb/aura/assets";
 pub const AURA_RUNTIME_TRIGGER_TEMPLATE: &str = "/data/adb/aura/assets/AuraTrigger.apk";
 pub const AURA_RUNTIME_BRIDGE_DEX: &str = "/data/adb/aura/AuraBridge.dex";
-pub const AURA_RUNTIME_SOURCES_PATH: &str = "/data/adb/aura/sources.json";
 pub const AURA_TRIGGER_CONFIG_PATH: &str = "/data/adb/aura/trigger.json";
 pub const AURA_SERVICE_D_DIR: &str = "/data/adb/service.d";
 pub const AURA_SERVICE_D_HOOK: &str = "/data/adb/service.d/99-aura.sh";
@@ -116,7 +114,6 @@ pub struct RuntimeInstallConfig {
     pub source_binary: PathBuf,
     pub source_trigger_template: Option<PathBuf>,
     pub source_bridge_dex: Option<PathBuf>,
-    pub source_sources_json: Option<PathBuf>,
     pub source_aura_init: Option<PathBuf>,
     pub source_kmi_manifest: Option<PathBuf>,
     pub randomize_package: bool,
@@ -137,7 +134,6 @@ impl Default for RuntimeInstallConfig {
             source_binary: PathBuf::from(AURA_RUNTIME_BIN),
             source_trigger_template: Some(PathBuf::from(AURA_RUNTIME_TRIGGER_TEMPLATE)),
             source_bridge_dex: None,
-            source_sources_json: None,
             source_aura_init: None,
             source_kmi_manifest: None,
             randomize_package: true,
@@ -804,7 +800,7 @@ pub fn install_module_free_runtime(
     }
 
     // 2. Stage binary (`aura` & multi-call `su`), optional `aura-init`, `kmi-pool-manifest.json`,
-    //    `AuraBridge.dex`, `sources.json`, and trigger template.
+    //    `AuraBridge.dex`, `kmi-pool-manifest.json`, and trigger template.
     let bin_bytes = sys.read_bytes(&cfg.source_binary)?;
     for dst_str in [AURA_RUNTIME_BIN, AURA_RUNTIME_SU_BIN] {
         let dst = Path::new(dst_str);
@@ -847,14 +843,6 @@ pub fn install_module_free_runtime(
         sys.write_bytes(dex_dst, &dex_bytes)?;
         let _ = sys.set_permissions_mode(dex_dst, 0o644);
     }
-
-    let sources_content = cfg
-        .source_sources_json
-        .as_deref()
-        .and_then(|p| sys.read_to_string(p).ok())
-        .unwrap_or_else(|| EMBEDDED_SOURCES_JSON.to_string());
-    sys.write_string(Path::new(AURA_RUNTIME_SOURCES_PATH), &sources_content)?;
-    let _ = sys.set_permissions_mode(Path::new(AURA_RUNTIME_SOURCES_PATH), 0o644);
 
     if !cfg.version.trim().is_empty() {
         let ver_path = Path::new(crate::updater::AURA_VERSION_PATH);

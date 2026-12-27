@@ -65,7 +65,7 @@ jobs:
           import zipfile
           from pathlib import Path
           stage = Path("PACKAGING/flashable-zip")
-          out_zip = Path("_site/releases/AURA-ONLINE-SETUP.zip")
+          out_zip = Path("_site/releases/AURA.zip")
           lf_names = {"update-binary", "updater-script", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "module.prop", "sepolicy.rule", "trigger.cert.sha256"}
           exec_names = {"update-binary", "customize.sh", "action.sh", "service.sh", "post-fs-data.sh", "99-aura-daemon.sh", "aura"}
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -80,9 +80,6 @@ jobs:
                   zi.external_attr = (0o755 if p.name in exec_names else 0o644) << 16
                   ctype = zipfile.ZIP_STORED if p.suffix.lower() == ".apk" else zipfile.ZIP_DEFLATED
                   zf.writestr(zi, data, compress_type=ctype)
-              zi_src = zipfile.ZipInfo("aura-assets/sources.json")
-              zi_src.external_attr = 0o644 << 16
-              zf.writestr(zi_src, Path("REGISTRY/sources.json").read_bytes().replace(b"\r\n", b"\n"), compress_type=zipfile.ZIP_DEFLATED)
               zi = zipfile.ZipInfo("system/bin/aura")
               zi.external_attr = 0o755 << 16
               zf.writestr(zi, Path("_site/releases/aura-arm64").read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
@@ -95,7 +92,7 @@ jobs:
           mkdir -p _site/docs _site/registry/automations
           cp -r SITE/* _site/
           cp DOCS/WIKI.md DOCS/AURA-ROOT-AIO-PACKAGING.md _site/docs/
-          cp REGISTRY/registry.json REGISTRY/registry.tsv REGISTRY/REGISTRY.md REGISTRY/sources.json REGISTRY/linux-profiles.json REGISTRY/starter-catalog.json REGISTRY/device-quirks.toml _site/registry/
+          cp REGISTRY/registry.json REGISTRY/registry.tsv REGISTRY/REGISTRY.md REGISTRY/linux-profiles.json REGISTRY/starter-catalog.json REGISTRY/device-quirks.toml _site/registry/
           cp REGISTRY/automations/*.toml _site/registry/automations/
           touch _site/.nojekyll
           chmod -R a+rX _site

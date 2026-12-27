@@ -187,25 +187,25 @@
             </div>
           </article>
 
-          <!-- Method 2: Setup ZIP / Web Installer (Existing Root or Recovery) -->
+          <!-- Method 2: Single Self-Contained Release ZIP / Web Installer (100% Offline) -->
           <article class="install-card">
             <div class="install-card__top">
-              <span class="mono" style="font-size:0.72rem;color:var(--text-secondary);">METHOD 02 · EXISTING ROOT / RECOVERY</span>
-              <span class="cds-tag">SETUP ZIP</span>
+              <span class="mono" style="font-size:0.72rem;color:var(--text-secondary);">METHOD 02 · OFFLINE / RECOVERY</span>
+              <span class="cds-tag">AURA-VXXXXXX.ZIP</span>
             </div>
-            <h3>Setup ZIP or Web Installer</h3>
+            <h3>Single Release ZIP or Web Installer</h3>
             <p class="install-card__desc">
-              Guided 4-Step Kiosk Wizard (<code>aura setup</code>) for Android 10–17 &amp; Custom Recovery. Online ZIP fetches the single matching <code>aura_su.ko</code> via Pure-Rust <code>rustls</code>; Offline ZIP bundles CI-built GKI 2.0 pools (<code>android14-6.1</code> / <code>android15-6.6</code> / <code>android16-6.12</code>) with lazy extraction &amp; 120 Hz Grants / AURA Tune UI.
+              One self-contained <strong>AURA-VXXXXXX.zip</strong> bundling <code>aura-arm64</code>, <code>AuraBridge.dex</code>, <code>AuraTrigger.apk</code>, <code>aura-init</code>, and all GKI 2.0 <code>aura_su.ko</code> pools (<code>android14-6.1</code> / <code>android15-6.6</code> / <code>android16-6.12</code>) — <strong>zero internet required</strong>. Already on Magisk/KSU/APatch? Choose <em>Keep Current Root</em> to test AURA as your Root Manager first.
             </p>
             <ol class="install-steps">
-              <li><span class="step-idx">01</span><span>Download <strong>AURA-ONLINE-SETUP.zip</strong> (~5 MB) or <strong>AURA-OFFLINE-SETUP.zip</strong> below.</span></li>
+              <li><span class="step-idx">01</span><span>Download <strong>AURA-VXXXXXX.zip</strong> below (or latest on GitHub Releases).</span></li>
               <li><span class="step-idx">02</span><span>Flash in Recovery <em>or</em> open <strong>Web Installer</strong> via Chrome/Edge over USB-C.</span></li>
               <li><span class="step-idx">03</span><span>Complete the 4-Gate Self-Test &amp; reboot.</span></li>
               <li><span class="step-idx">04</span><span>Open AURA directly from your randomized <strong>Launcher Icon</strong>.</span></li>
             </ol>
             <div class="install-card__actions">
-              <a class="cds-btn cds-btn--secondary" href="releases/AURA-ONLINE-SETUP.zip">
-                <span>&#8595; Online Setup ZIP</span>
+              <a class="cds-btn cds-btn--secondary" href="releases/AURA.zip">
+                <span>&#8595; Download AURA.zip</span>
               </a>
               <a class="cds-btn cds-btn--ghost" href="webflash.html">
                 <span>Web Installer &rarr;</span>
@@ -241,15 +241,15 @@
 
         <!-- Direct Downloads Strip -->
         <div class="dl-strip" aria-label="Direct Release Downloads">
-          <a class="dl-tile" href="releases/AURA-ONLINE-SETUP.zip">
-            <span class="dl-tile__k mono">SLIM SETUP ZIP (~5 MB)</span>
-            <span class="dl-tile__v mono">AURA-ONLINE-SETUP.zip</span>
-            <span class="dl-tile__a mono">Download &darr;</span>
-          </a>
           <a class="dl-tile" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest" target="_blank" rel="noopener">
-            <span class="dl-tile__k mono">FULL OFFLINE BUNDLE</span>
-            <span class="dl-tile__v mono">AURA-OFFLINE-SETUP.zip</span>
+            <span class="dl-tile__k mono">SELF-CONTAINED RELEASE ZIP</span>
+            <span class="dl-tile__v mono">AURA-VXXXXXX.zip</span>
             <span class="dl-tile__a mono">GitHub Releases &#8599;</span>
+          </a>
+          <a class="dl-tile" href="releases/AURA.zip">
+            <span class="dl-tile__k mono">LATEST NIGHTLY ZIP</span>
+            <span class="dl-tile__v mono">AURA.zip</span>
+            <span class="dl-tile__a mono">Download &darr;</span>
           </a>
           <a class="dl-tile" href="releases/aura-arm64">
             <span class="dl-tile__k mono">STATIC MUSL BINARY</span>
@@ -272,7 +272,7 @@
               <button class="verify-box__copy mono" id="copyVerifyBtn" type="button">Copy</button>
             </div>
           </div>
-          <pre class="verify-box__code" id="verifyCodeBlock"><code class="mono">gh attestation verify AURA-ONLINE-SETUP-VXXXXXX.zip --owner DEV-ICE-SOFTWARE-TECHNOLOGIES
+          <pre class="verify-box__code" id="verifyCodeBlock"><code class="mono">gh attestation verify AURA-VXXXXXX.zip --owner DEV-ICE-SOFTWARE-TECHNOLOGIES
 sha256sum -c SHA256SUMS.txt</code></pre>
         </div>
       </div>
@@ -592,8 +592,8 @@ cargo build --release -p aura-wasm --target wasm32-unknown-unknown</code></pre>
 │   ├── bridge/             # AuraBridge.dex (120 Hz HWUI DisplayList + AudioTrack)
 │   └── trigger/            # Frozen Zero-UI Stub (a.a.A, Theme.NoDisplay, OpenGui-only)
 ├── SCRIPTS/                # Ephemeral build-aura-su-lkm.sh (ABI, CRC &amp; 10/10 KCFI checks)
-├── PACKAGING/              # AURA-ONLINE-SETUP &amp; AURA-OFFLINE-SETUP ZIP templates
-├── REGISTRY/               # Online Hub (registry.*) &amp; optional legacy sources.json
+├── PACKAGING/              # Single self-contained AURA-VXXXXXX.zip template
+├── REGISTRY/               # Online Hub (registry.*) &amp; device quirks
 └── DOCS/                   # WIKI.md &amp; AURA-ROOT-AIO-PACKAGING.md</pre>
           </div>
           <div class="arch-links">
@@ -609,8 +609,8 @@ cargo build --release -p aura-wasm --target wasm32-unknown-unknown</code></pre>
             </a>
             <a class="link-tile" href="wiki.html?doc=packaging">
               <span class="mono">PACKAGING SPEC</span>
-              <strong>Dual Setup ZIPs &amp; KMI Pools</strong>
-              <span>AURA-ONLINE-SETUP, AURA-OFFLINE-SETUP &amp; lazy extraction &rarr;</span>
+              <strong>Single Release ZIP &amp; KMI Pools</strong>
+              <span>AURA-VXXXXXX.zip self-contained offline bundle &amp; lazy extraction &rarr;</span>
             </a>
             <a class="link-tile" href="hub.html">
               <span class="mono">REGISTRY</span>
