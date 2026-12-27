@@ -21,7 +21,7 @@ fn linux_main() {
         }
     }
 
-    let pubkey_hex = fs::read_to_string("/aura_su.pub")
+    let mut pubkey_hex = fs::read_to_string("/aura_su.pub")
         .or_else(|_| fs::read_to_string("/etc/aura/su.pub"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -29,6 +29,7 @@ fn linux_main() {
     let mut trust_mode = String::from("2");
     let mut slot = String::from("_a");
     let mut skip_lkm = false;
+    let mut cold_start_bootstrap = false;
     let mut hooks_enable = String::from("1");
     let mut daemon_path: Option<String> = None;
     if let Ok(cfg) =
@@ -43,6 +44,8 @@ fn linux_main() {
                 slot = v.trim().to_string();
             } else if let Some(v) = line.strip_prefix("skip_lkm=") {
                 skip_lkm = matches!(v.trim(), "1" | "true");
+            } else if let Some(v) = line.strip_prefix("cold_start_bootstrap=") {
+                cold_start_bootstrap = matches!(v.trim(), "1" | "true");
             } else if let Some(v) = line.strip_prefix("hooks_enable=") {
                 hooks_enable = if matches!(v.trim(), "0" | "false") {
                     String::from("0")
@@ -53,6 +56,80 @@ fn linux_main() {
                 let trimmed = v.trim();
                 if trimmed.starts_with('/') {
                     daemon_path = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    // Empty-/data Cold-Start Bootstrap: generate an ephemeral Ed25519 keypair in early init
+    // before zygote when configured with `cold_start_bootstrap=1` and no pinned key yet.
+    if cold_start_bootstrap && (pubkey_hex.is_empty() || pubkey_hex == "cold_bootstrap") {
+        let mut seed = [0u8; 32];
+        let mut got_random = false;
+        // SAFETY: valid buffer pointer and length for SYS_getrandom.
+        let gr_rc =
+            unsafe { libc::syscall(libc::SYS_getrandom, seed.as_mut_ptr(), seed.len(), 0u32) };
+        if gr_rc == 32 {
+            got_random = true;
+        } else if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            if f.read_exact(&mut seed).is_ok() {
+                got_random = true;
+            }
+        }
+        if got_random {
+            use std::os::unix::fs::PermissionsExt;
+            let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+            let pk = sk.verifying_key().to_bytes();
+            let mut seed_hex = hex::encode(seed);
+            pubkey_hex = hex::encode(pk);
+            if fs::write("/dev/.aura_cold_su.key", seed_hex.as_bytes()).is_ok() {
+                let _ = fs::set_permissions(
+                    "/dev/.aura_cold_su.key",
+                    fs::Permissions::from_mode(0o600),
+                );
+                kmsg("cold-start: generated ephemeral Ed25519 su.key handoff");
+            }
+            // SAFETY: volatile zeroization prevents compiler elision.
+            unsafe {
+                for b in seed_hex.as_bytes_mut() {
+                    std::ptr::write_volatile(b, 0);
+                }
+            }
+        } else {
+            kmsg("warn: cold-start CSPRNG failed; continuing without generated key");
+        }
+        // SAFETY: volatile zeroization of raw seed.
+        for b in &mut seed {
+            unsafe {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+    }
+
+    // Stage optional self-contained runtime artifacts into tmpfs (`/dev/.aura_stage`, 0700)
+    // before restoring stock `/init`.
+    if std::path::Path::new("/aura_daemon.lz4").is_file()
+        || std::path::Path::new("/aura_trigger_tpl.apk").is_file()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let stage_dir = std::path::Path::new("/dev/.aura_stage");
+        if fs::create_dir_all(stage_dir).is_ok() {
+            let _ = fs::set_permissions(stage_dir, fs::Permissions::from_mode(0o700));
+            for (src, dst, mode) in [
+                (
+                    "/aura_daemon.lz4",
+                    "/dev/.aura_stage/aura_daemon.lz4",
+                    0o600,
+                ),
+                (
+                    "/aura_trigger_tpl.apk",
+                    "/dev/.aura_stage/aura_trigger_tpl.apk",
+                    0o644,
+                ),
+            ] {
+                if std::path::Path::new(src).is_file() && fs::copy(src, dst).is_ok() {
+                    let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
                 }
             }
         }
@@ -96,6 +173,8 @@ fn linux_main() {
     let _ = fs::remove_file("/aura_su.ko");
     let _ = fs::remove_file("/aura_su.pub");
     let _ = fs::remove_file("/aura_boot.cfg");
+    let _ = fs::remove_file("/aura_daemon.lz4");
+    let _ = fs::remove_file("/aura_trigger_tpl.apk");
     let exec_path = if fs::rename("/init.real", "/init").is_ok() {
         "/init"
     } else {

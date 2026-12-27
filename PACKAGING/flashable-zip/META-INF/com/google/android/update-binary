@@ -127,19 +127,21 @@ if [ ! -s "$AURA_BIN" ]; then
 fi
 chmod 0755 "$AURA_BIN"
 
-# Persist KMI pool manifest and aura-init shim (NEVER extract aura-assets/kmi-pool/*)
+# Persist KMI pool manifest and aura-init shim atomically (NEVER extract aura-assets/kmi-pool/*)
 if [ -d /data/adb ]; then
   mkdir -p /data/adb/aura /data/adb/aura/bin 2>/dev/null || true
-  chmod 0700 /data/adb/aura 2>/dev/null || true
-  if unzip -p "$ZIPFILE" aura-assets/kmi-pool-manifest.json > /data/adb/aura/kmi-pool-manifest.json.tmp 2>/dev/null && [ -s /data/adb/aura/kmi-pool-manifest.json.tmp ]; then
+  chmod 0700 /data/adb/aura /data/adb/aura/bin 2>/dev/null || true
+  if unzip -p "$ZIPFILE" aura-assets/kmi-pool-manifest.json > /data/adb/aura/kmi-pool-manifest.json.tmp 2>/dev/null \
+     && [ -s /data/adb/aura/kmi-pool-manifest.json.tmp ] \
+     && chmod 0600 /data/adb/aura/kmi-pool-manifest.json.tmp 2>/dev/null; then
     mv -f /data/adb/aura/kmi-pool-manifest.json.tmp /data/adb/aura/kmi-pool-manifest.json
-    chmod 0600 /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || true
   else
     rm -f /data/adb/aura/kmi-pool-manifest.json.tmp
   fi
-  if unzip -p "$ZIPFILE" aura-assets/aura-init > /data/adb/aura/bin/aura-init.tmp 2>/dev/null && [ -s /data/adb/aura/bin/aura-init.tmp ]; then
+  if unzip -p "$ZIPFILE" aura-assets/aura-init > /data/adb/aura/bin/aura-init.tmp 2>/dev/null \
+     && [ -s /data/adb/aura/bin/aura-init.tmp ] \
+     && chmod 0755 /data/adb/aura/bin/aura-init.tmp 2>/dev/null; then
     mv -f /data/adb/aura/bin/aura-init.tmp /data/adb/aura/bin/aura-init
-    chmod 0755 /data/adb/aura/bin/aura-init 2>/dev/null || true
   else
     rm -f /data/adb/aura/bin/aura-init.tmp
   fi

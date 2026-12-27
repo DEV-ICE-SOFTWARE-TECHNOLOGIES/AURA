@@ -889,6 +889,76 @@ pub fn patch_boot_image_bytes(
     Ok((patched, report))
 }
 
+/// Default hard ceiling for Pixel 7+/8+/9+ `init_boot` partition images (8 MiB).
+pub const PIXEL_INIT_BOOT_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+
+/// Sentinel `pubkey_hex` allowed strictly when `self_contained.cold_start_bootstrap == true`.
+/// Instructs `aura-init` to generate an ephemeral device-specific Ed25519 keypair in early init
+/// after a `fastboot flashing lock` `/data` wipe and hand the seed to `aurad`.
+pub const COLD_START_AUTO_PUBKEY: &str = "cold_bootstrap";
+
+/// Optional self-contained runtime payload embedded inside `init_boot.img` so AURA survives
+/// a factory reset / `fastboot flashing lock` wipe of `/data`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelfContainedPayload<'a> {
+    /// Raw `aura` / `aurad` binary (stored LZ4-legacy compressed as `aura_daemon.lz4` `0600`).
+    pub aura_daemon_bin: Option<&'a [u8]>,
+    /// Zero-UI `AuraTrigger.apk` stub template (stored as `aura_trigger_tpl.apk` `0644`).
+    pub trigger_template_apk: Option<&'a [u8]>,
+    /// When true, emits `cold_start_bootstrap=1` in `aura_boot.cfg` for empty-`/data` cold start.
+    pub cold_start_bootstrap: bool,
+}
+
+/// Byte-level size accounting for an `init_boot.img` build against the partition budget.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InitBootBudgetBreakdown {
+    pub budget_bytes: usize,
+    pub base_ramdisk_bytes: usize,
+    pub aura_init_bytes: usize,
+    pub aura_su_ko_bytes: usize,
+    pub self_contained_payload_bytes: usize,
+    pub avb_overhead_bytes: usize,
+    pub final_image_bytes: usize,
+    pub headroom_bytes: usize,
+}
+
+/// Parsed AVB2 descriptor metadata preserved across `init_boot` patching and exposed to
+/// `CRATES/aura-avb` signing hooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvbDescriptorContext {
+    pub partition_name: String,
+    pub partition_size: usize,
+    pub properties: Vec<(String, Vec<u8>)>,
+}
+
+/// Extension trait allowing `CRATES/aura-avb` (or callers) to sign and append an AVB2 footer
+/// directly onto the rebuilt `init_boot` payload bytes.
+pub trait AvbFooterHook {
+    fn apply_footer(&self, payload: &[u8], ctx: &AvbDescriptorContext) -> RootResult<Vec<u8>>;
+}
+
+/// Strategy controlling how an AVB2 hash footer is attached to a patched `init_boot` image.
+#[derive(Default)]
+pub enum AvbFooterStrategy<'a> {
+    /// Default: preserve existing AVB descriptors with an unsigned (`algorithm_type = NONE`) footer.
+    #[default]
+    UnsignedHashOnly,
+    /// Zero-pad payload to the partition limit without appending an AVB footer.
+    PreservePayloadOnly,
+    /// Delegate signing & footer creation to a caller-provided hook (e.g. `CRATES/aura-avb`).
+    CustomHook(&'a dyn AvbFooterHook),
+}
+
+/// Complete output of `patch_init_boot_aura_su_with_strategy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchedBootImage {
+    pub image_bytes: Vec<u8>,
+    pub raw_payload_bytes: Vec<u8>,
+    pub avb_context: Option<AvbDescriptorContext>,
+    pub avb_footer_applied: bool,
+    pub report: AuraSuInitBootReport,
+}
+
 /// Request parameters for native AURA-SU `init_boot.img` ramdisk injection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuraSuInitBootRequest<'a> {
@@ -902,6 +972,8 @@ pub struct AuraSuInitBootRequest<'a> {
     pub skip_lkm: bool,
     pub hooks_enable: bool,
     pub daemon_path: Option<&'a str>,
+    pub self_contained: Option<SelfContainedPayload<'a>>,
+    pub enforce_pixel_8mb_budget: bool,
 }
 
 /// Verification report emitted by `patch_init_boot_aura_su_bytes`.
@@ -916,17 +988,50 @@ pub struct AuraSuInitBootReport {
     pub cpio_entry_count: usize,
     pub kmi: String,
     pub slot: String,
+    #[serde(default)]
+    pub self_contained: bool,
+    #[serde(default)]
+    pub budget: InitBootBudgetBreakdown,
+}
+
+/// Publicly extracts AVB2 descriptor metadata (`partition_name`, `partition_size`, property
+/// descriptors) from an image carrying a valid `AVBf` footer and `AVB0` header.
+pub fn parse_avb_descriptor_context(image: &[u8]) -> Option<AvbDescriptorContext> {
+    let parsed = parse_avb_footer_and_descriptors(image)?;
+    Some(AvbDescriptorContext {
+        partition_name: parsed.partition_name,
+        partition_size: image.len(),
+        properties: parsed.props,
+    })
 }
 
 /// Patches an Android `init_boot.img` (v3/v4, plain/gzip/LZ4-legacy CPIO) in RAM to inject
-/// `aura-init` (PID 1 wrapper), `aura_su.ko`, `/etc/aura/su.pub`, and `/etc/aura/boot.cfg` while
-/// preserving original `init` as `init.real` (idempotent on re-patch).
+/// `aura-init` (PID 1 wrapper), `aura_su.ko`, `/aura_su.pub`, `/aura_boot.cfg`, and optional
+/// self-contained cold-start payloads while preserving original `init` as `init.real`.
 pub fn patch_init_boot_aura_su_bytes(
     input: &[u8],
     req: &AuraSuInitBootRequest<'_>,
 ) -> RootResult<(Vec<u8>, AuraSuInitBootReport)> {
+    let res =
+        patch_init_boot_aura_su_with_strategy(input, req, AvbFooterStrategy::UnsignedHashOnly)?;
+    Ok((res.image_bytes, res.report))
+}
+
+/// Patches an Android `init_boot.img` using an explicit [`AvbFooterStrategy`] hook.
+pub fn patch_init_boot_aura_su_with_strategy(
+    input: &[u8],
+    req: &AuraSuInitBootRequest<'_>,
+    strategy: AvbFooterStrategy<'_>,
+) -> RootResult<PatchedBootImage> {
+    let cold_start_enabled = req
+        .self_contained
+        .as_ref()
+        .is_some_and(|sc| sc.cold_start_bootstrap);
     let pk_clean = req.pubkey_hex.trim();
-    if pk_clean.len() != 64 || !pk_clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let is_cold_sentinel = cold_start_enabled && pk_clean == COLD_START_AUTO_PUBKEY;
+    if !is_cold_sentinel
+        && (pk_clean.len() != 64 || !pk_clean.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         return Err(RootError::Backend(
             "pubkey_hex must be exactly 64 ASCII hex characters (32-byte Ed25519 key)".into(),
         ));
@@ -993,8 +1098,15 @@ pub fn patch_init_boot_aura_su_bytes(
         });
     }
 
-    // Replace injected root-level entries cleanly (avoid creating `/etc` in init_boot).
-    let drop_names = ["init", "aura_su.ko", "aura_su.pub", "aura_boot.cfg"];
+    // Replace injected root-level entries cleanly (NEVER create `/etc` in init_boot).
+    let drop_names = [
+        "init",
+        "aura_su.ko",
+        "aura_su.pub",
+        "aura_boot.cfg",
+        "aura_daemon.lz4",
+        "aura_trigger_tpl.apk",
+    ];
     entries.retain(|e| !drop_names.contains(&e.name.as_str()));
 
     let mut boot_cfg = format!(
@@ -1003,11 +1115,20 @@ pub fn patch_init_boot_aura_su_bytes(
         u8::from(req.skip_lkm),
         u8::from(req.hooks_enable),
     );
+    if cold_start_enabled {
+        boot_cfg.push_str("cold_start_bootstrap=1\n");
+    }
     if let Some(dp) = req.daemon_path.map(str::trim)
         && dp.starts_with('/')
     {
         boot_cfg.push_str(&format!("daemon_path={dp}\n"));
     }
+    let pubkey_cfg_val = if is_cold_sentinel {
+        COLD_START_AUTO_PUBKEY.to_string()
+    } else {
+        pk_clean.to_ascii_lowercase()
+    };
+
     entries.push(CpioEntry::new("init", 0o100755, req.aura_init_bin.to_vec()));
     entries.push(CpioEntry::new(
         "aura_su.ko",
@@ -1017,13 +1138,46 @@ pub fn patch_init_boot_aura_su_bytes(
     entries.push(CpioEntry::new(
         "aura_su.pub",
         0o100644,
-        format!("{}\n", pk_clean.to_ascii_lowercase()).into_bytes(),
+        format!("{pubkey_cfg_val}\n").into_bytes(),
     ));
     entries.push(CpioEntry::new(
         "aura_boot.cfg",
         0o100644,
         boot_cfg.into_bytes(),
     ));
+
+    let mut self_contained_payload_bytes = 0usize;
+    let mut expect_daemon_lz4 = false;
+    let mut expect_trigger_tpl = false;
+    if let Some(sc) = &req.self_contained {
+        if let Some(daemon_bin) = sc.aura_daemon_bin {
+            if daemon_bin.is_empty() {
+                return Err(RootError::Backend(
+                    "self_contained aura_daemon_bin must not be empty".into(),
+                ));
+            }
+            let compressed = compress_lz4_legacy(daemon_bin)?;
+            self_contained_payload_bytes =
+                self_contained_payload_bytes.saturating_add(compressed.len());
+            entries.push(CpioEntry::new("aura_daemon.lz4", 0o100600, compressed));
+            expect_daemon_lz4 = true;
+        }
+        if let Some(tpl_apk) = sc.trigger_template_apk {
+            if tpl_apk.is_empty() {
+                return Err(RootError::Backend(
+                    "self_contained trigger_template_apk must not be empty".into(),
+                ));
+            }
+            self_contained_payload_bytes =
+                self_contained_payload_bytes.saturating_add(tpl_apk.len());
+            entries.push(CpioEntry::new(
+                "aura_trigger_tpl.apk",
+                0o100644,
+                tpl_apk.to_vec(),
+            ));
+            expect_trigger_tpl = true;
+        }
+    }
 
     let new_cpio = build_newc_cpio(&entries)?;
     let new_ramdisk = recompress_ramdisk(&new_cpio, compression)?;
@@ -1036,21 +1190,93 @@ pub fn patch_init_boot_aura_su_bytes(
         base_hdr.signature_size = 0;
     }
 
-    // Preserve AVB property descriptors & partition name if input carries a valid AVBf footer.
-    let parsed_avb = parse_avb_footer_and_descriptors(input);
+    let parsed_avb_ctx = parse_avb_descriptor_context(input);
 
     let patched_raw =
         rebuild_boot_image_preserving_sections(&base_img, &base_hdr, &new_ramdisk, false)?;
-    let limit = req.max_output_size.unwrap_or(input.len());
-    let patched = if let Some(ref avb) = parsed_avb {
-        append_unsigned_avb_hash_footer(&patched_raw, limit, &avb.partition_name, &avb.props)?
-    } else {
-        let mut padded = patched_raw;
-        if padded.len() < limit {
-            padded.resize(limit, 0);
+
+    let mut limit = req.max_output_size.unwrap_or(input.len());
+    if req.enforce_pixel_8mb_budget {
+        limit = limit.min(PIXEL_INIT_BOOT_BUDGET_BYTES);
+        if patched_raw.len() > PIXEL_INIT_BOOT_BUDGET_BYTES {
+            return Err(RootError::Backend(format!(
+                "init_boot budget exceeded: raw_payload={}B > PIXEL_INIT_BOOT_BUDGET_BYTES={}B (aura_init={}B, aura_su_ko={}B, self_contained={}B)",
+                patched_raw.len(),
+                PIXEL_INIT_BOOT_BUDGET_BYTES,
+                req.aura_init_bin.len(),
+                req.aura_su_ko.len(),
+                self_contained_payload_bytes
+            )));
         }
-        padded
+    }
+
+    let (patched, avb_footer_applied, avb_context_out) = match strategy {
+        AvbFooterStrategy::UnsignedHashOnly => {
+            if let Some(ref ctx) = parsed_avb_ctx {
+                let mut ctx_eff = ctx.clone();
+                ctx_eff.partition_size = limit;
+                let out = append_unsigned_avb_hash_footer(
+                    &patched_raw,
+                    limit,
+                    &ctx_eff.partition_name,
+                    &ctx_eff.properties,
+                )?;
+                (out, true, Some(ctx_eff))
+            } else {
+                let mut padded = patched_raw.clone();
+                if padded.len() > limit {
+                    return Err(RootError::Backend(format!(
+                        "patched init_boot ({} bytes) exceeds limit ({limit} bytes)",
+                        padded.len()
+                    )));
+                }
+                padded.resize(limit, 0);
+                (padded, false, None)
+            }
+        }
+        AvbFooterStrategy::PreservePayloadOnly => {
+            let mut padded = patched_raw.clone();
+            if padded.len() > limit {
+                return Err(RootError::Backend(format!(
+                    "patched init_boot ({} bytes) exceeds limit ({limit} bytes)",
+                    padded.len()
+                )));
+            }
+            padded.resize(limit, 0);
+            (padded, false, parsed_avb_ctx)
+        }
+        AvbFooterStrategy::CustomHook(hook) => {
+            let ctx = match parsed_avb_ctx {
+                Some(mut existing) => {
+                    existing.partition_size = limit;
+                    existing
+                }
+                None => AvbDescriptorContext {
+                    partition_name: "init_boot".to_string(),
+                    partition_size: limit,
+                    properties: Vec::new(),
+                },
+            };
+            let out = hook.apply_footer(&patched_raw, &ctx)?;
+            if out.len() > limit {
+                return Err(RootError::Backend(format!(
+                    "custom AVB hook output ({} bytes) exceeds limit ({limit} bytes)",
+                    out.len()
+                )));
+            }
+            (out, true, Some(ctx))
+        }
     };
+
+    if req.enforce_pixel_8mb_budget && patched.len() > PIXEL_INIT_BOOT_BUDGET_BYTES {
+        return Err(RootError::Backend(format!(
+            "init_boot budget exceeded: final_image={}B > PIXEL_INIT_BOOT_BUDGET_BYTES={}B (raw_payload={}B, self_contained={}B)",
+            patched.len(),
+            PIXEL_INIT_BOOT_BUDGET_BYTES,
+            patched_raw.len(),
+            self_contained_payload_bytes
+        )));
+    }
     if patched.len() > limit {
         return Err(RootError::Backend(format!(
             "patched init_boot ({} bytes) exceeds limit ({limit} bytes)",
@@ -1080,21 +1306,54 @@ pub fn patch_init_boot_aura_su_bytes(
             )));
         }
     }
+    if expect_daemon_lz4 && !verify_entries.iter().any(|e| e.name == "aura_daemon.lz4") {
+        return Err(RootError::Backend(
+            "post-patch verification failed: missing aura_daemon.lz4".into(),
+        ));
+    }
+    if expect_trigger_tpl
+        && !verify_entries
+            .iter()
+            .any(|e| e.name == "aura_trigger_tpl.apk")
+    {
+        return Err(RootError::Backend(
+            "post-patch verification failed: missing aura_trigger_tpl.apk".into(),
+        ));
+    }
 
-    Ok((
-        patched.clone(),
-        AuraSuInitBootReport {
-            header_version: verify_hdr.header_version,
-            compression,
-            original_size: input.len(),
-            patched_size: patched.len(),
-            original_sha256: info.sha256,
-            patched_sha256: sha256_hex(&patched),
-            cpio_entry_count: verify_entries.len(),
-            kmi: req.kmi.trim().to_string(),
-            slot: slot_norm.to_string(),
-        },
-    ))
+    let avb_overhead_bytes = patched.len().saturating_sub(patched_raw.len());
+    let budget = InitBootBudgetBreakdown {
+        budget_bytes: limit,
+        base_ramdisk_bytes: orig_ramdisk.len(),
+        aura_init_bytes: req.aura_init_bin.len(),
+        aura_su_ko_bytes: req.aura_su_ko.len(),
+        self_contained_payload_bytes,
+        avb_overhead_bytes,
+        final_image_bytes: patched.len(),
+        headroom_bytes: limit.saturating_sub(patched_raw.len()),
+    };
+
+    let report = AuraSuInitBootReport {
+        header_version: verify_hdr.header_version,
+        compression,
+        original_size: input.len(),
+        patched_size: patched.len(),
+        original_sha256: info.sha256,
+        patched_sha256: sha256_hex(&patched),
+        cpio_entry_count: verify_entries.len(),
+        kmi: req.kmi.trim().to_string(),
+        slot: slot_norm.to_string(),
+        self_contained: req.self_contained.is_some(),
+        budget,
+    };
+
+    Ok(PatchedBootImage {
+        image_bytes: patched,
+        raw_payload_bytes: patched_raw,
+        avb_context: avb_context_out,
+        avb_footer_applied,
+        report,
+    })
 }
 
 /// Builds a synthetic valid Android Boot Image v4 (`boot` or `init_boot`) for deterministic tests.
@@ -1648,6 +1907,8 @@ mod tests {
             skip_lkm: false,
             hooks_enable: true,
             daemon_path: None,
+            self_contained: None,
+            enforce_pixel_8mb_budget: true,
         };
         let (patched1, rep1) = patch_init_boot_aura_su_bytes(&img, &req).unwrap();
         assert_eq!(rep1.compression, RamdiskCompression::Lz4Legacy);
@@ -1740,6 +2001,8 @@ mod tests {
                 skip_lkm: false,
                 hooks_enable: true,
                 daemon_path: None,
+                self_contained: None,
+                enforce_pixel_8mb_budget: true,
             },
         )
         .unwrap();
@@ -1769,5 +2032,138 @@ mod tests {
         h.update(salt);
         h.update(&patched[..orig_sz]);
         assert_eq!(stored_digest, h.finalize().as_slice());
+    }
+
+    #[test]
+    fn self_contained_init_boot_budget_gate_and_avb_strategy_hooks() {
+        struct MarkerAvbHook {
+            saw_props: std::cell::Cell<usize>,
+            saw_payload_len: std::cell::Cell<usize>,
+        }
+        impl AvbFooterHook for MarkerAvbHook {
+            fn apply_footer(
+                &self,
+                payload: &[u8],
+                ctx: &AvbDescriptorContext,
+            ) -> RootResult<Vec<u8>> {
+                self.saw_props.set(ctx.properties.len());
+                self.saw_payload_len.set(payload.len());
+                let mut out = append_unsigned_avb_hash_footer(
+                    payload,
+                    ctx.partition_size,
+                    &ctx.partition_name,
+                    &ctx.properties,
+                )?;
+                // Stamp a deterministic marker into the AVB0 release string region to prove hook ran.
+                let footer = &out[out.len() - AVB_FOOTER_SIZE..];
+                let vb_off = usize::try_from(read_be_u64(footer, 20).unwrap()).unwrap();
+                let tag = b"aura-avb-hk";
+                out[vb_off + 128..vb_off + 128 + tag.len()].copy_from_slice(tag);
+                Ok(out)
+            }
+        }
+
+        let orig_cpio = build_newc_cpio(&[CpioEntry::new(
+            "init",
+            0o100755,
+            b"REAL_ANDROID_INIT".to_vec(),
+        )])
+        .unwrap();
+        let lz4_rd = compress_lz4_legacy(&orig_cpio).unwrap();
+        let ps = DEFAULT_BOOT_PAGE_SIZE as usize;
+        let mut payload = vec![0u8; ps];
+        payload[0..8].copy_from_slice(ANDROID_BOOT_MAGIC);
+        payload[12..16].copy_from_slice(&(lz4_rd.len() as u32).to_le_bytes());
+        payload[20..24].copy_from_slice(&1584u32.to_le_bytes());
+        payload[40..44].copy_from_slice(&4u32.to_le_bytes());
+        payload.extend_from_slice(&lz4_rd);
+        payload.resize(align_up(payload.len(), ps), 0);
+
+        let part_size = 128 * 1024;
+        let props = vec![(
+            "com.android.build.init_boot.os_version".into(),
+            b"17".to_vec(),
+        )];
+        let with_avb =
+            append_unsigned_avb_hash_footer(&payload, part_size, "init_boot", &props).unwrap();
+
+        let hook = MarkerAvbHook {
+            saw_props: std::cell::Cell::new(0),
+            saw_payload_len: std::cell::Cell::new(0),
+        };
+        let req = AuraSuInitBootRequest {
+            aura_init_bin: b"AURA_INIT_SHIM",
+            aura_su_ko: b"FAKE_KO",
+            pubkey_hex: COLD_START_AUTO_PUBKEY,
+            kmi: "android14-6.1",
+            trust_mode: crate::uapi::TrustMode::AuraVault,
+            slot: "_b",
+            max_output_size: Some(part_size),
+            skip_lkm: false,
+            hooks_enable: true,
+            daemon_path: Some("/data/adb/aura/bin/aura"),
+            self_contained: Some(SelfContainedPayload {
+                aura_daemon_bin: Some(b"DAEMON_BIN_CONTENT_FOR_COLD_START"),
+                trigger_template_apk: Some(b"PK\x03\x04STUB"),
+                cold_start_bootstrap: true,
+            }),
+            enforce_pixel_8mb_budget: true,
+        };
+        let patched_custom = patch_init_boot_aura_su_with_strategy(
+            &with_avb,
+            &req,
+            AvbFooterStrategy::CustomHook(&hook),
+        )
+        .unwrap();
+        assert!(patched_custom.avb_footer_applied);
+        assert!(patched_custom.report.self_contained);
+        assert_eq!(hook.saw_props.get(), 1);
+        assert_eq!(
+            hook.saw_payload_len.get(),
+            patched_custom.raw_payload_bytes.len()
+        );
+        assert_eq!(patched_custom.report.budget.budget_bytes, part_size);
+        let footer = &patched_custom.image_bytes[part_size - AVB_FOOTER_SIZE..];
+        let vb_off = usize::try_from(read_be_u64(footer, 20).unwrap()).unwrap();
+        assert_eq!(
+            &patched_custom.image_bytes[vb_off + 128..vb_off + 139],
+            b"aura-avb-hk"
+        );
+
+        // Verify PreservePayloadOnly strips AVBf footer.
+        let preserve_only = patch_init_boot_aura_su_with_strategy(
+            &with_avb,
+            &req,
+            AvbFooterStrategy::PreservePayloadOnly,
+        )
+        .unwrap();
+        assert!(!preserve_only.avb_footer_applied);
+        assert_ne!(
+            &preserve_only.image_bytes[part_size - 64..part_size - 60],
+            b"AVBf"
+        );
+
+        // Verify COLD_START_AUTO_PUBKEY is rejected without cold_start_bootstrap=true.
+        let mut bad_cold = req.clone();
+        bad_cold.self_contained = None;
+        assert!(patch_init_boot_aura_su_bytes(&with_avb, &bad_cold).is_err());
+
+        // Verify hard 8 MiB Pixel budget gate rejects oversized incompressible payload.
+        let mut oversized_ko = vec![0u8; PIXEL_INIT_BOOT_BUDGET_BYTES + 4096];
+        let mut rng_state: u32 = 0x9E37_79B9;
+        for b in &mut oversized_ko {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 17;
+            rng_state ^= rng_state << 5;
+            *b = rng_state as u8;
+        }
+        let oversized_req = AuraSuInitBootRequest {
+            aura_su_ko: &oversized_ko,
+            max_output_size: Some(16 * 1024 * 1024),
+            enforce_pixel_8mb_budget: true,
+            ..req
+        };
+        let err = patch_init_boot_aura_su_bytes(&with_avb, &oversized_req).unwrap_err();
+        assert!(err.to_string().contains("budget exceeded"));
     }
 }

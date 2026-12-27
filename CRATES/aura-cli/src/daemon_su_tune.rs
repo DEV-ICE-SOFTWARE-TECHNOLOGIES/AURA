@@ -96,10 +96,10 @@ pub fn persist_grants_atomic(
     }
     let dir = Path::new("/data/adb/aura");
     let _ = sys.create_dir_all(dir);
+    let _ = sys.set_permissions_mode(dir, 0o700);
     let grants_path = Path::new(GRANTS_TOML_PATH);
-    sys.write_bytes(grants_path, toml_buf.as_bytes())
+    aura_su::write_file_atomic(sys, grants_path, toml_buf.as_bytes(), 0o600)
         .map_err(|e| format!("write {GRANTS_TOML_PATH}: {e}"))?;
-    let _ = sys.set_permissions_mode(grants_path, 0o600);
 
     if let Ok(raw_key) = sys.read_bytes(key_path)
         && let Some(seed) = parse_key_seed_32(&raw_key)
@@ -112,8 +112,7 @@ pub fn persist_grants_atomic(
         }
         sig_hex.push('\n');
         let sig_path = Path::new(GRANTS_SIG_PATH);
-        let _ = sys.write_bytes(sig_path, sig_hex.as_bytes());
-        let _ = sys.set_permissions_mode(sig_path, 0o600);
+        let _ = aura_su::write_file_atomic(sys, sig_path, sig_hex.as_bytes(), 0o600);
     }
     Ok(())
 }

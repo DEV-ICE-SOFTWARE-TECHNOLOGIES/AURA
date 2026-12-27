@@ -559,13 +559,25 @@ fn classify_bootloader(
 
     // Strict fail-closed precedence: ANY locked signal in `/proc/cmdline` or `/proc/bootconfig`
     // ALWAYS takes precedence over unlocked signals and over `getprop`.
-    if let Some(verified_boot_state) = kv_claims_locked(&cmd_kv) {
+    // When locked, inspect BOTH kernel maps for an explicit `androidboot.verifiedbootstate`
+    // so split `cmdline: flash.locked=1` + `bootconfig: verifiedbootstate=yellow` classifies as AVB Yellow.
+    let explicit_vboot = cmd_kv
+        .get("androidboot.verifiedbootstate")
+        .or_else(|| bc_kv.get("androidboot.verifiedbootstate"))
+        .map(|s| s.to_ascii_lowercase());
+    if let Some(fallback_state) = kv_claims_locked(&cmd_kv) {
+        let verified_boot_state = explicit_vboot
+            .filter(|v| matches!(v.as_str(), "green" | "yellow"))
+            .unwrap_or(fallback_state);
         return BootloaderState::Locked {
             verified_boot_state,
             source: LockSignalSource::ProcCmdline,
         };
     }
-    if let Some(verified_boot_state) = kv_claims_locked(&bc_kv) {
+    if let Some(fallback_state) = kv_claims_locked(&bc_kv) {
+        let verified_boot_state = explicit_vboot
+            .filter(|v| matches!(v.as_str(), "green" | "yellow"))
+            .unwrap_or(fallback_state);
         return BootloaderState::Locked {
             verified_boot_state,
             source: LockSignalSource::ProcBootconfig,
@@ -1171,5 +1183,29 @@ mod tests {
         let g2 = LockedBootloaderGuard::probe(&env2);
         assert_eq!(g2.session_mode(), SessionMode::Recovery);
         assert!(!g2.write_guard_active());
+    }
+
+    #[test]
+    fn split_cmdline_locked_and_bootconfig_yellow_classifies_avb_yellow_fail_closed() {
+        let env = MockSessionEnv::new()
+            .with_cmdline("androidboot.flash.locked=1")
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.verifiedbootstate = \"yellow\"\nandroidboot.vbmeta.device_state = \"locked\"\n",
+            );
+        let guard = LockedBootloaderGuard::probe(&env);
+        assert_eq!(
+            guard.bootloader_state(),
+            &BootloaderState::Locked {
+                verified_boot_state: "yellow".to_string(),
+                source: LockSignalSource::ProcCmdline,
+            }
+        );
+        assert!(guard.write_guard_active());
+        assert!(
+            guard
+                .issue_write_permit(ProtectedOperation::InitBootPartitionWrite)
+                .is_err()
+        );
     }
 }

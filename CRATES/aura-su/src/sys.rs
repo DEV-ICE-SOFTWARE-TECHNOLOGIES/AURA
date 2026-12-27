@@ -741,6 +741,31 @@ impl FsOps for MockSys {
     }
 }
 
+/// Writes `data` atomically to `path` via a sibling temporary file (`write -> chmod -> fsync -> rename`).
+/// Cleans up the temporary file if any step fails.
+pub fn write_file_atomic(sys: &dyn FsOps, path: &Path, data: &[u8], mode: u32) -> RootResult<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        sys.create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = parent.join(format!(".{file_name}.aura.tmp"));
+    let res = (|| -> RootResult<()> {
+        sys.write_bytes(&tmp, data)?;
+        sys.set_permissions_mode(&tmp, mode)?;
+        sys.sync_file(&tmp)?;
+        sys.rename_path(&tmp, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = sys.remove_file(&tmp);
+    }
+    res
+}
+
 /// Recursively copies a directory tree using `FsOps`.
 pub fn copy_dir_recursive(sys: &dyn FsOps, src: &Path, dst: &Path) -> RootResult<()> {
     sys.create_dir_all(dst)?;
@@ -758,4 +783,25 @@ pub fn copy_dir_recursive(sys: &dyn FsOps, src: &Path, dst: &Path) -> RootResult
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_atomic_sets_mode_and_leaves_no_temp_file() {
+        let sys = MockSys::new();
+        let target = Path::new("/data/adb/aura/secret.cfg");
+        write_file_atomic(&sys, target, b"atomic-payload", 0o600).unwrap();
+        assert_eq!(sys.read_bytes(target).unwrap(), b"atomic-payload");
+        assert_eq!(sys.get_permissions_mode(target).unwrap(), 0o600);
+        assert!(!sys.exists(Path::new("/data/adb/aura/.secret.cfg.aura.tmp")));
+
+        // Overwrite preserves new content and mode without leaving temp files.
+        write_file_atomic(&sys, target, b"updated-payload", 0o644).unwrap();
+        assert_eq!(sys.read_bytes(target).unwrap(), b"updated-payload");
+        assert_eq!(sys.get_permissions_mode(target).unwrap(), 0o644);
+        assert!(!sys.exists(Path::new("/data/adb/aura/.secret.cfg.aura.tmp")));
+    }
 }

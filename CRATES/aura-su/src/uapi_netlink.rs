@@ -612,8 +612,45 @@ pub fn verify_su_key_matches_pubkey(seed: &[u8; 32], expected_pubkey_hex: &str) 
     hex::encode(pk).eq_ignore_ascii_case(expected)
 }
 
+fn parse_pubkey_bytes_flex(raw: &[u8]) -> Option<[u8; 32]> {
+    if raw.len() == 32 {
+        return raw.try_into().ok();
+    }
+    let trimmed = std::str::from_utf8(raw).ok()?.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let decoded = hex::decode(trimmed).ok()?;
+        return decoded.as_slice().try_into().ok();
+    }
+    None
+}
+
+/// Verifies that `key_path` (`su.key`) and `pub_path` (`su.pub`, raw 32 bytes or 64 ASCII hex)
+/// form a matching Ed25519 keypair, returning the derived 32-byte public key on success.
+pub fn verify_su_keypair_binding(
+    sys: &dyn FsOps,
+    key_path: &Path,
+    pub_path: &Path,
+) -> Result<[u8; 32], UapiError> {
+    let key_bytes = sys
+        .read_bytes(key_path)
+        .map_err(|e| UapiError::Transport(format!("read su.key: {e}")))?;
+    let secret = ZeroizingSecret::from_bytes(key_bytes);
+    let sk = signing_key_from_secret(&secret)?;
+    let derived_pk = sk.verifying_key().to_bytes();
+
+    let pub_bytes = sys
+        .read_bytes(pub_path)
+        .map_err(|e| UapiError::Transport(format!("read su.pub: {e}")))?;
+    let stored_pk = parse_pubkey_bytes_flex(&pub_bytes).ok_or(UapiError::AuthFailed)?;
+    if stored_pk == derived_pk {
+        Ok(derived_pk)
+    } else {
+        Err(UapiError::AuthFailed)
+    }
+}
+
 /// Load the device-specific `0600` Ed25519 `su.key` into `ZeroizingSecret`, or generate and
-/// persist it (plus optional raw 32-byte `su.pub` anchor).
+/// atomically persist it (plus optional raw 32-byte `su.pub` anchor, reconciling stale drift).
 pub fn load_or_create_su_key(
     sys: &dyn FsOps,
     key_path: &Path,
@@ -627,16 +664,17 @@ pub fn load_or_create_su_key(
         let secret = ZeroizingSecret::from_bytes(bytes);
         let sk = signing_key_from_secret(&secret)?;
         let pk = sk.verifying_key().to_bytes();
-        if let Some(pp) = pub_path
-            && !sys.is_file(pp)
-        {
-            if let Some(parent) = pp.parent() {
-                sys.create_dir_all(parent)
-                    .map_err(|e| UapiError::Transport(format!("mkdir su.pub parent: {e}")))?;
+        if let Some(pp) = pub_path {
+            let matches = sys
+                .is_file(pp)
+                .then(|| sys.read_bytes(pp).ok())
+                .flatten()
+                .and_then(|raw| parse_pubkey_bytes_flex(&raw))
+                .is_some_and(|existing| existing == pk);
+            if !matches {
+                crate::sys::write_file_atomic(sys, pp, &pk, 0o644)
+                    .map_err(|e| UapiError::Transport(format!("write su.pub: {e}")))?;
             }
-            sys.write_bytes(pp, &pk)
-                .map_err(|e| UapiError::Transport(format!("write su.pub: {e}")))?;
-            let _ = sys.set_permissions_mode(pp, 0o644);
         }
         return Ok((secret, pk));
     }
@@ -664,23 +702,19 @@ pub fn load_or_create_su_key(
     let hex_seed = hex::encode(seed);
     seed.fill(0);
 
-    if let Some(parent) = key_path.parent() {
+    if let Some(parent) = key_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         sys.create_dir_all(parent)
             .map_err(|e| UapiError::Transport(format!("mkdir su.key parent: {e}")))?;
+        let _ = sys.set_permissions_mode(parent, 0o700);
     }
-    sys.write_bytes(key_path, hex_seed.as_bytes())
+    crate::sys::write_file_atomic(sys, key_path, hex_seed.as_bytes(), 0o600)
         .map_err(|e| UapiError::Transport(format!("write su.key: {e}")))?;
-    sys.set_permissions_mode(key_path, 0o600)
-        .map_err(|e| UapiError::Transport(format!("chmod 0600 su.key: {e}")))?;
 
     if let Some(pp) = pub_path {
-        if let Some(parent) = pp.parent() {
-            sys.create_dir_all(parent)
-                .map_err(|e| UapiError::Transport(format!("mkdir su.pub parent: {e}")))?;
-        }
-        sys.write_bytes(pp, &pk)
+        crate::sys::write_file_atomic(sys, pp, &pk, 0o644)
             .map_err(|e| UapiError::Transport(format!("write su.pub: {e}")))?;
-        let _ = sys.set_permissions_mode(pp, 0o644);
     }
 
     Ok((ZeroizingSecret::from_string(hex_seed), pk))
@@ -906,6 +940,38 @@ mod tests {
 
         let (reloaded, pk_bytes_2) = load_or_create_su_key(&sys, key_path, None, None).unwrap();
         assert_eq!(pk_bytes, pk_bytes_2);
+        assert_eq!(
+            verify_su_keypair_binding(&sys, key_path, pub_path).unwrap(),
+            pk_bytes
+        );
+
+        // Hex-encoded su.pub also binds cleanly.
+        let hex_pub_path = Path::new("/data/adb/aura/su.pub.hex");
+        crate::sys::write_file_atomic(
+            &sys,
+            hex_pub_path,
+            format!("{}\n", hex::encode(pk_bytes)).as_bytes(),
+            0o644,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_su_keypair_binding(&sys, key_path, hex_pub_path).unwrap(),
+            pk_bytes
+        );
+
+        // Mismatched su.pub fails binding check, and load_or_create_su_key reconciles drift.
+        crate::sys::write_file_atomic(&sys, pub_path, &[0xEEu8; 32], 0o644).unwrap();
+        assert_eq!(
+            verify_su_keypair_binding(&sys, key_path, pub_path),
+            Err(UapiError::AuthFailed)
+        );
+        let (_, reconciled_pk) =
+            load_or_create_su_key(&sys, key_path, Some(pub_path), None).unwrap();
+        assert_eq!(reconciled_pk, pk_bytes);
+        assert_eq!(
+            verify_su_keypair_binding(&sys, key_path, pub_path).unwrap(),
+            pk_bytes
+        );
 
         let vk = VerifyingKey::from_bytes(&pk_bytes).unwrap();
         let mut mock = MockKernelUapi::new(vk, "android16-6.12", TrustMode::AuraVault);

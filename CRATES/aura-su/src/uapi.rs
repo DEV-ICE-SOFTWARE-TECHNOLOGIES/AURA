@@ -993,4 +993,43 @@ mod tests {
         assert_eq!(TrustMode::AuraVault.badge(), "AURA VAULT");
         assert_eq!(TrustMode::AuraFull.badge(), "AURA FULL");
     }
+
+    #[test]
+    fn vfs_system_scope_allows_otacerts_zip_under_aura_vault_zero_touch() {
+        let sk = test_signing_key();
+        let mut mock =
+            MockKernelUapi::new(sk.verifying_key(), "android14-6.1", TrustMode::AuraVault);
+        auth_mock(&mut mock, &sk);
+
+        let rule = VfsRuleSpec {
+            rule_id: 42,
+            op: VfsOp::Replace,
+            scope: VfsScope::System,
+            target_path: "/system/etc/security//otacerts.zip".into(),
+            backing_path: Some("/data/adb/aura/vault/otacerts.zip".into()),
+            target_uids: vec![],
+            selinux_ctx: "u:object_r:system_file:s0".into(),
+            uid: 0,
+            gid: 0,
+            mode: 0o644,
+        };
+        mock.vfs_rule_add(&rule).unwrap();
+        assert_eq!(mock.vfs_commit().unwrap(), 1);
+        let active = mock.list_active_vfs_rules();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].target_path, "/system/etc/security/otacerts.zip");
+        assert!(active[0].target_uids.is_empty());
+
+        // Non-empty target_uids is forbidden for VfsScope::System.
+        let mut bad_uids = rule.clone();
+        bad_uids.rule_id = 43;
+        bad_uids.target_uids = vec![10200];
+        assert!(mock.vfs_rule_add(&bad_uids).is_err());
+
+        // Backing path outside /data/adb/aura/ or /data/vendor_de/aura/ is forbidden.
+        let mut bad_backing = rule;
+        bad_backing.rule_id = 44;
+        bad_backing.backing_path = Some("/sdcard/otacerts.zip".into());
+        assert!(mock.vfs_rule_add(&bad_backing).is_err());
+    }
 }

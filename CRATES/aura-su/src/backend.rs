@@ -328,15 +328,8 @@ fn parse_digits_u64(s: &str) -> u64 {
 }
 
 /// Resolves the active Android slot suffix (`_a`, `_b`, or `""` for A-only) using
-/// the deterministic `AURA-SU` probe precedence.
+/// authoritative kernel sources first (`/proc/cmdline` -> `/proc/bootconfig` -> `getprop`).
 pub fn detect_active_slot(sys: &dyn SysEnv) -> String {
-    if let Ok(out) = sys.run("getprop", &["ro.boot.slot_suffix"])
-        && out.success()
-        && let Some(slot) = normalize_slot_value(&out.stdout)
-    {
-        return slot;
-    }
-
     if let Ok(cmdline) = sys.read_to_string(Path::new("/proc/cmdline")) {
         for key in ["androidboot.slot_suffix=", "androidboot.slot="] {
             if let Some(after) = cmdline.split(key).nth(1)
@@ -351,16 +344,26 @@ pub fn detect_active_slot(sys: &dyn SysEnv) -> String {
     if let Ok(bootconfig) = sys.read_to_string(Path::new("/proc/bootconfig")) {
         for line in bootconfig.lines() {
             let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
             if let Some((k, v)) = trimmed.split_once('=') {
                 let key = k.trim();
                 if key == "androidboot.slot_suffix" || key == "androidboot.slot" {
-                    let val = v.trim().trim_matches('"');
+                    let val = v.trim();
                     if let Some(slot) = normalize_slot_value(val) {
                         return slot;
                     }
                 }
             }
         }
+    }
+
+    if let Ok(out) = sys.run("getprop", &["ro.boot.slot_suffix"])
+        && out.success()
+        && let Some(slot) = normalize_slot_value(&out.stdout)
+    {
+        return slot;
     }
 
     if let Ok(out) = sys.run("getprop", &["ro.boot.slot"])
@@ -374,17 +377,23 @@ pub fn detect_active_slot(sys: &dyn SysEnv) -> String {
 }
 
 fn normalize_slot_value(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.eq_ignore_ascii_case("normal") {
-        return Some(String::new());
-    }
-    if trimmed.starts_with('_') {
-        Some(trimmed.to_string())
-    } else {
-        Some(format!("_{trimmed}"))
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim()
+        .to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" => None,
+        "normal" => Some(String::new()),
+        "a" | "_a" | "slot_a" => Some("_a".to_string()),
+        "b" | "_b" | "slot_b" => Some("_b".to_string()),
+        other => {
+            if other.starts_with('_') {
+                Some(other.to_string())
+            } else {
+                Some(format!("_{other}"))
+            }
+        }
     }
 }
 
@@ -686,5 +695,35 @@ pub(crate) fn apply_boot_patch_trigger(
             key: key.into(),
             reason: "expected Trigger value".into(),
         })),
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use crate::sys::{CommandOutput, MockSys};
+
+    #[test]
+    fn detect_active_slot_prefers_cmdline_and_bootconfig_over_getprop() {
+        let sys_bc = MockSys::new()
+            .with_file(
+                "/proc/bootconfig",
+                "androidboot.slot_suffix = \"_b\"\nandroidboot.verifiedbootstate = \"yellow\"\n",
+            )
+            .with_command("getprop", &["ro.boot.slot_suffix"], CommandOutput::ok("_a"));
+        assert_eq!(detect_active_slot(&sys_bc), "_b");
+
+        let sys_cmd = MockSys::new()
+            .with_file("/proc/cmdline", "foo=1 androidboot.slot=a bar=2")
+            .with_file("/proc/bootconfig", "androidboot.slot_suffix = \"_b\"\n")
+            .with_command("getprop", &["ro.boot.slot_suffix"], CommandOutput::ok("_b"));
+        assert_eq!(detect_active_slot(&sys_cmd), "_a");
+
+        let sys_prop = MockSys::new().with_command(
+            "getprop",
+            &["ro.boot.slot_suffix"],
+            CommandOutput::ok("_b"),
+        );
+        assert_eq!(detect_active_slot(&sys_prop), "_b");
     }
 }

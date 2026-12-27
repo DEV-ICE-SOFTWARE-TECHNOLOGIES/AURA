@@ -399,6 +399,8 @@ pub fn cmd_patch_init_boot(args: &[String]) -> Result<(), String> {
                 skip_lkm,
                 hooks_enable,
                 daemon_path: daemon_path.as_deref(),
+                self_contained: None,
+                enforce_pixel_8mb_budget: true,
             },
         )
         .map_err(|e| e.to_string())?;

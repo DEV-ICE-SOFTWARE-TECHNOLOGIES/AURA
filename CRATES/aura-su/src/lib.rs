@@ -10,6 +10,8 @@ pub mod boot_guard;
 pub mod boot_img_core;
 #[cfg(feature = "full")]
 pub mod boot_patch;
+#[cfg(feature = "full")]
+pub mod cold_bootstrap;
 pub mod error;
 #[cfg(feature = "full")]
 pub mod ipc;
@@ -64,12 +66,16 @@ pub use boot_guard::{
     record_boot_attempt, restore_snapshot,
 };
 pub use boot_img_core::{
-    ANDROID_BOOT_MAGIC, AuraSuInitBootReport, AuraSuInitBootRequest, BootImageHeader,
-    BootImageInspection, BytePatchReport, BytePatchRequest, CPIO_NEWC_MAGIC, CpioEntry,
-    DEFAULT_BOOT_PAGE_SIZE, PartitionKind, RamdiskCompression, VENDOR_BOOT_MAGIC, build_newc_cpio,
+    ANDROID_BOOT_MAGIC, AuraSuInitBootReport, AuraSuInitBootRequest, AvbDescriptorContext,
+    AvbFooterHook, AvbFooterStrategy, BootImageHeader, BootImageInspection, BytePatchReport,
+    BytePatchRequest, COLD_START_AUTO_PUBKEY, CPIO_NEWC_MAGIC, CpioEntry, DEFAULT_BOOT_PAGE_SIZE,
+    InitBootBudgetBreakdown, PIXEL_INIT_BOOT_BUDGET_BYTES, PartitionKind, PatchedBootImage,
+    RamdiskCompression, SelfContainedPayload, VENDOR_BOOT_MAGIC, build_newc_cpio,
     build_synthetic_boot_image_v4, compress_lz4_legacy, decompress_lz4_legacy, decompress_ramdisk,
-    detect_ramdisk_compression, inspect_boot_image_bytes, parse_newc_cpio, patch_boot_image_bytes,
-    patch_init_boot_aura_su_bytes, rebuild_boot_image_preserving_sections, recompress_ramdisk,
+    detect_ramdisk_compression, inspect_boot_image_bytes, parse_avb_descriptor_context,
+    parse_newc_cpio, patch_boot_image_bytes, patch_init_boot_aura_su_bytes,
+    patch_init_boot_aura_su_with_strategy, rebuild_boot_image_preserving_sections,
+    recompress_ramdisk,
 };
 #[cfg(feature = "full")]
 pub use boot_patch::{
@@ -80,6 +86,11 @@ pub use boot_patch::{
     discover_aura_su_artifacts, embed_aura_bootstrap_module, flash_boot_image_to_block,
     generate_openrecoveryscript, inspect_boot_target, is_arm64_arch, other_slot, patch_boot_image,
     query_partition_size, resolve_partition_block, resolve_target_slot,
+};
+#[cfg(feature = "full")]
+pub use cold_bootstrap::{
+    AURA_RUNTIME_PUB_PATH, COLD_KEY_HANDOFF_PATH, COLD_STAGE_DIR, ColdStartConfig, ColdStartReport,
+    run_empty_data_cold_bootstrap,
 };
 pub use error::{RootError, RootResult};
 #[cfg(feature = "full")]
@@ -172,7 +183,10 @@ pub use superkey::{
     ZeroizingSecret, generate_default_superkey, generate_superkey, mask_superkey,
     secure_delete_file, validate_superkey, write_superkey_file,
 };
-pub use sys::{CommandOutput, CommandRunner, FsOps, MockSys, RealSys, SysEnv, copy_dir_recursive};
+pub use sys::{
+    CommandOutput, CommandRunner, FsOps, MockSys, RealSys, SysEnv, copy_dir_recursive,
+    write_file_atomic,
+};
 #[cfg(feature = "full")]
 pub use takeover::{
     AURA_BIN_REL, AURA_MODULE_DIR, AURA_TRIGGER_APK_REL, AURA_TRIGGER_ASSET_APK_REL,
@@ -214,6 +228,7 @@ pub use uapi_netlink::{
     encode_stealth_config, encode_vfs_rule, encode_vfs_rule_del, load_or_create_su_key,
     map_netlink_errno, parse_ctrl_family_id, parse_genl_reply, sign_grants_manifest,
     signing_key_from_secret, verify_grants_manifest, verify_su_key_matches_pubkey,
+    verify_su_keypair_binding,
 };
 #[cfg(feature = "full")]
 pub use updater::{

@@ -218,7 +218,7 @@ fn execute_setup_wizard_plan_inner(
 
         let (_secret, pk) = match load_or_create_su_key(
             &sys,
-            Path::new("/data/adb/aura/su.key"),
+            Path::new(aura_su::AURA_SU_KEY_PATH),
             Some(Path::new("/data/adb/aura/su.pub")),
             None,
         ) {
@@ -228,6 +228,16 @@ fn execute_setup_wizard_plan_inner(
                 return (false, Vec::new(), None, None, logs);
             }
         };
+        if let Err(e) = aura_su::verify_su_keypair_binding(
+            &sys,
+            Path::new(aura_su::AURA_SU_KEY_PATH),
+            Path::new("/data/adb/aura/su.pub"),
+        ) {
+            logs.push(format!(
+                "Ed25519 su.key/su.pub binding verification failed: {e}"
+            ));
+            return (false, Vec::new(), None, None, logs);
+        }
         let pubkey_hex: String = pk.iter().map(|b| format!("{b:02x}")).collect();
 
         // Lazily extract aura-init and kmi-pool-manifest.json from setup ZIP when present.
@@ -305,7 +315,7 @@ fn execute_setup_wizard_plan_inner(
             })
         };
 
-        let (patched, _report, entry) = match patch_init_boot_from_kmi_pool(
+        let (patched, patch_report, entry) = match patch_init_boot_from_kmi_pool(
             &manifest,
             source.as_ref(),
             &AuraSuPoolPatchParams {
@@ -340,7 +350,7 @@ fn execute_setup_wizard_plan_inner(
         }
 
         let target = BootTargetInfo {
-            method: RootFamily::KernelSu,
+            method: RootFamily::AuraSu,
             active_slot: slot.clone(),
             target_slot: slot.clone(),
             is_ab: true,
@@ -359,10 +369,15 @@ fn execute_setup_wizard_plan_inner(
             return (false, Vec::new(), None, None, logs);
         }
         logs.push(format!(
-            "AURA-SU flashed to {init_boot_part}: kmi={} asset={} patched={}B",
+            "AURA-SU flashed to {init_boot_part}: kmi={} asset={} patched={}B budget={}B headroom={}B (init={}B ko={}B avb={}B)",
             entry.kmi,
             entry.asset_name,
-            patched.len()
+            patched.len(),
+            patch_report.budget.budget_bytes,
+            patch_report.budget.headroom_bytes,
+            patch_report.budget.aura_init_bytes,
+            patch_report.budget.aura_su_ko_bytes,
+            patch_report.budget.avb_overhead_bytes,
         ));
     }
 

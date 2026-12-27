@@ -98,6 +98,7 @@ pub enum TrustBarMode {
     #[default]
     Android120Hz,
     TempRootLockedBl,
+    AuraVaultYellow,
     RamRecoveryIsolated,
     NativeRecoveryOffline,
 }
@@ -107,6 +108,7 @@ impl TrustBarMode {
         match self {
             Self::Android120Hz => "ANDROID · 120 HZ",
             Self::TempRootLockedBl => "TEMP ROOT · LOCKED BL · WRITE-GUARD",
+            Self::AuraVaultYellow => "AURA VAULT · AVB YELLOW",
             Self::RamRecoveryIsolated => "RAM-RECOVERY · ISOLATED",
             Self::NativeRecoveryOffline => "NATIVE RECOVERY · OFFLINE",
         }
@@ -116,6 +118,7 @@ impl TrustBarMode {
         match self {
             Self::Android120Hz => BadgeTone::Info,
             Self::TempRootLockedBl => BadgeTone::Warning,
+            Self::AuraVaultYellow => BadgeTone::Warning,
             Self::RamRecoveryIsolated => BadgeTone::Warning,
             Self::NativeRecoveryOffline => BadgeTone::Danger,
         }
@@ -465,6 +468,11 @@ mod tests {
     #[test]
     fn trust_bar_labels_match_canonical_strings() {
         assert_eq!(TrustBarMode::Android120Hz.label(), "ANDROID · 120 HZ");
+        assert_eq!(
+            TrustBarMode::AuraVaultYellow.label(),
+            "AURA VAULT · AVB YELLOW"
+        );
+        assert_eq!(TrustBarMode::AuraVaultYellow.tone(), BadgeTone::Warning);
         assert_eq!(
             TrustBarMode::RamRecoveryIsolated.label(),
             "RAM-RECOVERY · ISOLATED"

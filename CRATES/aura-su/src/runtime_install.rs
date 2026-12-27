@@ -99,12 +99,15 @@ pub fn save_trigger_config(sys: &dyn SysEnv, cfg: &TriggerConfig) -> RootResult<
     let _ = sys.set_permissions_mode(Path::new(AURA_RUNTIME_DIR), 0o700);
     let json = serde_json::to_string_pretty(cfg)?;
     let cfg_path = Path::new(AURA_TRIGGER_CONFIG_PATH);
-    sys.write_string(cfg_path, &format!("{json}\n"))?;
-    sys.set_permissions_mode(cfg_path, 0o600)?;
+    crate::sys::write_file_atomic(sys, cfg_path, format!("{json}\n").as_bytes(), 0o600)?;
 
     let pin_path = Path::new(TRIGGER_CERT_PIN_PATH);
-    sys.write_string(pin_path, &format!("{}\n", cfg.cert_sha256))?;
-    sys.set_permissions_mode(pin_path, 0o600)?;
+    crate::sys::write_file_atomic(
+        sys,
+        pin_path,
+        format!("{}\n", cfg.cert_sha256).as_bytes(),
+        0o600,
+    )?;
     Ok(())
 }
 
@@ -480,8 +483,7 @@ pub fn install_trigger_from_template(
 
     let persisted_tpl = Path::new(AURA_RUNTIME_TRIGGER_TEMPLATE);
     if resolved_tpl != persisted_tpl {
-        sys.write_bytes(persisted_tpl, &template_bytes)?;
-        let _ = sys.set_permissions_mode(persisted_tpl, 0o644);
+        crate::sys::write_file_atomic(sys, persisted_tpl, &template_bytes, 0o644)?;
     }
 
     if let Some(prev) = load_trigger_config(sys) {
@@ -800,20 +802,10 @@ pub fn install_module_free_runtime(
     }
 
     // 2. Stage binary (`aura` & multi-call `su`), optional `aura-init`, `kmi-pool-manifest.json`,
-    //    `AuraBridge.dex`, `kmi-pool-manifest.json`, and trigger template.
+    //    `AuraBridge.dex`, version tag, and trigger template atomically (`write -> chmod -> fsync -> rename`).
     let bin_bytes = sys.read_bytes(&cfg.source_binary)?;
     for dst_str in [AURA_RUNTIME_BIN, AURA_RUNTIME_SU_BIN] {
-        let dst = Path::new(dst_str);
-        let tmp_str = format!("{dst_str}.tmp");
-        let tmp = Path::new(&tmp_str);
-        if sys.write_bytes(tmp, &bin_bytes).is_ok()
-            && sys.set_permissions_mode(tmp, 0o755).is_ok()
-            && sys.rename_path(tmp, dst).is_ok()
-        {
-            continue;
-        }
-        sys.write_bytes(dst, &bin_bytes)?;
-        sys.set_permissions_mode(dst, 0o755)?;
+        crate::sys::write_file_atomic(sys, Path::new(dst_str), &bin_bytes, 0o755)?;
     }
     let bin_dst = Path::new(AURA_RUNTIME_BIN);
 
@@ -821,33 +813,36 @@ pub fn install_module_free_runtime(
         && sys.is_file(init_src)
     {
         let init_bytes = sys.read_bytes(init_src)?;
-        let init_dst = Path::new(AURA_RUNTIME_INIT_BIN);
-        sys.write_bytes(init_dst, &init_bytes)?;
-        let _ = sys.set_permissions_mode(init_dst, 0o755);
+        crate::sys::write_file_atomic(sys, Path::new(AURA_RUNTIME_INIT_BIN), &init_bytes, 0o755)?;
     }
 
     if let Some(kmi_src) = &cfg.source_kmi_manifest
         && sys.is_file(kmi_src)
     {
         let kmi_bytes = sys.read_bytes(kmi_src)?;
-        let kmi_dst = Path::new(AURA_RUNTIME_KMI_MANIFEST);
-        sys.write_bytes(kmi_dst, &kmi_bytes)?;
-        let _ = sys.set_permissions_mode(kmi_dst, 0o600);
+        crate::sys::write_file_atomic(
+            sys,
+            Path::new(AURA_RUNTIME_KMI_MANIFEST),
+            &kmi_bytes,
+            0o600,
+        )?;
     }
 
     if let Some(dex_src) = &cfg.source_bridge_dex
         && sys.is_file(dex_src)
     {
         let dex_bytes = sys.read_bytes(dex_src)?;
-        let dex_dst = Path::new(AURA_RUNTIME_BRIDGE_DEX);
-        sys.write_bytes(dex_dst, &dex_bytes)?;
-        let _ = sys.set_permissions_mode(dex_dst, 0o644);
+        crate::sys::write_file_atomic(sys, Path::new(AURA_RUNTIME_BRIDGE_DEX), &dex_bytes, 0o644)?;
     }
 
     if !cfg.version.trim().is_empty() {
         let ver_path = Path::new(crate::updater::AURA_VERSION_PATH);
-        sys.write_string(ver_path, &format!("{}\n", cfg.version.trim()))?;
-        let _ = sys.set_permissions_mode(ver_path, 0o644);
+        crate::sys::write_file_atomic(
+            sys,
+            ver_path,
+            format!("{}\n", cfg.version.trim()).as_bytes(),
+            0o644,
+        )?;
     }
 
     let mut template_bytes: Option<Vec<u8>> = None;
@@ -855,9 +850,12 @@ pub fn install_module_free_runtime(
         && sys.is_file(tpl_src)
     {
         let bytes = sys.read_bytes(tpl_src)?;
-        let tpl_dst = Path::new(AURA_RUNTIME_TRIGGER_TEMPLATE);
-        sys.write_bytes(tpl_dst, &bytes)?;
-        let _ = sys.set_permissions_mode(tpl_dst, 0o644);
+        crate::sys::write_file_atomic(
+            sys,
+            Path::new(AURA_RUNTIME_TRIGGER_TEMPLATE),
+            &bytes,
+            0o644,
+        )?;
         template_bytes = Some(bytes);
     } else if sys.is_file(Path::new(AURA_RUNTIME_TRIGGER_TEMPLATE)) {
         template_bytes = sys
@@ -868,20 +866,22 @@ pub fn install_module_free_runtime(
     // 3. Install native autostart hooks (/data/adb/service.d/99-aura.sh + optional KSU late-load)
     let mut hooks_installed = Vec::new();
     sys.create_dir_all(Path::new(AURA_SERVICE_D_DIR))?;
-    sys.write_string(
+    crate::sys::write_file_atomic(
+        sys,
         Path::new(AURA_SERVICE_D_HOOK),
-        render_service_d_hook_script(),
+        render_service_d_hook_script().as_bytes(),
+        0o755,
     )?;
-    sys.set_permissions_mode(Path::new(AURA_SERVICE_D_HOOK), 0o755)?;
     hooks_installed.push(AURA_SERVICE_D_HOOK.to_string());
 
     if sys.is_dir(Path::new("/data/adb/ksu")) {
         sys.create_dir_all(Path::new(AURA_KSU_LATE_LOAD_DIR_PATH))?;
-        sys.write_string(
+        crate::sys::write_file_atomic(
+            sys,
             Path::new(AURA_KSU_LATE_LOAD_HOOK),
-            render_ksu_late_load_hook_script(),
+            render_ksu_late_load_hook_script().as_bytes(),
+            0o755,
         )?;
-        sys.set_permissions_mode(Path::new(AURA_KSU_LATE_LOAD_HOOK), 0o755)?;
         hooks_installed.push(AURA_KSU_LATE_LOAD_HOOK.to_string());
         if sys.is_file(Path::new(AURA_LEGACY_KSU_LATE_LOAD_HOOK)) {
             let _ = sys.remove_file(Path::new(AURA_LEGACY_KSU_LATE_LOAD_HOOK));

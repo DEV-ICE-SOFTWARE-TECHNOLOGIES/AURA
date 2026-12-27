@@ -26,6 +26,20 @@ pub struct AuraDnaLockfile {
 }
 
 impl AuraDnaLockfile {
+    /// Removes any setting entries referencing local secrets (`vault-keys.enc`, `su.key`,
+    /// or `/data/adb/aura/attest`) so DNA exports never leak key material paths.
+    pub fn sanitize_dna_lockfile(&mut self) {
+        self.settings.retain(|k, v| {
+            let kl = k.to_ascii_lowercase();
+            let vl = v.to_ascii_lowercase();
+            !kl.contains("vault-keys.enc")
+                && !vl.contains("vault-keys.enc")
+                && !vl.contains("/data/adb/aura/su.key")
+                && !vl.contains("/data/adb/aura/attest")
+                && !kl.contains("su.key")
+        });
+    }
+
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string_pretty(self).map_err(|e| format!("serialize DNA lockfile: {e}"))
     }
@@ -183,5 +197,24 @@ mod tests {
         assert!(plan.contains(&"reinstall_module_from_hub:mod_a".to_string()));
         assert!(plan.contains(&"restore_setting:theme=g100".to_string()));
         assert!(plan.contains(&"remove_setting:extra_flag".to_string()));
+
+        let mut dirty = old.clone();
+        dirty
+            .settings
+            .insert("vault_path".into(), "/data/adb/aura/vault-keys.enc".into());
+        dirty
+            .settings
+            .insert("key_ref".into(), "/data/adb/aura/su.key".into());
+        dirty
+            .settings
+            .insert("attest_dir".into(), "/data/adb/aura/attest/dev.pem".into());
+        dirty.sanitize_dna_lockfile();
+        assert!(!dirty.settings.contains_key("vault_path"));
+        assert!(!dirty.settings.contains_key("key_ref"));
+        assert!(!dirty.settings.contains_key("attest_dir"));
+        assert_eq!(
+            dirty.settings.get("theme").map(String::as_str),
+            Some("g100")
+        );
     }
 }

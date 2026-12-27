@@ -1888,7 +1888,7 @@ impl DaemonState {
         }
     }
 
-    fn current_uapi_trust_mode(&self) -> aura_su::TrustMode {
+    pub fn current_uapi_trust_mode(&self) -> aura_su::TrustMode {
         let env = self.session_env.lock().expect("session_env lock");
         let report = LockedBootloaderGuard::probe(env.as_ref()).report().clone();
         match report.bootloader_state {
@@ -1901,6 +1901,19 @@ impl DaemonState {
             }
             _ => aura_su::TrustMode::GhostSession,
         }
+    }
+
+    /// Automatically enables the kernel FRP/persistent partition write guard when running under
+    /// `TrustMode::AuraVault` (`AVB Yellow`).
+    pub fn ensure_aura_vault_frp_guard(
+        &self,
+        sys: &dyn SysEnv,
+    ) -> Result<Option<aura_su::FrpGuardState>, aura_su::UapiError> {
+        if self.current_uapi_trust_mode() != aura_su::TrustMode::AuraVault {
+            return Ok(None);
+        }
+        let state = self.with_uapi(sys, |t| t.set_frp_guard(true, false))?;
+        Ok(Some(state))
     }
 
     fn with_uapi<T, F>(&self, sys: &dyn SysEnv, mut op: F) -> Result<T, aura_su::UapiError>
@@ -2114,6 +2127,19 @@ mod unix_server {
 
     #[cfg(target_os = "linux")]
     fn bootstrap_and_verify_uapi(state: &DaemonState, sys: &RealSys) {
+        let pinned_pub_opt = fs::read_to_string("/sys/module/aura_su/parameters/pubkey_hex")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let _ = aura_su::run_empty_data_cold_bootstrap(
+            sys,
+            &aura_su::ColdStartConfig {
+                pinned_pubkey_hex: pinned_pub_opt,
+                boot_completed: false,
+                ..aura_su::ColdStartConfig::default()
+            },
+        );
+
         let key_path = Path::new(aura_su::AURA_SU_KEY_PATH);
         let bootstrap_path = Path::new("/data/local/tmp/aura_bootstrap_su.key");
         if bootstrap_path.is_file()
@@ -2222,6 +2248,7 @@ mod unix_server {
         }
 
         sync_signed_grants(state, sys);
+        let _ = state.ensure_aura_vault_frp_guard(sys);
     }
 
     #[cfg(target_os = "linux")]
@@ -2468,6 +2495,18 @@ mod unix_server {
         }
 
         *trigger_boot_checked = true;
+        let pinned_pub_opt = fs::read_to_string("/sys/module/aura_su/parameters/pubkey_hex")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let _ = aura_su::run_empty_data_cold_bootstrap(
+            sys,
+            &aura_su::ColdStartConfig {
+                pinned_pubkey_hex: pinned_pub_opt,
+                boot_completed: true,
+                ..aura_su::ColdStartConfig::default()
+            },
+        );
         let maybe_cfg = if aura_su::load_trigger_config(sys).is_some() {
             aura_su::ensure_stealth_trigger(sys).ok().flatten()
         } else if persisted_tpl.is_file() {
@@ -3658,6 +3697,30 @@ mod tests {
         ));
         let got = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiStealthGet);
         assert!(matches!(got, IpcResponse::Ok { ref data } if data["hide_proc_modules"] == false));
+
+        // Automatic FRP-Write-Guard activation under split AVB Yellow (cmdline locked=1 + bootconfig yellow).
+        daemon.set_session_backends(
+            Box::new(
+                aura_su::MockSessionEnv::new()
+                    .with_cmdline("androidboot.flash.locked=1")
+                    .with_file(
+                        "/proc/bootconfig",
+                        "androidboot.verifiedbootstate = \"yellow\"\nandroidboot.vbmeta.device_state = \"locked\"\n",
+                    ),
+            ),
+            Box::new(aura_su::MockSoftRebootExecutor::default()),
+        );
+        assert_eq!(
+            daemon.current_uapi_trust_mode(),
+            aura_su::TrustMode::AuraVault
+        );
+        let frp_state = daemon.ensure_aura_vault_frp_guard(&sys).unwrap().unwrap();
+        assert!(frp_state.enabled);
+        let status_after = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiStatus);
+        assert!(matches!(
+            status_after,
+            IpcResponse::Ok { ref data } if data["info"]["frp_guard_active"] == true
+        ));
 
         // Phase 6 P2: Grant management + Hardware-Gate + TriggerOpenGuiOnly denial
         for denied in [

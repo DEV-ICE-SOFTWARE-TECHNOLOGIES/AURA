@@ -14,7 +14,7 @@ chmod 0700 /data/adb/aura 2>/dev/null || true
 : > /dev/.aura_post_fs_data 2>/dev/null || true
 chmod 0600 /dev/.aura_post_fs_data 2>/dev/null || true
 
-for SECRET_FILE in /data/adb/aura/apatch.key /data/adb/aura/webui.token /data/adb/aura/seamless.key /data/adb/aura/trigger.json /data/adb/aura/trigger.cert.sha256 /data/adb/aura/firewall.nft /data/adb/aura/firewall.ipt /data/adb/aura/options.toml /data/adb/aura/options.toml.bak /data/adb/aura/cloud-auth.toml /data/adb/aura/backup-state.json; do
+for SECRET_FILE in /data/adb/aura/su.key /data/adb/aura/grants.toml /data/adb/aura/grants.sig /data/adb/aura/vault-keys.enc /data/adb/aura/apatch.key /data/adb/aura/webui.token /data/adb/aura/seamless.key /data/adb/aura/trigger.json /data/adb/aura/trigger.cert.sha256 /data/adb/aura/firewall.nft /data/adb/aura/firewall.ipt /data/adb/aura/options.toml /data/adb/aura/options.toml.bak /data/adb/aura/cloud-auth.toml /data/adb/aura/backup-state.json; do
   [ -f "$SECRET_FILE" ] && chmod 0600 "$SECRET_FILE" 2>/dev/null || true
 done
 

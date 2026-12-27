@@ -74,6 +74,7 @@ pub fn scrub_privacy(input: &str) -> String {
                 out.push_str("/data/media/[REDACTED]/");
             } else if clean.starts_with("/data/adb/aura/attest")
                 || clean.starts_with("/data/adb/aura/su.key")
+                || clean.contains("vault-keys.enc")
             {
                 out.push_str("/data/adb/aura/[REDACTED_SECRET]");
             } else if let Some((k, v)) = clean.split_once('=') {
@@ -181,10 +182,11 @@ mod tests {
 
     #[test]
     fn privacy_scrubber_redacts_attest_and_su_key_paths() {
-        let raw = "leak /data/adb/aura/attest/keybox.pem and /data/adb/aura/su.key";
+        let raw = "leak /data/adb/aura/attest/keybox.pem and /data/adb/aura/su.key and key=/data/adb/aura/vault-keys.enc";
         let scrubbed = scrub_privacy(raw);
         assert!(!scrubbed.contains("keybox.pem"));
         assert!(!scrubbed.contains("su.key"));
+        assert!(!scrubbed.contains("vault-keys.enc"));
         assert!(scrubbed.contains("[REDACTED_SECRET]"));
     }
 }

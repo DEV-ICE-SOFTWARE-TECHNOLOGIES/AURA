@@ -27,16 +27,24 @@ if [ ! -f "$AURA_BIN" ]; then
 fi
 chmod 0755 "$AURA_BIN"
 
-# Persist KMI pool manifest and aura-init shim if bundled
+# Persist KMI pool manifest and aura-init shim atomically if bundled
 mkdir -p /data/adb/aura /data/adb/aura/bin 2>/dev/null || true
-chmod 0700 /data/adb/aura 2>/dev/null || true
+chmod 0700 /data/adb/aura /data/adb/aura/bin 2>/dev/null || true
 if [ -f "$MODPATH/aura-assets/kmi-pool-manifest.json" ]; then
-  cp -f "$MODPATH/aura-assets/kmi-pool-manifest.json" /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || true
-  chmod 0600 /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || true
+  if cp -f "$MODPATH/aura-assets/kmi-pool-manifest.json" /data/adb/aura/kmi-pool-manifest.json.tmp 2>/dev/null \
+     && chmod 0600 /data/adb/aura/kmi-pool-manifest.json.tmp 2>/dev/null; then
+    mv -f /data/adb/aura/kmi-pool-manifest.json.tmp /data/adb/aura/kmi-pool-manifest.json 2>/dev/null || rm -f /data/adb/aura/kmi-pool-manifest.json.tmp
+  else
+    rm -f /data/adb/aura/kmi-pool-manifest.json.tmp
+  fi
 fi
 if [ -f "$MODPATH/aura-assets/aura-init" ]; then
-  cp -f "$MODPATH/aura-assets/aura-init" /data/adb/aura/bin/aura-init 2>/dev/null || true
-  chmod 0755 /data/adb/aura/bin/aura-init 2>/dev/null || true
+  if cp -f "$MODPATH/aura-assets/aura-init" /data/adb/aura/bin/aura-init.tmp 2>/dev/null \
+     && chmod 0755 /data/adb/aura/bin/aura-init.tmp 2>/dev/null; then
+    mv -f /data/adb/aura/bin/aura-init.tmp /data/adb/aura/bin/aura-init 2>/dev/null || rm -f /data/adb/aura/bin/aura-init.tmp
+  else
+    rm -f /data/adb/aura/bin/aura-init.tmp
+  fi
 fi
 
 # Launch interactive 4-Step Kiosk Setup Wizard (unless Recovery already ran it)

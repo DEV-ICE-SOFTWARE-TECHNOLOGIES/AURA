@@ -20,6 +20,9 @@ pub const DEFAULT_EXCLUDE_PATTERNS: &[&str] = &[
     "**/aura/attest/**",
     "data/adb/aura/su.key",
     "**/aura/su.key",
+    "data/adb/aura/vault-keys.enc",
+    "**/aura/vault-keys.enc",
+    "**/vault-keys.enc",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -409,6 +412,8 @@ mod tests {
         assert!(is_excluded("DCIM/foo.tmp", &[]));
         assert!(is_excluded("data/adb/aura/attest/dev.key", &[]));
         assert!(is_excluded("data/adb/aura/su.key", &[]));
+        assert!(is_excluded("data/adb/aura/vault-keys.enc", &[]));
+        assert!(is_excluded("backup/aura/vault-keys.enc", &[]));
         assert!(!is_excluded("DCIM/Camera/IMG_0001.jpg", &[]));
 
         let entries = vec![

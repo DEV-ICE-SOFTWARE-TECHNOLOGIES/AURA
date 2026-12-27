@@ -278,6 +278,8 @@ pub fn patch_init_boot_from_kmi_pool(
             skip_lkm: params.skip_lkm,
             hooks_enable: params.hooks_enable,
             daemon_path: params.daemon_path,
+            self_contained: None,
+            enforce_pixel_8mb_budget: true,
         },
     )?;
 

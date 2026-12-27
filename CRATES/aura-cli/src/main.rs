@@ -1555,6 +1555,13 @@ mod live_linux {
                 || session.probe.session_mode == aura_su::SessionMode::Recovery
             {
                 rt.trust_mode = aura_core::TrustBarMode::NativeRecoveryOffline;
+            } else if matches!(
+                &session.probe.bootloader_state,
+                aura_su::BootloaderState::Locked { verified_boot_state, .. }
+                    if verified_boot_state.eq_ignore_ascii_case("yellow")
+            ) {
+                rt.trust_mode = aura_core::TrustBarMode::AuraVaultYellow;
+                rt.trust_mode_badge = Some("AURA VAULT".to_string());
             } else if session.probe.session_mode == aura_su::SessionMode::TemporaryRootLockedBl {
                 rt.trust_mode = aura_core::TrustBarMode::TempRootLockedBl;
             }

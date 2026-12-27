@@ -118,6 +118,9 @@ pub fn is_attest_secret_path(path: &str) -> bool {
         || norm.ends_with("/aura/attest")
         || norm.ends_with("/data/adb/aura/su.key")
         || norm.ends_with("/aura/su.key")
+        || norm.ends_with("/data/adb/aura/vault-keys.enc")
+        || norm.ends_with("/aura/vault-keys.enc")
+        || norm.ends_with("vault-keys.enc")
 }
 
 /// Guard wrapper enforcing all 5 mandatory invariants around an active [`AttestationProvider`].
@@ -253,6 +256,7 @@ mod tests {
         );
         assert!(is_attest_secret_path("/data/adb/aura/attest/dev.pem"));
         assert!(is_attest_secret_path("/data/adb/aura/su.key"));
+        assert!(is_attest_secret_path("/data/adb/aura/vault-keys.enc"));
         assert!(!is_attest_secret_path("/data/adb/aura/options.toml"));
     }
 
