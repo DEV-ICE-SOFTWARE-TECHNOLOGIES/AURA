@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261249] — 2026-12-27
+
+### Changes
+- fix(aura-su,aura-cli): decompress LZ4-legacy/LZ4-frame/gzip boot kernels for KMI extraction & log setup details (`9309c5a`)
+
+---
+
 ## [V261248] — 2026-12-27
 
 ### Changes
