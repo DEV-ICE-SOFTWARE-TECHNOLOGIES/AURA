@@ -494,8 +494,25 @@ pub(crate) fn build_takeover_group(sys: &dyn SysEnv) -> SettingGroup {
         .and_then(|raw| serde_json::from_str::<TakeoverState>(&raw).ok())
         .is_some_and(|st| st.sole_manager);
     let legacy = detect_legacy_managers(sys);
+    let native_aura_su = probe_aura_su(sys).is_some();
+    let trigger_present = crate::runtime_install::load_trigger_config(sys).is_some()
+        || sys.is_file(Path::new("/data/adb/aura/trigger.json"));
 
-    let (status_label, status_tone) = if sole_manager && legacy.is_empty() {
+    let mut include_replace_action = true;
+    let (status_label, status_tone) = if native_aura_su && legacy.is_empty() {
+        if trigger_present {
+            include_replace_action = false;
+            (
+                "AURA-SU Native Sole Manager Active (Launcher Icon Ready)".to_string(),
+                BadgeTone::Success,
+            )
+        } else {
+            (
+                "AURA-SU Native Active (Launcher Icon Pending)".to_string(),
+                BadgeTone::Info,
+            )
+        }
+    } else if sole_manager && legacy.is_empty() {
         (
             "AURA Sole Manager Active (Launcher Icon Ready)".to_string(),
             BadgeTone::Success,
@@ -513,41 +530,42 @@ pub(crate) fn build_takeover_group(sys: &dyn SysEnv) -> SettingGroup {
         )
     };
 
+    let mut items = vec![SettingItem {
+        key: "aura.takeover.status".into(),
+        title: "AURA Manager Status".into(),
+        description:
+            "Shows whether AURA runs as companion or sole root manager with Launcher Icon.".into(),
+        control: SettingControl::ReadOnlyBadge {
+            value: status_label,
+            tone: status_tone,
+        },
+        availability: SettingAvailability::Available,
+        reboot: RebootRequirement::None,
+    }];
+    if include_replace_action {
+        items.push(SettingItem {
+            key: "aura.takeover.replace_managers".into(),
+            title: "Replace Android Root Manager Apps".into(),
+            description:
+                "Uninstalls Magisk/KernelSU/Next/SukiSU/APatch apps, verifies aurad, and installs the AURA Launcher Icon."
+                    .into(),
+            control: SettingControl::Action {
+                button_label: "Replace Root Apps & Add Icon".into(),
+                destructive: true,
+                confirm_prompt: Some(
+                    "Uninstall all other root manager apps (Magisk/KSU/APatch) and install the AURA Launcher Icon?".into(),
+                ),
+            },
+            availability: SettingAvailability::BootmodeOnly,
+            reboot: RebootRequirement::Recommended,
+        });
+    }
+
     SettingGroup {
         id: "root.manager_takeover".into(),
         title: "Standalone Root Manager & Launcher".into(),
         eyebrow: "AURA MANAGER TAKEOVER".into(),
-        items: vec![
-            SettingItem {
-                key: "aura.takeover.status".into(),
-                title: "AURA Manager Status".into(),
-                description:
-                    "Shows whether AURA runs as companion or sole root manager with Launcher Icon."
-                        .into(),
-                control: SettingControl::ReadOnlyBadge {
-                    value: status_label,
-                    tone: status_tone,
-                },
-                availability: SettingAvailability::Available,
-                reboot: RebootRequirement::None,
-            },
-            SettingItem {
-                key: "aura.takeover.replace_managers".into(),
-                title: "Replace Android Root Manager Apps".into(),
-                description:
-                    "Uninstalls Magisk/KernelSU/Next/SukiSU/APatch apps, verifies aurad, and installs the AURA Launcher Icon."
-                        .into(),
-                control: SettingControl::Action {
-                    button_label: "Replace Root Apps & Add Icon".into(),
-                    destructive: true,
-                    confirm_prompt: Some(
-                        "Uninstall all other root manager apps (Magisk/KSU/APatch) and install the AURA Launcher Icon?".into(),
-                    ),
-                },
-                availability: SettingAvailability::BootmodeOnly,
-                reboot: RebootRequirement::Recommended,
-            },
-        ],
+        items,
     }
 }
 

@@ -396,6 +396,10 @@ fn native_aura_su_detected_live_and_offline_in_recovery() {
     let sys_live = MockSys::new()
         .with_dir("/sys/module/aura_su")
         .with_file("/data/adb/aura/uapi_live.json", uapi_json)
+        .with_file(
+            "/data/adb/aura/trigger.json",
+            r#"{"package_name":"com.sutvuebg.msdnrt","cert_sha256":"00","socket_name":"abc","label":"AURA","self_heal":true,"system_app":false}"#,
+        )
         .with_file("/proc/bootconfig", "androidboot.slot_suffix = \"_b\"\n");
 
     let live_backend = probe_backend(&sys_live, ExecutionContext::BootedAndroid);
@@ -419,6 +423,14 @@ fn native_aura_su_detected_live_and_offline_in_recovery() {
         &uapi.control,
         SettingControl::ReadOnlyBadge { value, .. } if value.contains("Authenticated") && value.contains("aura_full")
     ));
+    let takeover_status = schema_item(&schema, "aura.takeover.status").unwrap();
+    assert!(matches!(
+        &takeover_status.control,
+        SettingControl::ReadOnlyBadge { value, tone }
+            if value == "AURA-SU Native Sole Manager Active (Launcher Icon Ready)"
+                && *tone == aura_core::BadgeTone::Success
+    ));
+    assert!(schema_item(&schema, "aura.takeover.replace_managers").is_none());
 
     let sys_rec = MockSys::new()
         .with_file("/data/adb/aura/su.key", "00")

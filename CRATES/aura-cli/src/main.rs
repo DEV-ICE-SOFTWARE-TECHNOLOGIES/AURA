@@ -1342,11 +1342,15 @@ mod live_linux {
 
         let mut rt = RuntimeControlState {
             daemon_socket: AURAD_SOCKET_PATH.into(),
-            backend_label: schema
+            backend_label: if schema
                 .capabilities
-                .variant
-                .map(|v| format!("{v:?}"))
-                .unwrap_or_else(|| "Unrooted".into()),
+                .family
+                .is_some_and(|f| f != RootFamily::None)
+            {
+                schema.capabilities.display_root_method().to_string()
+            } else {
+                "Unrooted".into()
+            },
             ..RuntimeControlState::default()
         };
 
@@ -1413,7 +1417,9 @@ mod live_linux {
         rt.snapshot_count = snaps.len();
         rt.latest_snapshot_id = snaps.first().map(|s| s.id.clone());
 
-        if let Ok(raw) = std::fs::read_to_string(AURAD_STATE_PATH)
+        if schema.capabilities.family == Some(RootFamily::AuraSu) {
+            rt.aura_su_manager_active = true;
+        } else if let Ok(raw) = std::fs::read_to_string(AURAD_STATE_PATH)
             && let Ok(state) = serde_json::from_str::<TakeoverState>(&raw)
         {
             rt.aura_su_manager_active = state.sole_manager;

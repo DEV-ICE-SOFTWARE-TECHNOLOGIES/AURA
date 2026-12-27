@@ -1196,7 +1196,7 @@ impl AuraApp {
                 .root_schema
                 .capabilities
                 .family
-                .is_some_and(|f| f != crate::RootFamily::None)
+                .is_some_and(|f| !matches!(f, crate::RootFamily::None | crate::RootFamily::AuraSu))
     }
 
     /// Open the "USE AURA SU MANAGER?" confirmation modal before revealing Root tab controls.
@@ -3632,6 +3632,20 @@ mod tests {
         });
         assert!(app.runtime_state.aura_su_manager_active);
         assert!(!app.root_requires_manager_takeover());
+        assert_eq!(app.active_tab, NavTab::Root);
+    }
+
+    #[test]
+    fn root_tab_skips_takeover_modal_for_native_aura_su() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.root_schema.context = ExecutionContext::BootedAndroid;
+        app.root_schema.capabilities.family = Some(crate::RootFamily::AuraSu);
+        app.root_schema.capabilities.variant = Some(crate::RootVariant::AuraSuNative);
+        app.runtime_state.aura_su_manager_active = false;
+        assert!(!app.root_requires_manager_takeover());
+
+        let _ = app.execute_palette_action(PaletteAction::OpenTab(NavTab::Root));
+        assert!(!app.su_manager_modal_open);
         assert_eq!(app.active_tab, NavTab::Root);
     }
 
