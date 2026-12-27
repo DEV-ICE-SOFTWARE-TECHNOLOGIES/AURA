@@ -15,16 +15,19 @@ default = ["full"]
 installer-lite = ["aura-pkg/net"]
 recovery-lite = [
     "aura-pkg/net",
+    "dep:aura-avb",
     "dep:aura-files",
     "dep:aura-recovery",
     "dep:aura-su",
     "dep:aura-super",
     "dep:aura-term",
+    "dep:base64",
 ]
 full = ["recovery-lite", "dep:aura-tune", "dep:aura-webui", "dep:aura-linux", "aura-files/remote-cloud"]
 
 [dependencies]
 aura-core = { path = "../aura-core" }
+aura-avb = { path = "../aura-avb", optional = true }
 aura-files = { path = "../aura-files", default-features = false, optional = true }
 aura-linux = { path = "../aura-linux", optional = true }
 aura-pkg = { path = "../aura-pkg" }
@@ -35,6 +38,7 @@ aura-super = { path = "../aura-super", optional = true }
 aura-term = { path = "../aura-term", optional = true }
 aura-tune = { path = "../aura-tune", optional = true }
 aura-webui = { path = "../aura-webui", optional = true }
+base64 = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

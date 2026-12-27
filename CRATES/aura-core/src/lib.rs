@@ -38,6 +38,7 @@ pub mod telemetry;
 pub mod theme;
 pub mod tune_ui;
 pub mod typography;
+pub mod vault_ui;
 
 pub use app::{AuraApp, AvailableUpdateInfo, FrameOutcome, NavTab, UiAction};
 pub use audio::{AudioSettings, SAMPLE_RATE, SoundCategory, SoundCue, synthesize_cue_pcm16_le};
@@ -124,6 +125,7 @@ pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use theme::{Palette, Rgba, ThemeId, ibm};
 pub use tune_ui::{TuneProfileUi, TuneUiState, TuneUiStatus, cycle_optional_profile};
 pub use typography::{FontFace, embedded_font_bytes};
+pub use vault_ui::{VaultKeyMode, VaultOtaStage, VaultUiState};
 
 /// Returns the compile-time AURA release tag (`AURA_RELEASE_TAG`, e.g. `"V261250"`)
 /// or falls back to `CARGO_PKG_VERSION` for local dev builds.

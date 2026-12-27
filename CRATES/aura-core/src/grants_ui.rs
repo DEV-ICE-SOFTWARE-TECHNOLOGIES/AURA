@@ -32,16 +32,18 @@ pub enum RootSubtab {
     Controls,
     Grants,
     Tune,
+    Vault,
 }
 
 impl RootSubtab {
-    pub const ALL: [Self; 3] = [Self::Controls, Self::Grants, Self::Tune];
+    pub const ALL: [Self; 4] = [Self::Controls, Self::Grants, Self::Tune, Self::Vault];
 
     pub const fn index(self) -> usize {
         match self {
             Self::Controls => 0,
             Self::Grants => 1,
             Self::Tune => 2,
+            Self::Vault => 3,
         }
     }
 
@@ -49,6 +51,7 @@ impl RootSubtab {
         match idx {
             1 => Self::Grants,
             2 => Self::Tune,
+            3 => Self::Vault,
             _ => Self::Controls,
         }
     }
@@ -58,6 +61,7 @@ impl RootSubtab {
             "controls" | "root" | "0" => Some(Self::Controls),
             "grants" | "apps" | "1" => Some(Self::Grants),
             "tune" | "aura-tune" | "aura_tune" | "2" => Some(Self::Tune),
+            "vault" | "avb" | "3" => Some(Self::Vault),
             _ => None,
         }
     }
@@ -274,6 +278,7 @@ mod tests {
     fn subtab_parsing_and_role_badges_match_contract() {
         assert_eq!(RootSubtab::from_slug("grants"), Some(RootSubtab::Grants));
         assert_eq!(RootSubtab::from_slug("tune"), Some(RootSubtab::Tune));
+        assert_eq!(RootSubtab::from_slug("vault"), Some(RootSubtab::Vault));
         assert_eq!(
             RootSubtab::from_slug("controls"),
             Some(RootSubtab::Controls)

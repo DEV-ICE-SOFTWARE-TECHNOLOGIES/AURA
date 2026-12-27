@@ -22,7 +22,7 @@ use crate::renderer::{
     draw_text_wrapped_dl, is_visible,
 };
 use crate::settings::BadgeTone;
-use crate::theme::{Palette, Rgba};
+use crate::theme::{Palette, Rgba, ibm};
 use crate::tune_ui::TuneProfileUi;
 use crate::typography::{FontFace, measure_text, truncate_to_width};
 
@@ -45,9 +45,10 @@ pub(crate) fn draw_root_subtab_bar(
         (s.root_subtab_controls, RootSubtab::Controls),
         (s.root_subtab_grants, RootSubtab::Grants),
         (s.root_subtab_tune, RootSubtab::Tune),
+        (s.root_subtab_vault, RootSubtab::Vault),
     ];
     let gap = (2.0 * dp).round();
-    let st_w = ((cw - gap * 2.0) / 3.0).floor();
+    let st_w = ((cw - gap * (tabs.len() as f32 - 1.0)) / tabs.len() as f32).floor();
     let st_h = (34.0 * dp).round();
 
     for (idx, (label, target)) in tabs.iter().enumerate() {
@@ -1026,4 +1027,225 @@ pub(crate) fn render_hw_gate_modal(
         hits,
         UiAction::GrantsConfirmHwGate,
     );
+}
+
+/// Renders the `Root -> Vault` IBM Carbon v11 sub-view (AVB Yellow Relock & On-Device Auto-OTA).
+/// Strictly honest: never spoofs `AVB GREEN`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_root_vault(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    x0: f32,
+    mut y: f32,
+    cw: f32,
+    scroll_y: f32,
+    vp_y: f32,
+    card_bg: Rgba,
+    dp: f32,
+    clip: (f32, f32),
+    ss_alpha: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    use crate::vault_ui::VaultKeyMode;
+
+    let is_de = app.language == Language::De;
+    let vt = &app.vault_ui;
+
+    if let Some(msg) = &app.status_banner
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 10.0 * dp;
+    }
+
+    // Header status card (3px left accent bar, 0px corners)
+    let hdr_h = (88.0 * dp).round();
+    let hdr_r = Rect::new(x0, y, cw, hdr_h);
+    if ss_alpha > 0.01 && is_visible(hdr_r, clip) {
+        let accent = if vt.avb_yellow_active {
+            pal.support_warning
+        } else {
+            pal.border_strong
+        };
+        dl.fill_rect(hdr_r, alpha_scale(card_bg, ss_alpha));
+        dl.stroke_rect(hdr_r, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+        dl.fill_rect(
+            Rect::new(hdr_r.x, hdr_r.y, (3.0 * dp).max(3.0), hdr_r.h),
+            alpha_scale(accent, ss_alpha),
+        );
+        dl.draw_text(
+            "AURA VAULT · AVB2 CUSTOM ROOT",
+            hdr_r.x + 14.0 * dp,
+            hdr_r.y + 12.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.0 * dp).round(),
+            alpha_scale(accent, ss_alpha),
+        );
+        let title = if vt.avb_yellow_active {
+            "AVB YELLOW · LOCKED"
+        } else if is_de {
+            "OFFENER BOOTLOADER / UNGEPRÜFT"
+        } else {
+            "UNLOCKED / NOT ENROLLED"
+        };
+        dl.draw_text(
+            title,
+            hdr_r.x + 14.0 * dp,
+            hdr_r.y + 30.0 * dp,
+            FontFace::PlexSansMedium,
+            (15.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let fp = vt
+            .pkmd_fingerprint
+            .as_deref()
+            .map(|h| format!("pkmd {}...", &h[..16.min(h.len())]))
+            .unwrap_or_else(|| {
+                if is_de {
+                    "Kein pkmd.bin registriert".to_string()
+                } else {
+                    "No pkmd.bin enrolled".to_string()
+                }
+            });
+        dl.draw_text(
+            &fp,
+            hdr_r.x + 14.0 * dp,
+            hdr_r.y + 58.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+    }
+    y += hdr_h + 10.0 * dp;
+
+    // 4 security status rows
+    let rows = [
+        (
+            "dm-verity (flags = 0)",
+            if vt.dm_verity_flags_zero {
+                ("ENFORCED", BadgeTone::Success)
+            } else {
+                ("UNVERIFIED", BadgeTone::Warning)
+            },
+        ),
+        (
+            "FRP-Write-Guard",
+            if vt.frp_guard_active {
+                ("LOCKED (-EACCES)", BadgeTone::Success)
+            } else {
+                ("INACTIVE", BadgeTone::Neutral)
+            },
+        ),
+        (
+            "otacerts.zip (VFS System)",
+            if vt.otacerts_vfs_active {
+                ("MOUNTED", BadgeTone::Info)
+            } else {
+                ("STOCK", BadgeTone::Neutral)
+            },
+        ),
+        (
+            "Virtual-A/B Merge Guard",
+            if vt.vab_merge_clean {
+                ("CLEAN", BadgeTone::Success)
+            } else {
+                ("WAIT / UNKNOWN", BadgeTone::Warning)
+            },
+        ),
+    ];
+
+    let row_h = (44.0 * dp).round();
+    for (label, (badge, tone)) in rows {
+        let rr = Rect::new(x0, y, cw, row_h);
+        if ss_alpha > 0.01 && is_visible(rr, clip) {
+            dl.fill_rect(rr, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(rr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+            dl.draw_text(
+                label,
+                rr.x + 14.0 * dp,
+                rr.y + ((row_h - 12.0 * dp) * 0.5).round(),
+                FontFace::PlexSansRegular,
+                (12.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            let (tbg, tfg) = badge_colors(tone, pal);
+            let bw =
+                measure_text(badge, FontFace::PlexMonoRegular, (10.5 * dp).round()) + 16.0 * dp;
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    rr.x + rr.w - bw - 12.0 * dp,
+                    rr.y + ((row_h - 22.0 * dp) * 0.5).round(),
+                    bw,
+                    (22.0 * dp).round(),
+                ),
+                badge,
+                tbg,
+                tfg,
+                dp,
+            );
+        }
+        y += row_h + 2.0 * dp;
+    }
+    y += 10.0 * dp;
+
+    // Action buttons: toggle key custody mode + pre-lock check
+    let bh = (40.0 * dp).round();
+    let gap = (8.0 * dp).round();
+    let bw = ((cw - gap) * 0.5).floor();
+    let key_label = match (vt.key_mode, is_de) {
+        (VaultKeyMode::OnDeviceEncrypted, false) => "Key: On-Device (0600)",
+        (VaultKeyMode::OnDeviceEncrypted, true) => "Key: Gerät (0600)",
+        (VaultKeyMode::ZeroKeyOnDevice, false) => "Key: Zero-Key Mode",
+        (VaultKeyMode::ZeroKeyOnDevice, true) => "Key: Zero-Key-Modus",
+    };
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, bw, bh),
+            key_label,
+            CarbonIcon::Shield,
+            pal.layer_02,
+            pal.layer_01,
+            pal.text_primary,
+            dp,
+            clip,
+            hits,
+            UiAction::VaultToggleKeyMode,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + bw + gap, y, bw, bh),
+            if is_de {
+                "Pre-Lock-Prüfung"
+            } else {
+                "Pre-Lock Check"
+            },
+            CarbonIcon::Terminal,
+            pal.interactive,
+            pal.interactive,
+            ibm::WHITE,
+            dp,
+            clip,
+            hits,
+            UiAction::VaultRunPrelockCheck,
+        );
+    }
+    y += bh + 16.0 * dp;
+
+    (y - (vp_y - scroll_y)).max(0.0)
 }

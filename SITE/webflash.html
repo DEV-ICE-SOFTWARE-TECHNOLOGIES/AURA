@@ -319,6 +319,35 @@
           <div class="term" id="wpLog" style="height:150px;">[aura-webpatcher] Pure-Rust WASM WebPatcher ready. Drop a boot.img/init_boot.img or connect WebFastboot.</div>
         </div>
       </section>
+      <!-- Phase 2 (AURA Vault): 5-Step AVB Yellow Relock Wizard -->
+      <section class="panel" id="auraVaultWizard" style="margin-top:24px;">
+        <div class="panel__hdr">
+          <span>AURA Vault · 5-Step AVB Yellow Relock Wizard (dm-verity flags = 0)</span>
+          <span class="mono" id="avbWizardStatus">ZERO-KEY-UPLOAD · PURE-RUST WASM</span>
+        </div>
+        <div class="panel__body">
+          <div class="spec-grid" style="grid-template-columns:repeat(5,1fr);">
+            <div class="spec-tile"><span class="spec-tile__k">1 · ACQUIRE</span><span class="spec-tile__v" id="avbStep1">3-Stage / Drop</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">2 · VAULT KEY</span><span class="spec-tile__v" id="avbStep2">RSA-4096 pkmd</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">3 · FLASH KEY</span><span class="spec-tile__v" id="avbStep3">avb_custom_key</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">4 · DRY-RUN</span><span class="spec-tile__v" id="avbStep4">Pending Boot Test</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">5 · RELOCK</span><span class="spec-tile__v" id="avbStep5">Locked Behind #4</span></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+            <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbKeygenDemo">Step 2: Generate RSA-4096 pkmd.bin (WASM RAM)</button>
+            <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbVerifyDemo">Verify Full AVB2 Lock-Set (WASM)</button>
+            <button class="util-btn" type="button" id="btnAvbFlashKey" disabled>Step 3: erase + flash avb_custom_key</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--text-1);cursor:pointer;">
+              <input type="checkbox" id="chkAvbDryRunOk" />
+              <span><strong>Step 4 Mandatory Unlocked Dry-Run:</strong> I booted Android once with custom signed <code>init_boot</code> + <code>vbmeta</code> (<code>flags = 0</code>) while unlocked and confirmed stability.</span>
+            </label>
+            <button class="cds-btn cds-btn--primary" type="button" id="btnAvbRelock" disabled>Step 5: fastboot flashing lock</button>
+          </div>
+          <div class="term" id="avbLog" style="height:120px;">[aura-vault] Never run `flashing lock` before completing Step 4 unlocked boot test.</div>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -816,6 +845,57 @@
         await fbClient.flashPartition(part, wpPatchedBytes);
         wpLog(`[fastboot] Flashed ${part} cleanly! First-Boot Auto-Provisioning will install AuraTrigger on Boot #1.`);
       } catch (e) { wpLog("[err] " + e.message); }
+    };
+
+    const avbLog = (m) => { const el = $("avbLog"); el.textContent += "\n" + m; el.scrollTop = el.scrollHeight; };
+    let avbPkmdBytes = null;
+    $("btnAvbKeygenDemo").onclick = async () => {
+      try {
+        const w = await ensureWpWasm();
+        const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+        const rlen = w.aura_wasm_avb_keygen_demo(seed, 4096);
+        if (!rlen) throw new Error(wpReadErr(w));
+        const res = JSON.parse(wpReadResultStr(w));
+        avbPkmdBytes = new Uint8Array(res.pkmd_hex.match(/.{1,2}/g).map((h) => parseInt(h, 16)));
+        $("avbStep2").textContent = `RSA-4096 (${res.pkmd_len} B)`;
+        $("btnAvbFlashKey").disabled = !fbClient.device;
+        avbLog(`[pkmd] Generated RSA-4096 pkmd.bin sha256=${res.pkmd_sha256.slice(0, 16)}... (otacerts.zip=${res.otacerts_zip_bytes} B)`);
+      } catch (e) { avbLog("[err] " + e.message); }
+    };
+    $("btnAvbVerifyDemo").onclick = async () => {
+      try {
+        const w = await ensureWpWasm();
+        const rlen = w.aura_wasm_avb_verify_chain_demo();
+        if (!rlen) throw new Error(wpReadErr(w));
+        const res = JSON.parse(wpReadResultStr(w));
+        avbLog(`[verify] chain_passed=${res.chain_passed} flags_zero=${res.flags_zero_verified} vault_ok=${res.vault_roundtrip_ok} ota_zip_ok=${res.ota_zip_verified}`);
+      } catch (e) { avbLog("[err] " + e.message); }
+    };
+    $("btnAvbFlashKey").onclick = async () => {
+      if (!avbPkmdBytes || !fbClient.device) return;
+      try {
+        await fbClient.sendCmd("erase:avb_custom_key");
+        await fbClient.flashPartition("avb_custom_key", avbPkmdBytes);
+        $("avbStep3").textContent = "Flashed avb_custom_key";
+        avbLog("[fastboot] Flashed avb_custom_key cleanly! Now flash signed init_boot + vbmeta and run Step 4 dry-run boot.");
+      } catch (e) { avbLog("[err] " + e.message); }
+    };
+    $("chkAvbDryRunOk").onchange = (e) => {
+      const ok = !!e.target.checked;
+      $("avbStep4").textContent = ok ? "Confirmed OK" : "Pending Boot Test";
+      $("avbStep5").textContent = ok ? "Ready to Lock" : "Locked Behind #4";
+      $("btnAvbRelock").disabled = !ok;
+    };
+    $("btnAvbRelock").onclick = async () => {
+      if (!$("chkAvbDryRunOk").checked) return;
+      if (!fbClient.device) {
+        avbLog("[cmd] Run in bootloader: fastboot flashing lock");
+        return;
+      }
+      try {
+        await fbClient.sendCmd("flashing lock");
+        avbLog("[fastboot] flashing lock issued — confirm on device screen.");
+      } catch (e) { avbLog("[err] " + e.message); }
     };
   </script>
 </body>

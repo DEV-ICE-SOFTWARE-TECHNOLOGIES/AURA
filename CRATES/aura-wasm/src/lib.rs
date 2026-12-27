@@ -1830,6 +1830,241 @@ pub extern "C" fn aura_wasm_height() -> u32 {
     with_state(|st| st.app.metrics.height)
 }
 
+/// Generates a deterministic RSA keypair & `pkmd.bin` + `otacerts.zip` completely in browser RAM.
+#[unsafe(no_mangle)]
+pub extern "C" fn aura_wasm_avb_keygen_demo(seed_u32: u32, bits: u32) -> usize {
+    let key_bits = if bits == 4096 { 4096 } else { 2048 };
+    let mut seed = [0u8; 32];
+    let sb = seed_u32.to_le_bytes();
+    for (i, b) in seed.iter_mut().enumerate() {
+        *b = sb[i % 4].wrapping_add(i as u8);
+    }
+    let res = (|| -> Result<serde_json::Value, String> {
+        let kp =
+            aura_avb::AvbKeyPair::generate_with_seed(key_bits, seed).map_err(|e| e.to_string())?;
+        let pkmd = aura_avb::encode_pkmd(&kp.public_key()).map_err(|e| e.to_string())?;
+        let pkmd_sha256 = aura_pkg::sha256_hex(&pkmd);
+        let cert = aura_avb::build_self_signed_ota_x509_der(&kp, "AURA Vault OTA", 1)
+            .map_err(|e| e.to_string())?;
+        let otacerts =
+            aura_avb::build_otacerts_zip(&cert, "aura_vault").map_err(|e| e.to_string())?;
+        let pkmd_hex: String = pkmd.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(serde_json::json!({
+            "bits": key_bits,
+            "pkmd_len": pkmd.len(),
+            "pkmd_sha256": pkmd_sha256,
+            "pkmd_hex": pkmd_hex,
+            "otacerts_zip_bytes": otacerts.len(),
+        }))
+    })();
+    with_state(|st| match res {
+        Ok(val) => match serde_json::to_string(&val) {
+            Ok(json) => {
+                st.last_err.clear();
+                st.result_json = json;
+                st.result_json.len()
+            }
+            Err(e) => {
+                st.last_err = e.to_string();
+                0
+            }
+        },
+        Err(e) => {
+            st.last_err = e;
+            0
+        }
+    })
+}
+
+/// Runs a full in-RAM AURA Vault chain verification demo (signed `init_boot` + `vbmeta` `flags=0`
+/// + `pkmd.bin` + `vault-keys.enc` roundtrip + whole-file OTA ZIP sign/verify) with zero imports.
+#[unsafe(no_mangle)]
+pub extern "C" fn aura_wasm_avb_verify_chain_demo() -> usize {
+    use aura_avb::{
+        AvbAlgorithm, AvbDescriptor, AvbKeyPair, SignedAvbFooterHook, VaultArgon2Params,
+        VaultKeyBundle, VbMetaBuildOptions, build_signed_vbmeta, decrypt_vault_bundle, encode_pkmd,
+        encrypt_vault_bundle, verify_lock_set, verify_partition_footer,
+    };
+    use aura_su::{
+        AuraSuInitBootRequest, AvbFooterStrategy, CpioEntry, TrustMode, ZeroizingSecret,
+        build_synthetic_boot_image_v4, patch_init_boot_aura_su_with_strategy,
+    };
+
+    let res = (|| -> Result<(serde_json::Value, String), String> {
+        let kp = AvbKeyPair::generate_with_seed(2048, [0x71u8; 32]).map_err(|e| e.to_string())?;
+        let pkmd = encode_pkmd(&kp.public_key()).map_err(|e| e.to_string())?;
+        let pkmd_fp = aura_pkg::sha256_hex(&pkmd);
+
+        let ib_raw = build_synthetic_boot_image_v4(
+            &[],
+            &[CpioEntry::new("init", 0o100755, b"STOCK_INIT".to_vec())],
+        );
+        let hook = SignedAvbFooterHook {
+            key: &kp,
+            algo: AvbAlgorithm::Sha256Rsa2048,
+            rollback_index: 0,
+            salt_override: None,
+        };
+        let patched_ib = patch_init_boot_aura_su_with_strategy(
+            &ib_raw,
+            &AuraSuInitBootRequest {
+                aura_init_bin: b"AURA_INIT",
+                aura_su_ko: b"AURA_KO",
+                pubkey_hex: "cold_bootstrap",
+                kmi: "android14-6.1",
+                trust_mode: TrustMode::AuraVault,
+                slot: "_b",
+                max_output_size: Some(64 * 1024),
+                skip_lkm: false,
+                hooks_enable: true,
+                daemon_path: None,
+                self_contained: Some(aura_su::SelfContainedPayload {
+                    aura_daemon_bin: None,
+                    trigger_template_apk: None,
+                    cold_start_bootstrap: true,
+                }),
+                enforce_pixel_8mb_budget: true,
+            },
+            AvbFooterStrategy::CustomHook(&hook),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let (_, ib_hash) = verify_partition_footer(&patched_ib.image_bytes, Some(&pkmd))
+            .map_err(|e| e.to_string())?;
+        let vb = build_signed_vbmeta(
+            &[AvbDescriptor::Hash(ib_hash)],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            &VbMetaBuildOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let chain = verify_lock_set(&pkmd, &vb, &patched_ib.image_bytes);
+        let pw = ZeroizingSecret::from_string("WasmDemoVault".into());
+        let bundle = VaultKeyBundle {
+            avb_pkcs8_der_b64: "REVNT19LRVk=".into(),
+            ota_pkcs8_der_b64: "REVNT19PVEE=".into(),
+            pkmd_sha256: pkmd_fp.clone(),
+            key_bits: 2048,
+            created_epoch_s: 1_760_000_000,
+            zero_key_on_device: false,
+        };
+        let enc = encrypt_vault_bundle(
+            &bundle,
+            &pw,
+            [1u8; 16],
+            [2u8; 24],
+            VaultArgon2Params::fast_for_tests(),
+        )
+        .map_err(|e| e.to_string())?;
+        let vault_roundtrip_ok = decrypt_vault_bundle(&enc, &pw)
+            .map(|b| b == bundle)
+            .unwrap_or(false);
+
+        let cert = aura_avb::build_self_signed_ota_x509_der(&kp, "AURA Vault OTA", 1)
+            .map_err(|e| e.to_string())?;
+        let dummy_zip = build_minimal_demo_zip();
+        let signed_zip =
+            aura_avb::sign_whole_file_ota_zip(&dummy_zip, &kp, &cert).map_err(|e| e.to_string())?;
+        let ota_zip_verified = aura_avb::verify_whole_file_ota_zip(&signed_zip, &kp.public_key())
+            .map(|r| r.valid)
+            .unwrap_or(false);
+
+        Ok((
+            serde_json::json!({
+                "chain_passed": chain.passed,
+                "flags_zero_verified": chain.flags_zero_verified,
+                "pkmd_matches_vbmeta": chain.pkmd_matches_vbmeta,
+                "vbmeta_signature_valid": chain.vbmeta_signature_valid,
+                "init_boot_footer_valid": chain.init_boot_footer_valid,
+                "init_boot_linked_in_vbmeta": chain.init_boot_linked_in_vbmeta,
+                "vault_roundtrip_ok": vault_roundtrip_ok,
+                "ota_zip_verified": ota_zip_verified,
+                "pkmd_sha256": pkmd_fp,
+            }),
+            pkmd_fp,
+        ))
+    })();
+
+    with_state(|st| match res {
+        Ok((val, fp)) => {
+            st.app.vault_ui.avb_yellow_active = true;
+            st.app.vault_ui.dm_verity_flags_zero = true;
+            st.app.vault_ui.frp_guard_active = true;
+            st.app.vault_ui.otacerts_vfs_active = true;
+            st.app.vault_ui.vab_merge_clean = true;
+            st.app.vault_ui.last_chain_verified = true;
+            st.app.vault_ui.pkmd_fingerprint = Some(fp);
+            st.app.runtime_state.trust_mode = aura_core::TrustBarMode::AuraVaultYellow;
+            st.app.runtime_state.trust_mode_badge = Some("AURA VAULT".into());
+            st.redraw();
+            match serde_json::to_string(&val) {
+                Ok(json) => {
+                    st.last_err.clear();
+                    st.result_json = json;
+                    st.result_json.len()
+                }
+                Err(e) => {
+                    st.last_err = e.to_string();
+                    0
+                }
+            }
+        }
+        Err(e) => {
+            st.last_err = e;
+            0
+        }
+    })
+}
+
+fn build_minimal_demo_zip() -> Vec<u8> {
+    // Valid empty ZIP EOCD record (22 bytes) — zero external dependencies.
+    b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+}
+
+/// Parses an `AVB0` VBMeta buffer in browser RAM and writes its JSON summary to `result_json`.
+///
+/// # Safety
+/// `ptr` must point to `len` valid bytes in WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_inspect_vbmeta(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return with_state(|st| {
+            st.last_err = "null or empty vbmeta buffer".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    with_state(|st| match aura_avb::parse_vbmeta(bytes) {
+        Ok(parsed) => {
+            let summary = serde_json::json!({
+                "flags": parsed.header.flags,
+                "dm_verity_enforced": parsed.header.flags == 0,
+                "algorithm_type": parsed.header.algorithm_type,
+                "rollback_index": parsed.header.rollback_index,
+                "release_string": parsed.header.release_string,
+                "descriptor_count": parsed.descriptors.len(),
+            });
+            match serde_json::to_string(&summary) {
+                Ok(json) => {
+                    st.last_err.clear();
+                    st.result_json = json;
+                    st.result_json.len()
+                }
+                Err(e) => {
+                    st.last_err = e.to_string();
+                    0
+                }
+            }
+        }
+        Err(e) => {
+            st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2203,6 +2438,44 @@ title = "Options"
         assert!(rep.rollback_verified);
         assert!(rep.zero_touch_isolated);
         assert!(rep.cleanup_verified);
+        let _ = aura_wasm_set_root_subtab(0);
+    }
+
+    #[test]
+    fn wasm_avb_keygen_verify_chain_and_inspect_vbmeta_work() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let len = aura_wasm_avb_keygen_demo(42, 2048);
+        assert!(len > 0);
+        let kg: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(kg["bits"], 2048);
+        assert_eq!(kg["pkmd_len"], 8 + 2 * 256);
+
+        let vlen = aura_wasm_avb_verify_chain_demo();
+        assert!(vlen > 0);
+        let vr: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(vr["chain_passed"], true);
+        assert_eq!(vr["flags_zero_verified"], true);
+        assert_eq!(vr["vault_roundtrip_ok"], true);
+        assert_eq!(vr["ota_zip_verified"], true);
+
+        let kp = aura_avb::AvbKeyPair::generate_with_seed(2048, [0x12u8; 32]).unwrap();
+        let vb = aura_avb::build_signed_vbmeta(
+            &[],
+            &kp,
+            aura_avb::AvbAlgorithm::Sha256Rsa2048,
+            &aura_avb::VbMetaBuildOptions::default(),
+        )
+        .unwrap();
+        let ilen = unsafe { aura_wasm_avb_inspect_vbmeta(vb.as_ptr(), vb.len()) };
+        assert!(ilen > 0);
+        let ir: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(ir["flags"], 0);
+        assert_eq!(ir["dm_verity_enforced"], true);
+
+        assert_eq!(aura_wasm_set_root_subtab(3), 3);
+        with_state(|st| {
+            assert_eq!(st.app.root_subtab, RootSubtab::Vault);
+        });
         let _ = aura_wasm_set_root_subtab(0);
     }
 }

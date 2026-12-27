@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 aura-core = { path = "../aura-core" }
+aura-avb = { path = "../aura-avb", default-features = false }
 aura-files = { path = "../aura-files", default-features = false }
 aura-pkg = { path = "../aura-pkg", default-features = false }
 aura-su = { path = "../aura-su", default-features = false }

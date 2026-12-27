@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[cfg(feature = "recovery-lite")]
+mod avb_cmd;
+#[cfg(feature = "recovery-lite")]
 mod daemon;
 #[cfg(feature = "recovery-lite")]
 mod daemon_su_tune;
@@ -5061,6 +5063,16 @@ fn main() -> ExitCode {
         "daemon" => daemon::run_daemon(&args[1..]),
         "takeover" => cmd_takeover(&args[1..]),
         "root" => cmd_root(&args[1..]),
+        "avb" => {
+            #[cfg(feature = "recovery-lite")]
+            {
+                avb_cmd::cmd_avb(&args[1..])
+            }
+            #[cfg(not(feature = "recovery-lite"))]
+            {
+                Err("`aura avb` requires the recovery-lite or full build profile".into())
+            }
+        }
         "su" => match args.get(1).map(String::as_str) {
             Some("stress-test") => uapi_cmd::cmd_stress_test(&args[2..]),
             _ => Err("usage: aura su stress-test [--dry-run|--live-sandbox] [--zero-touch-uid <u32>] [--app-uid <u32>] [--slot _a|_b] [--json]".into()),

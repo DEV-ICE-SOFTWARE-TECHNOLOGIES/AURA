@@ -6112,6 +6112,11 @@ fn render_root(
             dl, app, pal, x0, y, cw, scroll_y, vp.y, card_bg, dp, clip, ss_alpha, hits,
         );
     }
+    if app.root_subtab == crate::grants_ui::RootSubtab::Vault {
+        return crate::renderer_root_su::render_root_vault(
+            dl, app, pal, x0, y, cw, scroll_y, vp.y, card_bg, dp, clip, ss_alpha, hits,
+        );
+    }
 
     // 1. Capability summary strip (Backend/Version, Context, KMI/GKI 2.0)
     let sum_cols = if m.grid_cols >= 3 { 3 } else { 2 };

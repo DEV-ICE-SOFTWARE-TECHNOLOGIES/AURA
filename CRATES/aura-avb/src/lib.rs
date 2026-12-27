@@ -1,0 +1,86 @@
+//! OS-free Pure-Rust AVB2 & AURA Vault engine (`#![forbid(unsafe_code)]`, `wasm32`-ready).
+//!
+//! Provides:
+//! - Deterministic/random RSA-4096 / RSA-2048 keypairs (`key`)
+//! - Official AOSP `AvbRSAPublicKeyHeader` / `pkmd.bin` Montgomery encoder/decoder (`pkmd`)
+//! - `AVB0` VBMeta parser & rebuilder enforcing strict `flags = 0` (`vbmeta`)
+//! - Signed `AVBf` footer builder implementing `aura_su::AvbFooterHook` (`footer`)
+//! - End-to-end lock-set trust-chain verifier (`verify`)
+//! - Encrypted `vault-keys.enc` (`Argon2id` + `XChaCha20-Poly1305`) (`vault`)
+//! - Self-signed X.509 v3 OTA cert, `otacerts.zip`, and whole-file OTA ZIP signer (`ota_sign`)
+//! - On-device Auto-OTA pipeline, `otacerts` VFS rule & `127.0.0.1` loopback HTTP Range server (`ota_pipeline`)
+
+#![forbid(unsafe_code)]
+
+use thiserror::Error;
+
+pub mod footer;
+pub mod key;
+pub mod ota_pipeline;
+pub mod ota_sign;
+pub mod pkmd;
+pub mod vault;
+pub mod vbmeta;
+pub mod verify;
+
+/// Typed errors across all `aura-avb` operations.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AvbError {
+    #[error("unsupported RSA key size {0} bits (expected 2048 or 4096)")]
+    UnsupportedKeyBits(usize),
+    #[error("unsupported AVB algorithm type {0}")]
+    UnsupportedAlgorithm(u32),
+    #[error("invalid AVB magic or truncated structure: {0}")]
+    InvalidFormat(String),
+    #[error("cryptographic operation failed: {0}")]
+    Crypto(String),
+    #[error("AVB verification disable forbidden: vbmeta flags must remain 0 (got {0:#x})")]
+    VerificationDisableForbidden(u32),
+    #[error("signature or hash verification failed: {0}")]
+    VerificationFailed(String),
+    #[error("partition `{0}` not found in vbmeta descriptors")]
+    PartitionNotFound(String),
+    #[error("buffer too small: need {need} bytes, limit is {limit} bytes")]
+    SizeLimitExceeded { need: usize, limit: usize },
+    #[error("vault encryption/decryption error: {0}")]
+    Vault(String),
+    #[error("Virtual-A/B merge is still in progress; refusing OTA resign until merge completes")]
+    VabMergeInProgress,
+    #[error("I/O error: {0}")]
+    Io(String),
+}
+
+pub type AvbResult<T> = Result<T, AvbError>;
+
+pub use footer::{
+    AVB_FOOTER_MAGIC, AVB_FOOTER_SIZE, ParsedAvbFooter, SignedAvbFooterHook,
+    append_signed_avb_hash_footer, parse_avb_footer,
+};
+pub use key::{AvbAlgorithm, AvbKeyPair, SeededCtrRng};
+#[cfg(feature = "full")]
+pub use ota_pipeline::LoopbackOtaServer;
+pub use ota_pipeline::{
+    AutoOtaPlan, OTACERTS_BACKING_PATH, OTACERTS_TARGET_PATH, OtaResignMode,
+    build_otacerts_vfs_rule, plan_auto_ota_resign,
+};
+pub use ota_sign::{
+    OtaZipVerifyReport, build_otacerts_zip, build_self_signed_ota_x509_der,
+    sign_whole_file_ota_zip, verify_whole_file_ota_zip,
+};
+pub use pkmd::{DecodedPkmd, compute_n0inv, compute_rr, decode_pkmd, encode_pkmd};
+#[cfg(feature = "full")]
+pub use vault::save_vault_file_atomic;
+pub use vault::{
+    VAULT_KEYS_PATH, VAULT_MAGIC, VaultArgon2Params, VaultKeyBundle, decrypt_vault_bundle,
+    encrypt_vault_bundle,
+};
+pub use vbmeta::{
+    AVB_DESC_TAG_CHAIN_PARTITION, AVB_DESC_TAG_HASH, AVB_DESC_TAG_HASHTREE, AVB_DESC_TAG_PROPERTY,
+    AVB_HEADER_SIZE, AVB_MAGIC, AvbDescriptor, ChainPartitionDescriptor, HashDescriptor,
+    ParsedVbMeta, PropertyDescriptor, VbMetaBuildOptions, VbMetaHeader, build_signed_vbmeta,
+    parse_vbmeta, rebuild_vbmeta_updating_partition,
+};
+pub use verify::{
+    ChainVerificationReport, VerificationCheck, verify_lock_set, verify_partition_footer,
+    verify_vbmeta_signature,
+};

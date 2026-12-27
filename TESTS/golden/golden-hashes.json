@@ -180,46 +180,46 @@
       ]
     },
     "root_g100_de": {
-      "sha256": "c0a2e97df6acfa76f2be2ec6901d007fc0b7c8a9046fd2632aebd8783e36e79e",
+      "sha256": "b88ba22f37e5fc1b1bb908e3d278dbe84b2cb2b6596e274828dc7d46e3531c37",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        39.125694,
-        41.553238,
-        44.368023,
+        39.070045,
+        41.481712,
+        44.268623,
         255.0
       ]
     },
     "root_g100_en": {
-      "sha256": "5d8d48581f3c777de86b3c95d3a08d268429c1fa75bff13fac2ee039c0df8804",
+      "sha256": "2dc82793b03390e5b3c3cf67dbf33d48b3194cb9bbec25f5ea6168951608b70e",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        39.7867,
-        42.228977,
-        45.071445,
+        39.731052,
+        42.15745,
+        44.97205,
         255.0
       ]
     },
     "root_white_de": {
-      "sha256": "5c246c40fbd12967b3828c0985c41ec3f7015bb43c746f7a96c3ffe55145e4eb",
+      "sha256": "1cbe4b5451a3b095109f4641afd5ceeb2dd27a69e68dcf6ee0e04d63b5f4ef72",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        217.65721,
-        220.12402,
-        223.33968,
+        217.65611,
+        220.09602,
+        223.26111,
         255.0
       ]
     },
     "root_white_en": {
-      "sha256": "09b7d130e5cd048ce960652c9e67a37c60ccd92fefaafc91bcefab2d44905ae6",
+      "sha256": "bf05265183575a3ccec1ea8f9ea9831e8f05d6eee4c7f2a83f2d2f3d4bfa8dcb",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        217.05771,
-        219.53925,
-        222.78258,
+        217.05661,
+        219.51125,
+        222.70401,
         255.0
       ]
     },

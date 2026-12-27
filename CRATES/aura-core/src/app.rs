@@ -42,6 +42,7 @@ use crate::setup_wizard::{
 use crate::telemetry::DeviceTelemetry;
 use crate::theme::{Palette, ThemeId, ibm};
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
+use crate::vault_ui::VaultUiState;
 use tiny_skia::Pixmap;
 
 /// Primary navigation routes inside AURA's grouped IBM Carbon SideNav shell.
@@ -243,6 +244,8 @@ pub enum UiAction {
     GrantsRefresh,
     TuneSelectProfile(TuneProfileUi),
     TuneToggleAutoSwitch,
+    VaultToggleKeyMode,
+    VaultRunPrelockCheck,
     TuneCycleAppProfile(String),
     TuneRefresh,
     SetBackupUiMode(BackupUiMode),
@@ -516,6 +519,7 @@ pub struct AuraApp {
     pub root_subtab: RootSubtab,
     pub grants_ui: GrantsUiState,
     pub tune_ui: TuneUiState,
+    pub vault_ui: VaultUiState,
     /// State for `Files -> Cloud Backup` 3-step Create & Restore Wizards.
     pub cloud_backup: CloudBackupUiState,
     /// Reusable compact binary GPU DisplayList (zero allocations per frame).
@@ -620,6 +624,7 @@ impl AuraApp {
             root_subtab: RootSubtab::Controls,
             grants_ui: GrantsUiState::default(),
             tune_ui: TuneUiState::default(),
+            vault_ui: VaultUiState::default(),
             cloud_backup: CloudBackupUiState::default(),
             frame_list: DisplayList::new(width, height),
             cached_pixmap: None,
@@ -3001,6 +3006,29 @@ impl AuraApp {
                 let next = !self.tune_ui.status.auto_switch_enabled;
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::TuneSetAutoSwitch(next)
+            }
+            UiAction::VaultToggleKeyMode => {
+                self.vault_ui.key_mode = self.vault_ui.key_mode.toggle();
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::VaultRunPrelockCheck => {
+                self.status_banner = Some(
+                    if self.vault_ui.ready_for_lock() {
+                        if self.language == Language::De {
+                            "Pre-Lock-Prüfung bereit: `aura avb prelock-check` auf dem Host/Gerät ausführen."
+                        } else {
+                            "Pre-Lock check ready: run `aura avb prelock-check` against your lock set."
+                        }
+                    } else if self.language == Language::De {
+                        "Pre-Lock gesperrt: zuerst pkmd.bin, vbmeta (flags = 0) & init_boot signieren."
+                    } else {
+                        "Pre-Lock locked: sign pkmd.bin, vbmeta (flags = 0) & init_boot first."
+                    }
+                    .to_string(),
+                );
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
             }
             UiAction::TuneCycleAppProfile(pkg) => {
                 let cur = self.tune_ui.status.app_profiles.get(&pkg).copied();

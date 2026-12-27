@@ -84,9 +84,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "aura-avb"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "aura-pkg",
+ "aura-su",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "getrandom 0.4.4",
+ "hex",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "aura-cli"
 version = "0.1.0"
 dependencies = [
+ "aura-avb",
  "aura-core",
  "aura-files",
  "aura-linux",
@@ -98,6 +118,7 @@ dependencies = [
  "aura-term",
  "aura-tune",
  "aura-webui",
+ "base64 0.22.1",
  "libc",
  "serde",
  "serde_json",
@@ -270,6 +291,7 @@ dependencies = [
 name = "aura-wasm"
 version = "0.1.0"
 dependencies = [
+ "aura-avb",
  "aura-core",
  "aura-files",
  "aura-pkg",
