@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261265] — 2026-12-27
+
+### Changes
+- feat(desk): wire real local clock, delta telemetry, scaled oscilloscopes, live DreamService bypass, and unified screensaver (`7088052`)
+
+---
+
 ## [V261264] — 2026-12-27
 
 ### Changes
