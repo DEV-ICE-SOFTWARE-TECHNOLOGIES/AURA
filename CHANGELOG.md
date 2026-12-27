@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261275] — 2026-12-27
+
+### Changes
+- feat(aura-cli,aura-avb): add AVB Yellow OEM-Unlock self-healing watchdog and clean stock-backup re-patch (`c0c4ce8`)
+
+---
+
 ## [V261274] — 2026-12-27
 
 ### Changes
