@@ -196,6 +196,19 @@ impl DefaultGuiLauncher {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
 
+        // Kernel UMH spawns aurad outside PID 1's mount namespace where /apex & /linkerconfig live.
+        // Switch the spawned GUI child into PID 1's mount namespace so app_process64 links cleanly.
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: enter_pid1_mount_namespace uses only async-signal-safe raw syscalls.
+            unsafe {
+                cmd.pre_exec(|| {
+                    unix_server::enter_pid1_mount_namespace();
+                    Ok(())
+                });
+            }
+        }
+
         let mut child = cmd.spawn().map_err(|e| {
             format!(
                 "failed to spawn SurfaceControl GUI `{}`: {e}",
@@ -2832,6 +2845,52 @@ mod unix_server {
         aura_core::AutomationConfig::from_toml_strict(&raw).ok()
     }
 
+    /// Switches the current process into PID 1's mount namespace so kernel-UMH-spawned
+    /// `aurad` and `app_process64` see Android's `/apex` and `/linkerconfig` mounts.
+    /// Strictly async-signal-safe (raw syscalls only, zero allocations).
+    #[cfg(target_os = "linux")]
+    pub(super) fn enter_pid1_mount_namespace() {
+        const NS_PATH: &[u8] = b"/proc/1/ns/mnt\0";
+        const ROOT_PATH: &[u8] = b"/\0";
+        // SAFETY: NUL-terminated static paths; failures are harmless (e.g. non-root).
+        unsafe {
+            let fd = libc::open(
+                NS_PATH.as_ptr() as *const libc::c_char,
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            );
+            if fd >= 0 {
+                let _ = libc::setns(fd, libc::CLONE_NEWNS);
+                let _ = libc::close(fd);
+                let _ = libc::chdir(ROOT_PATH.as_ptr() as *const libc::c_char);
+            }
+        }
+    }
+
+    /// Re-signs an existing `grants.toml` with the verified boot-ephemeral Ed25519 seed
+    /// (`cold_bootstrap`). Leaves empty `/data` (missing `grants.toml`) strictly untouched.
+    #[cfg(target_os = "linux")]
+    pub(super) fn resign_existing_grants_with_seed(
+        sys: &dyn aura_su::SysEnv,
+        seed: &[u8; 32],
+        grants_toml: &Path,
+        grants_sig: &Path,
+    ) -> bool {
+        let Ok(payload) = sys.read_bytes(grants_toml) else {
+            return false;
+        };
+        if payload.is_empty() {
+            return false;
+        }
+        let sig = aura_su::sign_grants_manifest(seed, &payload);
+        let mut sig_hex = String::with_capacity(129);
+        for b in sig {
+            use std::fmt::Write;
+            let _ = write!(&mut sig_hex, "{b:02x}");
+        }
+        sig_hex.push('\n');
+        aura_su::write_file_atomic(sys, grants_sig, sig_hex.as_bytes(), 0o600).is_ok()
+    }
+
     #[cfg(target_os = "linux")]
     fn maybe_stage_from_holder_and_reexec(sys: &RealSys, socket_path: &Path) {
         use std::os::unix::process::CommandExt;
@@ -2840,6 +2899,7 @@ mod unix_server {
         let Some(holder_pid) = aura_su::parse_memfd_holder_pid(&argv0) else {
             return;
         };
+        enter_pid1_mount_namespace();
         let proc_fd = |slot: u8| PathBuf::from(format!("/proc/{holder_pid}/fd/{slot}"));
 
         // Wait up to 30 s for `/data` to be mounted and writable after Factory Reset.
@@ -2905,6 +2965,12 @@ mod unix_server {
                         Path::new(aura_su::AURA_RUNTIME_PUB_PATH),
                         &pk,
                         0o644,
+                    );
+                    let _ = resign_existing_grants_with_seed(
+                        sys,
+                        &seed,
+                        Path::new(crate::daemon_su_tune::GRANTS_TOML_PATH),
+                        Path::new(crate::daemon_su_tune::GRANTS_SIG_PATH),
                     );
                 } else {
                     eprintln!("[aurad][cold-start] warn: fd/5 seed mismatch vs kernel pubkey_hex");
@@ -3011,6 +3077,10 @@ mod unix_server {
         let sys = RealSys;
         #[cfg(target_os = "linux")]
         maybe_stage_from_holder_and_reexec(&sys, &socket_path);
+        #[cfg(target_os = "linux")]
+        if !once && unsafe { libc::geteuid() } == 0 {
+            enter_pid1_mount_namespace();
+        }
         if entry_stage == EntryStage::LateLoad {
             let _ = sys.write_string(Path::new(aura_su::LATE_LOAD_MARKER_PATH), "");
             let _ = sys.set_permissions_mode(Path::new(aura_su::LATE_LOAD_MARKER_PATH), 0o600);
@@ -4342,5 +4412,44 @@ mod tests {
         let allowed =
             daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, IpcRequest::OpenGui);
         assert!(matches!(allowed, IpcResponse::Ok { ref data } if data["launched"] == true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resign_existing_grants_with_seed_updates_sig_and_skips_empty_data() {
+        let sys = MockSys::default();
+        let toml_path = Path::new("/data/adb/aura/grants.toml");
+        let sig_path = Path::new("/data/adb/aura/grants.sig");
+        let seed = [0x42u8; 32];
+
+        // Empty /data (no grants.toml) must be a no-op.
+        assert!(!unix_server::resign_existing_grants_with_seed(
+            &sys, &seed, toml_path, sig_path
+        ));
+        assert!(!sys.is_file(sig_path));
+
+        // Existing grants.toml gets re-signed cleanly with mode 0600 and verifies under seed pubkey.
+        let payload = br#"[[grants]]
+uid = 2000
+roles = 1
+flags = 1
+ttl_secs = 0
+"#;
+        sys.write_bytes(toml_path, payload).unwrap();
+        assert!(unix_server::resign_existing_grants_with_seed(
+            &sys, &seed, toml_path, sig_path
+        ));
+        let sig_hex = sys.read_to_string(sig_path).unwrap();
+        let sk =
+            aura_su::signing_key_from_secret(&aura_su::ZeroizingSecret::from_bytes(seed.to_vec()))
+                .unwrap();
+        let pk_bytes = sk.verifying_key().to_bytes();
+        let mut pk_hex = String::with_capacity(64);
+        for b in pk_bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut pk_hex, "{b:02x}");
+        }
+        assert!(aura_su::verify_grants_manifest(&pk_hex, payload, &sig_hex));
+        assert_eq!(sys.get_permissions_mode(sig_path).unwrap(), 0o600);
     }
 }
