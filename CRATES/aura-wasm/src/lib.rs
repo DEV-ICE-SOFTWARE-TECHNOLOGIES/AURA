@@ -363,6 +363,72 @@ impl WasmState {
                 self.app.tune_ui.status.live_probed = true;
                 Some(serde_json::json!({ "kind": "refresh_tune" }))
             }
+            FrameOutcome::TermSpawn { session_id, .. } => {
+                self.app.terminal_ui = aura_core::TerminalUiState {
+                    session_id: session_id.clone(),
+                    active: true,
+                    alive: true,
+                    cols: 60,
+                    rows: 16,
+                    profile_label: "WASM SIMULATOR · MOCK PTY".into(),
+                    grid_rows: vec![aura_core::TermRowUi {
+                        row: 0,
+                        spans: vec![aura_core::TermSpanUi {
+                            col_start: 0,
+                            fg_rgb: [66, 190, 101],
+                            bg_rgb: [22, 22, 22],
+                            bold: false,
+                            underline: false,
+                            text: "aura@wasm:~$ [mock simulator]".into(),
+                        }],
+                    }],
+                    ..aura_core::TerminalUiState::default()
+                };
+                Some(serde_json::json!({ "kind": "term_spawn", "session_id": session_id }))
+            }
+            FrameOutcome::TermWrite { session_id, .. } | FrameOutcome::TermKill { session_id } => {
+                Some(serde_json::json!({ "kind": "term_io", "session_id": session_id }))
+            }
+            FrameOutcome::TermToggleIme(open) => {
+                Some(serde_json::json!({ "kind": "term_ime", "open": open }))
+            }
+            FrameOutcome::FsList { uri }
+            | FrameOutcome::FsInspect { uri }
+            | FrameOutcome::FsDelete { uri } => {
+                self.app.files_ui.live_loaded = true;
+                Some(serde_json::json!({ "kind": "fs_op", "uri": uri }))
+            }
+            FrameOutcome::FsCopy { src_uri, dst_uri } => Some(serde_json::json!({
+                "kind": "fs_copy",
+                "src_uri": src_uri,
+                "dst_uri": dst_uri,
+            })),
+            FrameOutcome::FsServerToggle { enable } => {
+                self.app.files_ui.one_tap_server_running = *enable;
+                Some(serde_json::json!({ "kind": "fs_server", "enable": enable }))
+            }
+            FrameOutcome::LinuxProbe => {
+                self.app.linux_ui.probed = true;
+                Some(serde_json::json!({ "kind": "linux_probe" }))
+            }
+            FrameOutcome::LinuxInstallProfile { profile_id }
+            | FrameOutcome::LinuxStartInstance { profile_id }
+            | FrameOutcome::LinuxStopInstance { profile_id } => Some(serde_json::json!({
+                "kind": "linux_profile",
+                "profile_id": profile_id,
+            })),
+            FrameOutcome::SentinelRefresh
+            | FrameOutcome::SentinelToggleBypass { .. }
+            | FrameOutcome::SentinelApplyFirewall
+            | FrameOutcome::SentinelToggleUsbLockdown { .. }
+            | FrameOutcome::GhostScan
+            | FrameOutcome::SlotsRefresh
+            | FrameOutcome::DnaExport
+            | FrameOutcome::SuperInspect
+            | FrameOutcome::BlackboxRead
+            | FrameOutcome::RecoveryToolsProbe
+            | FrameOutcome::AutomationReload
+            | FrameOutcome::VaultPrelockCheck => Some(serde_json::json!({ "kind": "suite_op" })),
             FrameOutcome::UninstallAura => Some(serde_json::json!({
                 "kind": "uninstall_aura",
             })),

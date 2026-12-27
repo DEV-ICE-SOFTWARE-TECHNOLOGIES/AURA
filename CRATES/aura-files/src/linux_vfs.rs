@@ -27,6 +27,17 @@ pub fn resolve_linux_vfs_path(uri: &VfsUri, is_root: bool) -> Result<PathBuf, St
                 Path::new(".")
             }
         }
+        VfsScheme::Android => {
+            if is_root && Path::new("/data/media/0/Android").is_dir() {
+                Path::new("/data/media/0/Android")
+            } else if Path::new("/storage/emulated/0/Android").is_dir() {
+                Path::new("/storage/emulated/0/Android")
+            } else if Path::new("/data/data").is_dir() {
+                Path::new("/data/data")
+            } else {
+                Path::new(".")
+            }
+        }
         VfsScheme::System => {
             if Path::new(EROFS_VRW_BACKING_DIR).is_dir() {
                 Path::new(EROFS_VRW_BACKING_DIR)

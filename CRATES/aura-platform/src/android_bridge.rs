@@ -248,6 +248,34 @@ impl AndroidBridgeDisplay {
         Ok(())
     }
 
+    /// Drains queued IME events (`IME_TEXT`, `IME_BS`, `IME_KEY`) without racing `'K'` acks.
+    pub fn poll_ime_events(&mut self) -> Vec<String> {
+        if self.stdin.write_all(b"E").is_err() || self.stdin.flush().is_err() {
+            return Vec::new();
+        }
+        let mut hdr = [0u8; 3];
+        if self.stdout.read_exact(&mut hdr).is_err() || hdr[0] != b'E' {
+            return Vec::new();
+        }
+        let count = u16::from_le_bytes([hdr[1], hdr[2]]) as usize;
+        let mut out = Vec::with_capacity(count.min(32));
+        for _ in 0..count {
+            let mut len_buf = [0u8; 2];
+            if self.stdout.read_exact(&mut len_buf).is_err() {
+                break;
+            }
+            let len = u16::from_le_bytes(len_buf) as usize;
+            let mut buf = vec![0u8; len];
+            if len > 0 && self.stdout.read_exact(&mut buf).is_err() {
+                break;
+            }
+            if let Ok(s) = String::from_utf8(buf) {
+                out.push(s);
+            }
+        }
+        out
+    }
+
     /// Capture an atomic PNG snapshot of the most recently presented DisplayList from `AuraBridge`.
     pub fn capture_bridge_png(&mut self) -> Result<Vec<u8>, PlatformError> {
         self.stdin.write_all(b"S")?;

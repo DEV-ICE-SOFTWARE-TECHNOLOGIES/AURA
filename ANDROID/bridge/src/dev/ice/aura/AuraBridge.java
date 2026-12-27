@@ -32,6 +32,7 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.ArrayDeque;
 
 /**
  * Clean-room Android 10-17 GPU-Accelerated SurfaceControl & WakeLock bridge for AURA
@@ -44,9 +45,10 @@ import java.nio.channels.FileChannel;
  *   stdin commands:
  *     'D' (0x44) + rotIdx(u8) + len(u32 LE) + displayList[len]
  *         -> GPU-accelerated HWUI (Skia Vulkan/GLES) vector replay via Surface.lockHardwareCanvas(), reply 'K'
+ *     'E' (0x45) -> drain queued IME events: reply 'E' + count(u16 LE) + [len(u16 LE) + utf8[len]]*
  *     'F' (0x46) -> legacy shared mmap RGBA8888 framebuffer blit, reply 'K'
  *     'H' (0x48) + duration_ms(u16 LE) + amplitude(u8) -> async hardware vibration pulse
- *     'I' (0x49) + sub(u8) + len(u16 LE) + utf8[len] -> IME hide(0)/show(1)/commitText(2), reply 'K'
+ *     'I' (0x49) + sub(u8) + len(u16 LE) + utf8[len] -> IME hide(0)/show(1)/commitText(2)/bs(3)/key(4), reply 'K'
  *     'S' (0x53) -> capture last DisplayList as PNG: reply 'S' + len(u32 LE) + png[len]
  *     'W' (0x57) -> poke IPowerManager.userActivity so screen stays awake
  *     'Q' (0x51) or EOF -> tear down SurfaceControl, release WakeLock, exit
@@ -1051,24 +1053,37 @@ public final class AuraBridge {
     }
 
     private static final class TerminalInputBridge {
-        private static final StringBuilder sPending = new StringBuilder();
+        private static final int MAX_IME_QUEUE = 128;
+        private static final ArrayDeque<String> sImeQueue = new ArrayDeque<String>();
 
-        static synchronized void commitText(String text) {
+        private static synchronized void enqueue(String evt) {
+            if (evt == null || evt.isEmpty()) return;
+            while (sImeQueue.size() >= MAX_IME_QUEUE) {
+                sImeQueue.removeFirst();
+            }
+            sImeQueue.addLast(evt);
+        }
+
+        static synchronized int drainInto(String[] dst, int maxCount) {
+            int n = 0;
+            while (n < maxCount && !sImeQueue.isEmpty()) {
+                dst[n++] = sImeQueue.removeFirst();
+            }
+            return n;
+        }
+
+        static void commitText(String text) {
             if (text == null || text.isEmpty()) return;
-            sPending.append(text);
-            System.out.println("IME_TEXT " + text.replace("\n", "\\n").replace("\r", "\\r"));
-            System.out.flush();
+            enqueue("IME_TEXT " + text.replace("\n", "\\n").replace("\r", "\\r"));
         }
 
-        static synchronized void deleteSurroundingText(int beforeLength) {
+        static void deleteSurroundingText(int beforeLength) {
             int n = Math.max(1, Math.min(beforeLength, 64));
-            System.out.println("IME_BS " + n);
-            System.out.flush();
+            enqueue("IME_BS " + n);
         }
 
-        static synchronized void sendKeyEvent(int keyCode, int metaState) {
-            System.out.println("IME_KEY " + keyCode + " " + metaState);
-            System.out.flush();
+        static void sendKeyEvent(int keyCode, int metaState) {
+            enqueue("IME_KEY " + keyCode + " " + metaState);
         }
     }
 
@@ -1277,6 +1292,20 @@ public final class AuraBridge {
                     int durMs = readU16LE(header, 0);
                     int amp = header[2] & 0xFF;
                     triggerHapticAsync(durMs, amp);
+                } else if (cmd == 'E') {
+                    String[] batch = new String[32];
+                    int count = TerminalInputBridge.drainInto(batch, batch.length);
+                    out.write('E');
+                    out.write(count & 0xFF);
+                    out.write((count >>> 8) & 0xFF);
+                    for (int i = 0; i < count; i++) {
+                        byte[] eb = batch[i].getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        int elen = Math.min(eb.length, 65535);
+                        out.write(elen & 0xFF);
+                        out.write((elen >>> 8) & 0xFF);
+                        if (elen > 0) out.write(eb, 0, elen);
+                    }
+                    out.flush();
                 } else if (cmd == 'I') {
                     readFully(in, header, 3);
                     int sub = header[0] & 0xFF;

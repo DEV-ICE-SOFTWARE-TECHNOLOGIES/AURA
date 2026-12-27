@@ -256,6 +256,100 @@ pub enum IpcRequest {
         package_name: String,
         profile: Option<String>,
     },
+    /// Spawn or attach a persistent `/dev/ptmx` PTY session in `aurad` (`uid == 0` only).
+    TermSpawn {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        init_cmd: Option<String>,
+    },
+    /// Write raw UTF-8/byte payload (hex-encoded or raw bytes) to an active PTY session (`uid == 0` only).
+    TermWrite {
+        session_id: String,
+        data: Vec<u8>,
+    },
+    /// Drain pending PTY output into the VT100 grid and return visible rows (`uid == 0` only).
+    TermPoll {
+        session_id: String,
+    },
+    /// Terminate an active PTY session (`uid == 0` only).
+    TermKill {
+        session_id: String,
+    },
+    /// List directory entries via `LinuxVfsProvider` (`uid == 0` only).
+    FsList {
+        uri: String,
+    },
+    /// Read bounded preview and container metadata via `LinuxVfsProvider` (`uid == 0` only).
+    FsInspect {
+        uri: String,
+    },
+    /// Copy a file across VFS paths honoring RO/EROFS guards (`uid == 0` only).
+    FsCopy {
+        src_uri: String,
+        dst_uri: String,
+    },
+    /// Delete a file/empty dir honoring RO/EROFS guards (`uid == 0` only).
+    FsDelete {
+        uri: String,
+    },
+    /// Rename/move a file within VFS honoring RO/EROFS guards (`uid == 0` only).
+    FsRename {
+        src_uri: String,
+        dst_uri: String,
+    },
+    /// Start/stop the bearer-authenticated 1-Tap HTTP file server (`uid == 0` only).
+    FsServerToggle {
+        enable: bool,
+    },
+    /// Probe live kernel & hardware capabilities for AURA Linux (`uid == 0` only).
+    LinuxProbe,
+    /// Download (HTTPS + SHA-256 verified) and extract a Linux rootfs profile (`uid == 0` only).
+    LinuxInstallProfile {
+        profile_id: String,
+    },
+    /// Start a side-by-side Linux container instance (`uid == 0` only).
+    LinuxStartInstance {
+        profile_id: String,
+    },
+    /// Stop an active Linux container instance (`uid == 0` only).
+    LinuxStopInstance {
+        profile_id: String,
+    },
+    /// Probe live Sentinel hardware nodes & firewall/USB state (`uid == 0` only).
+    SentinelStatus,
+    /// Toggle hardware bypass-charging sysfs node (`uid == 0` only).
+    SentinelToggleBypass {
+        enable: bool,
+    },
+    /// Apply live nftables/iptables firewall rules (`uid == 0` only).
+    SentinelApplyFirewall,
+    /// Toggle USB data lockdown sysfs node (`uid == 0` only).
+    SentinelToggleUsbLockdown {
+        lock: bool,
+    },
+    /// Run a live Ghost mount-namespace scan (`uid == 0` only).
+    GhostScan {
+        #[serde(default)]
+        package: Option<String>,
+    },
+    /// Inspect live A/B slot state and VAB merge status (`uid == 0` only).
+    SlotInspect,
+    /// Inspect dynamic `super` partition metadata via `aura-super` (`uid == 0` only).
+    SuperInspect,
+    /// Export privacy-scrubbed AURA DNA lockfile + QR payload (`uid == 0` only).
+    DnaExport,
+    /// Read bounded privacy-scrubbed Blackbox crash timeline (`uid == 0` only).
+    BlackboxRead,
+    /// List loaded ITTK automation rules (`uid == 0` only).
+    AutomationList,
+    /// Reload `/data/adb/aura/automations.toml` (`uid == 0` only).
+    AutomationReload,
+    /// Probe donor recovery, ARSK rescue stream, and USB-OTG medic readiness (`uid == 0` only).
+    RecoveryToolsProbe,
+    /// Run AURA Vault pre-lock chain & key readiness check (`uid == 0` only).
+    VaultPrelockCheck,
 }
 
 fn default_true() -> bool {

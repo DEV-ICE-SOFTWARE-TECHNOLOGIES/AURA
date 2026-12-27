@@ -13,6 +13,7 @@ pub mod damage;
 pub mod desk_instrument;
 pub mod display_list;
 pub mod dna;
+pub mod files_ui;
 pub mod ghost;
 pub mod grants_ui;
 pub mod haptics;
@@ -22,6 +23,7 @@ pub mod input;
 pub mod installer;
 pub mod kinetic_bg;
 pub mod layout;
+pub mod linux_ui;
 pub mod motion;
 pub mod nav;
 pub mod onboarding;
@@ -35,7 +37,9 @@ pub mod seamless;
 pub mod sentinel;
 pub mod settings;
 pub mod setup_wizard;
+pub mod suite_ui;
 pub mod telemetry;
+pub mod terminal_ui;
 pub mod theme;
 pub mod tune_ui;
 pub mod typography;
@@ -77,6 +81,7 @@ pub use dna::{
     AuraDnaLockfile, DnaDiff, DnaModuleRef, build_restore_plan, decode_dna_qr_payload,
     diff_dna_states, encode_dna_qr_payload,
 };
+pub use files_ui::{FileEntryUi, FilePreviewUi, FilesUiState, FilesWorld};
 pub use ghost::{FindingSeverity, GhostAuditReport, GhostFinding, map_remediation};
 pub use grants_ui::{
     DEFAULT_ONESHOT_TTL_SECS, GRANT_FLAG_LANDLOCK_ENFORCE, GRANT_FLAG_LEGACY_SU_SHIM,
@@ -91,6 +96,7 @@ pub use input::{InputEvent, KeyCode, RemoteCommand};
 pub use installer::{CheckStatus, InstallerSession, InstallerStep, PreflightCheck};
 pub use kinetic_bg::{KineticCanvas, KineticImpulse};
 pub use layout::{NavPlacement, Rect, Rotation, ShellMetrics, ViewportClass};
+pub use linux_ui::{LinuxProbeRowUi, LinuxProfileUi, LinuxUiState};
 pub use motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween, stagger_progress};
 pub use nav::{NavAnimationMode, NavGroup, NavTransitionEngine, SideNavState, TransitionFrame};
 pub use onboarding::{OnboardingPreferences, OnboardingState, OnboardingStep, WorkspaceProfile};
@@ -128,7 +134,11 @@ pub use setup_wizard::{
     SETUP_TRIGGER_LABELS, SetupGateStatus, SetupInstallMode, SetupPayloadSource, SetupRootChoice,
     SetupStep, SetupWizardPlan, SetupWizardState,
 };
+pub use suite_ui::{
+    AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,
+};
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
+pub use terminal_ui::{TermRowUi, TermSpanUi, TerminalUiState, extra_key_bytes};
 pub use theme::{Palette, Rgba, ThemeId, ibm};
 pub use tune_ui::{TuneProfileUi, TuneUiState, TuneUiStatus, cycle_optional_profile};
 pub use typography::{FontFace, embedded_font_bytes};

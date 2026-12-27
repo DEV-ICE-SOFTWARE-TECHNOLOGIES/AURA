@@ -10,6 +10,8 @@ mod daemon;
 #[cfg(feature = "recovery-lite")]
 mod daemon_su_tune;
 #[cfg(feature = "recovery-lite")]
+mod daemon_suite;
+#[cfg(feature = "recovery-lite")]
 mod dev_watch;
 #[cfg(feature = "recovery-lite")]
 mod ipc_client;
@@ -303,6 +305,19 @@ mod live_linux {
             }
         }
 
+        fn request_ime(&mut self, sub: u8, text: &str) {
+            if let Self::AndroidGpu(b) = self {
+                let _ = b.request_ime(sub, text);
+            }
+        }
+
+        fn poll_ime_events(&mut self) -> Vec<String> {
+            match self {
+                Self::AndroidGpu(b) => b.poll_ime_events(),
+                Self::RecoveryDrm(_) => Vec::new(),
+            }
+        }
+
         fn present_app(&mut self, app: &mut AuraApp) -> Result<usize, PlatformError> {
             match self {
                 Self::AndroidGpu(b) => {
@@ -536,6 +551,7 @@ mod live_linux {
         let mut dirty = true;
         let mut last_tick = Instant::now();
         let mut last_desk_sample = Instant::now();
+        let mut last_term_poll = Instant::now();
         let mut pending_post_exit_relaunch = false;
         let mut pending_post_exit_reboot: Option<String> = None;
         let mut fps_start = Instant::now();
@@ -1338,6 +1354,513 @@ mod live_linux {
                             }
                         }
                     }
+                    FrameOutcome::TermSpawn {
+                        session_id,
+                        cols,
+                        rows,
+                        init_cmd,
+                    } => {
+                        match IpcClient::default().send(IpcRequest::TermSpawn {
+                            session_id: session_id.clone(),
+                            cols,
+                            rows,
+                            init_cmd,
+                        }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.terminal_ui.active = true;
+                                app.terminal_ui.alive =
+                                    data.get("alive").and_then(|v| v.as_bool()).unwrap_or(true);
+                                app.terminal_ui.session_id = session_id;
+                                if let Some(pl) = data.get("profile_label").and_then(|v| v.as_str())
+                                {
+                                    app.terminal_ui.profile_label = pl.to_string();
+                                }
+                                app.terminal_ui.last_error = None;
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.terminal_ui.active = false;
+                                app.terminal_ui.alive = false;
+                                app.terminal_ui.last_error = Some(message);
+                            }
+                            Err(e) => {
+                                app.terminal_ui.active = false;
+                                app.terminal_ui.alive = false;
+                                app.terminal_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::TermWrite { session_id, data } => {
+                        if let Ok(IpcResponse::Err { message, .. }) =
+                            IpcClient::default().send(IpcRequest::TermWrite { session_id, data })
+                        {
+                            app.terminal_ui.last_error = Some(message);
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::TermKill { session_id } => {
+                        let _ = IpcClient::default().send(IpcRequest::TermKill { session_id });
+                        dirty = true;
+                    }
+                    FrameOutcome::TermToggleIme(open) => {
+                        display.request_ime(if open { 1 } else { 0 }, "");
+                        dirty = true;
+                    }
+                    FrameOutcome::FsList { uri } => {
+                        match IpcClient::default().send(IpcRequest::FsList { uri }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                if let Ok(entries) = serde_json::from_value(
+                                    data.get("entries").cloned().unwrap_or_default(),
+                                ) {
+                                    app.files_ui.entries = entries;
+                                }
+                                if let Some(r) =
+                                    data.get("one_tap_running").and_then(|v| v.as_bool())
+                                {
+                                    app.files_ui.one_tap_server_running = r;
+                                }
+                                app.files_ui.live_loaded = true;
+                                app.files_ui.last_error = data
+                                    .get("note")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.files_ui.last_error = Some(message);
+                                app.files_ui.live_loaded = true;
+                            }
+                            Err(e) => {
+                                app.files_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::FsInspect { uri } => {
+                        match IpcClient::default().send(IpcRequest::FsInspect { uri }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                if let Ok(prev) = serde_json::from_value(data) {
+                                    app.files_ui.preview = Some(prev);
+                                    app.files_ui.last_error = None;
+                                }
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.files_ui.last_error = Some(message);
+                            }
+                            Err(e) => {
+                                app.files_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::FsCopy { src_uri, dst_uri } => {
+                        match IpcClient::default().send(IpcRequest::FsCopy { src_uri, dst_uri }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                let n = data
+                                    .get("copied_bytes")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                app.status_banner = Some(format!("Copied {n} byte(s)"));
+                                app.files_ui.last_error = None;
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.files_ui.last_error = Some(message);
+                            }
+                            Err(e) => {
+                                app.files_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        if let Ok(IpcResponse::Ok { data }) =
+                            IpcClient::default().send(IpcRequest::FsList {
+                                uri: app.files_ui.current_uri.clone(),
+                            })
+                            && let Ok(entries) = serde_json::from_value(
+                                data.get("entries").cloned().unwrap_or_default(),
+                            )
+                        {
+                            app.files_ui.entries = entries;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::FsDelete { uri } => {
+                        match IpcClient::default().send(IpcRequest::FsDelete { uri }) {
+                            Ok(IpcResponse::Ok { .. }) => {
+                                app.status_banner = Some("Deleted entry".into());
+                                app.files_ui.selected_idx = None;
+                                app.files_ui.last_error = None;
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.files_ui.last_error = Some(message);
+                            }
+                            Err(e) => {
+                                app.files_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        if let Ok(IpcResponse::Ok { data }) =
+                            IpcClient::default().send(IpcRequest::FsList {
+                                uri: app.files_ui.current_uri.clone(),
+                            })
+                            && let Ok(entries) = serde_json::from_value(
+                                data.get("entries").cloned().unwrap_or_default(),
+                            )
+                        {
+                            app.files_ui.entries = entries;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::FsServerToggle { enable } => {
+                        match IpcClient::default().send(IpcRequest::FsServerToggle { enable }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.files_ui.one_tap_server_running = data
+                                    .get("running")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                app.files_ui.one_tap_server_addr = data
+                                    .get("addr")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                app.files_ui.one_tap_server_token = data
+                                    .get("token")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                app.files_ui.last_error = None;
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.files_ui.last_error = Some(message);
+                            }
+                            Err(e) => {
+                                app.files_ui.last_error = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::LinuxProbe => {
+                        match IpcClient::default().send(IpcRequest::LinuxProbe) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                if let Ok(rows) = serde_json::from_value(
+                                    data.get("probe_rows").cloned().unwrap_or_default(),
+                                ) {
+                                    app.linux_ui.probe_rows = rows;
+                                }
+                                if let Ok(profs) = serde_json::from_value(
+                                    data.get("profiles").cloned().unwrap_or_default(),
+                                ) {
+                                    app.linux_ui.profiles = profs;
+                                }
+                                app.linux_ui.active_instance = data
+                                    .get("active_instance")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                app.linux_ui.probed = true;
+                                app.linux_ui.status_detail = format!(
+                                    "Probed {} capability rows, {} profile(s)",
+                                    app.linux_ui.probe_rows.len(),
+                                    app.linux_ui.profiles.len()
+                                );
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.linux_ui.status_detail = message;
+                            }
+                            Err(e) => {
+                                app.linux_ui.status_detail = format!("aurad offline: {e}");
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::LinuxInstallProfile { profile_id } => {
+                        match IpcClient::default()
+                            .send(IpcRequest::LinuxInstallProfile { profile_id })
+                        {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.linux_ui.status_detail = format!(
+                                    "Installed rootfs: {} files",
+                                    data.get("files_extracted")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0)
+                                );
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.linux_ui.status_detail = message;
+                            }
+                            Err(e) => {
+                                app.linux_ui.status_detail = format!("aurad offline: {e}");
+                            }
+                        }
+                        app.linux_ui.busy = false;
+                        dirty = true;
+                    }
+                    FrameOutcome::LinuxStartInstance { profile_id } => {
+                        match IpcClient::default().send(IpcRequest::LinuxStartInstance {
+                            profile_id: profile_id.clone(),
+                        }) {
+                            Ok(IpcResponse::Ok { .. }) => {
+                                app.linux_ui.active_instance = Some(profile_id.clone());
+                                for p in &mut app.linux_ui.profiles {
+                                    p.running = p.id == profile_id;
+                                }
+                                app.linux_ui.status_detail = format!("Started {profile_id}");
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.linux_ui.status_detail = message;
+                            }
+                            Err(e) => {
+                                app.linux_ui.status_detail = format!("aurad offline: {e}");
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::LinuxStopInstance { profile_id } => {
+                        let _ = IpcClient::default().send(IpcRequest::LinuxStopInstance {
+                            profile_id: profile_id.clone(),
+                        });
+                        for p in &mut app.linux_ui.profiles {
+                            if p.id == profile_id {
+                                p.running = false;
+                            }
+                        }
+                        app.linux_ui.active_instance = None;
+                        app.linux_ui.status_detail = format!("Stopped {profile_id}");
+                        dirty = true;
+                    }
+                    FrameOutcome::SentinelRefresh => {
+                        match IpcClient::default().send(IpcRequest::SentinelStatus) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                if let Ok(st) = serde_json::from_value(data) {
+                                    app.security_hw_ui = st;
+                                }
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.security_hw_ui.last_message = Some(message);
+                                app.security_hw_ui.live_probed = true;
+                            }
+                            Err(e) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SentinelToggleBypass { enable } => {
+                        match IpcClient::default().send(IpcRequest::SentinelToggleBypass { enable })
+                        {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.security_hw_ui.bypass_enabled = data
+                                    .get("enabled")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(enable);
+                                app.security_hw_ui.last_message =
+                                    Some(format!("Bypass charging -> {enable}"));
+                            }
+                            Ok(IpcResponse::Err { code, message, .. }) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("{code}: {message}"));
+                            }
+                            Err(e) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SentinelApplyFirewall => {
+                        match IpcClient::default().send(IpcRequest::SentinelApplyFirewall) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.security_hw_ui.firewall_active = true;
+                                app.security_hw_ui.last_message = data
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { code, message, .. }) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("{code}: {message}"));
+                            }
+                            Err(e) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SentinelToggleUsbLockdown { lock } => {
+                        match IpcClient::default()
+                            .send(IpcRequest::SentinelToggleUsbLockdown { lock })
+                        {
+                            Ok(IpcResponse::Ok { .. }) => {
+                                app.security_hw_ui.usb_lockdown_active = lock;
+                                app.security_hw_ui.last_message = Some(format!(
+                                    "USB data lockdown {}",
+                                    if lock { "LOCKED" } else { "UNLOCKED" }
+                                ));
+                            }
+                            Ok(IpcResponse::Err { code, message, .. }) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("{code}: {message}"));
+                            }
+                            Err(e) => {
+                                app.security_hw_ui.last_message =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::GhostScan => {
+                        match IpcClient::default().send(IpcRequest::GhostScan { package: None }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.security_hw_ui.ghost_leak_count =
+                                    data.get("leak_count").and_then(|v| v.as_u64()).unwrap_or(0)
+                                        as usize;
+                                app.security_hw_ui.ghost_last_summary = data
+                                    .get("summary")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.security_hw_ui.ghost_last_summary = Some(message);
+                            }
+                            Err(e) => {
+                                app.security_hw_ui.ghost_last_summary =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SlotsRefresh => {
+                        if let Ok(IpcResponse::Ok { data }) =
+                            IpcClient::default().send(IpcRequest::SlotInspect)
+                            && let Ok(mut st) =
+                                serde_json::from_value::<aura_core::SlotsStorageUiState>(data)
+                        {
+                            st.dna_last_qr = app.slots_ui.dna_last_qr.clone();
+                            st.dna_last_export_summary =
+                                app.slots_ui.dna_last_export_summary.clone();
+                            st.super_summary = app.slots_ui.super_summary.clone();
+                            app.slots_ui = st;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::DnaExport => {
+                        match IpcClient::default().send(IpcRequest::DnaExport) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.slots_ui.dna_last_qr =
+                                    data.get("qr").and_then(|v| v.as_str()).map(str::to_string);
+                                app.slots_ui.dna_last_export_summary = data
+                                    .get("summary")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.slots_ui.dna_last_export_summary = Some(message);
+                            }
+                            Err(e) => {
+                                app.slots_ui.dna_last_export_summary =
+                                    Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SuperInspect => {
+                        match IpcClient::default().send(IpcRequest::SuperInspect) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.slots_ui.super_summary = data
+                                    .get("summary")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.slots_ui.super_summary = Some(message);
+                            }
+                            Err(e) => {
+                                app.slots_ui.super_summary = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::BlackboxRead => {
+                        if let Ok(IpcResponse::Ok { data }) =
+                            IpcClient::default().send(IpcRequest::BlackboxRead)
+                        {
+                            app.recovery_tools_ui.blackbox_event_count =
+                                data.get("event_count")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0) as usize;
+                            if let Ok(lines) = serde_json::from_value(
+                                data.get("summary").cloned().unwrap_or_default(),
+                            ) {
+                                app.recovery_tools_ui.blackbox_summary = lines;
+                            }
+                            app.recovery_tools_ui.live_probed = true;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryToolsProbe => {
+                        if let Ok(IpcResponse::Ok { data }) =
+                            IpcClient::default().send(IpcRequest::RecoveryToolsProbe)
+                        {
+                            app.recovery_tools_ui.donor_status = data
+                                .get("donor_status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            app.recovery_tools_ui.rescue_stream_status = data
+                                .get("rescue_stream_status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            app.recovery_tools_ui.medic_probe_status = data
+                                .get("medic_probe_status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            app.recovery_tools_ui.live_probed = true;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::AutomationReload => {
+                        match IpcClient::default().send(IpcRequest::AutomationReload) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.automation_ui.rules_count =
+                                    data.get("rules_count")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0) as usize;
+                                if let Ok(names) = serde_json::from_value(
+                                    data.get("rule_names").cloned().unwrap_or_default(),
+                                ) {
+                                    app.automation_ui.rule_names = names;
+                                }
+                                app.automation_ui.last_reload_status = data
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default()
+                                    .to_string();
+                                app.automation_ui.live_loaded = true;
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.automation_ui.last_reload_status = message;
+                            }
+                            Err(e) => {
+                                app.automation_ui.last_reload_status =
+                                    format!("aurad offline: {e}");
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultPrelockCheck => {
+                        match IpcClient::default().send(IpcRequest::VaultPrelockCheck) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                app.status_banner = data
+                                    .get("detail")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.status_banner = Some(message);
+                            }
+                            Err(e) => {
+                                app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
                     FrameOutcome::Exit => {
                         EXIT_REQUESTED.store(true, Ordering::SeqCst);
                         break;
@@ -1363,6 +1886,44 @@ mod live_linux {
             }
 
             let now = Instant::now();
+            if app.active_tab == aura_core::NavTab::Terminal
+                && !app.screensaver_active
+                && now.duration_since(last_term_poll) >= Duration::from_millis(80)
+            {
+                last_term_poll = now;
+                for evt in display.poll_ime_events() {
+                    let bytes = if let Some(txt) = evt.strip_prefix("IME_TEXT ") {
+                        txt.replace("\\n", "\n").replace("\\r", "\r").into_bytes()
+                    } else if evt.starts_with("IME_BS ") {
+                        vec![0x7fu8]
+                    } else {
+                        Vec::new()
+                    };
+                    if !bytes.is_empty() {
+                        let _ = IpcClient::default().send(IpcRequest::TermWrite {
+                            session_id: app.terminal_ui.session_id.clone(),
+                            data: bytes,
+                        });
+                    }
+                }
+                if app.terminal_ui.active
+                    && let Ok(IpcResponse::Ok { data }) =
+                        IpcClient::default().send(IpcRequest::TermPoll {
+                            session_id: app.terminal_ui.session_id.clone(),
+                        })
+                {
+                    let new_alive = data.get("alive").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if let Ok(rows) = serde_json::from_value::<Vec<aura_core::TermRowUi>>(
+                        data.get("grid_rows").cloned().unwrap_or_default(),
+                    ) && (rows != app.terminal_ui.grid_rows
+                        || new_alive != app.terminal_ui.alive)
+                    {
+                        app.terminal_ui.grid_rows = rows;
+                        app.terminal_ui.alive = new_alive;
+                        dirty = true;
+                    }
+                }
+            }
             if app.active_tab == aura_core::NavTab::DeskInstrument
                 && !app.screensaver_active
                 && now.duration_since(last_desk_sample) >= Duration::from_millis(500)

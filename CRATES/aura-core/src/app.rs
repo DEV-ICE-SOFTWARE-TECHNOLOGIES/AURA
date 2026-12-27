@@ -8,6 +8,7 @@ use crate::capability::{
 use crate::cloud_backup::{BackupUiMode, CloudBackupPreset, CloudBackupUiState, FilesSubtab};
 use crate::command_palette::{CommandPaletteState, PaletteAction, search_commands};
 use crate::display_list::DisplayList;
+use crate::files_ui::{FilesUiState, FilesWorld};
 use crate::grants_ui::{
     GRANT_FLAG_LEGACY_SU_SHIM, GRANT_ROLE_FULL_ROOT, GRANT_ROLE_ONE_SHOT, GrantFilterMode,
     GrantsUiState, PendingHwGateGrant, RootSubtab,
@@ -18,6 +19,7 @@ use crate::input::{InputEvent, KeyCode};
 use crate::installer::{InstallerSession, InstallerStep};
 use crate::kinetic_bg::KineticCanvas;
 use crate::layout::{NavPlacement, Rect, Rotation, ShellMetrics};
+use crate::linux_ui::LinuxUiState;
 use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
 use crate::nav::{NavAnimationMode, NavGroup, NavTransitionEngine, SideNavState};
 use crate::onboarding::{OnboardingState, WorkspaceProfile};
@@ -39,7 +41,11 @@ use crate::settings::{
 use crate::setup_wizard::{
     SetupInstallMode, SetupRootChoice, SetupStep, SetupWizardPlan, SetupWizardState,
 };
+use crate::suite_ui::{
+    AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,
+};
 use crate::telemetry::DeviceTelemetry;
+use crate::terminal_ui::{TerminalUiState, extra_key_bytes};
 use crate::theme::{Palette, ThemeId, ibm};
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
 use crate::vault_ui::VaultUiState;
@@ -275,6 +281,39 @@ pub enum UiAction {
         capability: CapabilityId,
         control_label: String,
     },
+    TermSpawnOrAttach,
+    TermExtraKey(String),
+    TermToggleCtrl,
+    TermToggleAlt,
+    TermToggleIme,
+    TermQuickCmd(String),
+    TermKill,
+    FilesSelectWorld(FilesWorld),
+    FilesOpenEntry(usize),
+    FilesGoUp,
+    FilesClosePreview,
+    FilesCopySelected,
+    FilesPaste,
+    FilesDeleteSelected,
+    FilesToggleOneTapServer,
+    FilesRefresh,
+    LinuxRunProbe,
+    LinuxSelectProfile(usize),
+    LinuxInstallProfile(String),
+    LinuxStartProfile(String),
+    LinuxStopProfile(String),
+    LinuxOpenInTerminal(String),
+    SentinelRefresh,
+    SentinelToggleBypass,
+    SentinelApplyFirewall,
+    SentinelToggleUsbLockdown,
+    GhostRunScan,
+    SlotsRefresh,
+    DnaRunExport,
+    SuperRunInspect,
+    BlackboxRefresh,
+    RecoveryToolsRefresh,
+    AutomationReload,
 }
 
 /// Side-effect emitted to the platform runtime loop after handling input or a frame tick.
@@ -356,6 +395,62 @@ pub enum FrameOutcome {
         profile: Option<TuneProfileUi>,
     },
     RefreshTune,
+    TermSpawn {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+        init_cmd: Option<String>,
+    },
+    TermWrite {
+        session_id: String,
+        data: Vec<u8>,
+    },
+    TermKill {
+        session_id: String,
+    },
+    TermToggleIme(bool),
+    FsList {
+        uri: String,
+    },
+    FsInspect {
+        uri: String,
+    },
+    FsCopy {
+        src_uri: String,
+        dst_uri: String,
+    },
+    FsDelete {
+        uri: String,
+    },
+    FsServerToggle {
+        enable: bool,
+    },
+    LinuxProbe,
+    LinuxInstallProfile {
+        profile_id: String,
+    },
+    LinuxStartInstance {
+        profile_id: String,
+    },
+    LinuxStopInstance {
+        profile_id: String,
+    },
+    SentinelRefresh,
+    SentinelToggleBypass {
+        enable: bool,
+    },
+    SentinelApplyFirewall,
+    SentinelToggleUsbLockdown {
+        lock: bool,
+    },
+    GhostScan,
+    SlotsRefresh,
+    DnaExport,
+    SuperInspect,
+    BlackboxRead,
+    RecoveryToolsProbe,
+    AutomationReload,
+    VaultPrelockCheck,
     UninstallAura,
     Exit,
 }
@@ -521,6 +616,13 @@ pub struct AuraApp {
     pub grants_ui: GrantsUiState,
     pub tune_ui: TuneUiState,
     pub vault_ui: VaultUiState,
+    pub terminal_ui: TerminalUiState,
+    pub files_ui: FilesUiState,
+    pub linux_ui: LinuxUiState,
+    pub security_hw_ui: SecurityHwUiState,
+    pub slots_ui: SlotsStorageUiState,
+    pub recovery_tools_ui: RecoveryToolsUiState,
+    pub automation_ui: AutomationUiState,
     /// State for `Files -> Cloud Backup` 3-step Create & Restore Wizards.
     pub cloud_backup: CloudBackupUiState,
     /// Reusable compact binary GPU DisplayList (zero allocations per frame).
@@ -676,6 +778,13 @@ impl AuraApp {
             grants_ui: GrantsUiState::default(),
             tune_ui: TuneUiState::default(),
             vault_ui: VaultUiState::default(),
+            terminal_ui: TerminalUiState::default(),
+            files_ui: FilesUiState::default(),
+            linux_ui: LinuxUiState::default(),
+            security_hw_ui: SecurityHwUiState::default(),
+            slots_ui: SlotsStorageUiState::default(),
+            recovery_tools_ui: RecoveryToolsUiState::default(),
+            automation_ui: AutomationUiState::default(),
             cloud_backup: CloudBackupUiState::default(),
             frame_list: DisplayList::new(width, height),
             cached_pixmap: None,
@@ -2054,12 +2163,38 @@ impl AuraApp {
                 }
                 if tab == NavTab::Root && self.root_requires_manager_takeover() {
                     self.request_su_manager_modal();
-                } else if self.active_tab == tab {
-                    self.emit_sound(SoundCue::TouchPluck);
-                } else {
-                    self.switch_tab(tab);
+                    return FrameOutcome::Redraw;
                 }
-                FrameOutcome::Redraw
+                if self.active_tab == tab {
+                    self.emit_sound(SoundCue::TouchPluck);
+                    return FrameOutcome::Redraw;
+                }
+                self.switch_tab(tab);
+                match tab {
+                    NavTab::Terminal if !self.terminal_ui.active => FrameOutcome::TermSpawn {
+                        session_id: self.terminal_ui.session_id.clone(),
+                        cols: self.terminal_ui.cols,
+                        rows: self.terminal_ui.rows,
+                        init_cmd: None,
+                    },
+                    NavTab::Files if !self.files_ui.live_loaded => FrameOutcome::FsList {
+                        uri: self.files_ui.current_uri.clone(),
+                    },
+                    NavTab::Linux if !self.linux_ui.probed => FrameOutcome::LinuxProbe,
+                    NavTab::SecurityAndHardware if !self.security_hw_ui.live_probed => {
+                        FrameOutcome::SentinelRefresh
+                    }
+                    NavTab::SlotsAndStorage if !self.slots_ui.live_probed => {
+                        FrameOutcome::SlotsRefresh
+                    }
+                    NavTab::RecoveryAndSeamless if !self.recovery_tools_ui.live_probed => {
+                        FrameOutcome::RecoveryToolsProbe
+                    }
+                    NavTab::System if !self.automation_ui.live_loaded => {
+                        FrameOutcome::AutomationReload
+                    }
+                    _ => FrameOutcome::Redraw,
+                }
             }
             UiAction::ToggleSideNav => {
                 if self.kiosk_mode {
@@ -3069,22 +3204,8 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::VaultRunPrelockCheck => {
-                self.status_banner = Some(
-                    if self.vault_ui.ready_for_lock() {
-                        if self.language == Language::De {
-                            "Pre-Lock-Prüfung bereit: `aura avb prelock-check` auf dem Host/Gerät ausführen."
-                        } else {
-                            "Pre-Lock check ready: run `aura avb prelock-check` against your lock set."
-                        }
-                    } else if self.language == Language::De {
-                        "Pre-Lock gesperrt: zuerst pkmd.bin, vbmeta (flags = 0) & init_boot signieren."
-                    } else {
-                        "Pre-Lock locked: sign pkmd.bin, vbmeta (flags = 0) & init_boot first."
-                    }
-                    .to_string(),
-                );
                 self.emit_sound(SoundCue::TouchPluck);
-                FrameOutcome::Redraw
+                FrameOutcome::VaultPrelockCheck
             }
             UiAction::PostOtaRestartUi => {
                 self.dismiss_post_ota_modal();
@@ -3410,6 +3531,224 @@ impl AuraApp {
                 capability,
                 control_label,
             } => self.reject_unavailable(capability, &control_label),
+            UiAction::TermSpawnOrAttach => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::TermSpawn {
+                    session_id: self.terminal_ui.session_id.clone(),
+                    cols: self.terminal_ui.cols,
+                    rows: self.terminal_ui.rows,
+                    init_cmd: None,
+                }
+            }
+            UiAction::TermExtraKey(label) => {
+                self.emit_sound(SoundCue::TouchPluck);
+                let raw = extra_key_bytes(&label);
+                let data = self.terminal_ui.apply_modifiers(raw);
+                FrameOutcome::TermWrite {
+                    session_id: self.terminal_ui.session_id.clone(),
+                    data,
+                }
+            }
+            UiAction::TermToggleCtrl => {
+                self.terminal_ui.ctrl_latched = !self.terminal_ui.ctrl_latched;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::TermToggleAlt => {
+                self.terminal_ui.alt_latched = !self.terminal_ui.alt_latched;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::TermToggleIme => {
+                self.terminal_ui.ime_open = !self.terminal_ui.ime_open;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::TermToggleIme(self.terminal_ui.ime_open)
+            }
+            UiAction::TermQuickCmd(cmd) => {
+                self.emit_sound(SoundCue::TouchPluck);
+                let mut data = cmd.into_bytes();
+                if !data.ends_with(b"\n") {
+                    data.push(b'\n');
+                }
+                FrameOutcome::TermWrite {
+                    session_id: self.terminal_ui.session_id.clone(),
+                    data,
+                }
+            }
+            UiAction::TermKill => {
+                self.terminal_ui.active = false;
+                self.terminal_ui.alive = false;
+                self.terminal_ui.grid_rows.clear();
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::TermKill {
+                    session_id: self.terminal_ui.session_id.clone(),
+                }
+            }
+            UiAction::FilesSelectWorld(world) => {
+                self.files_ui.select_world(world);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::FsList {
+                    uri: self.files_ui.current_uri.clone(),
+                }
+            }
+            UiAction::FilesOpenEntry(idx) => {
+                self.emit_sound(SoundCue::TouchPluck);
+                if let Some(entry) = self.files_ui.entries.get(idx).cloned() {
+                    self.files_ui.selected_idx = Some(idx);
+                    if entry.is_dir {
+                        self.files_ui.push_and_navigate(entry.uri.clone());
+                        FrameOutcome::FsList { uri: entry.uri }
+                    } else {
+                        FrameOutcome::FsInspect { uri: entry.uri }
+                    }
+                } else {
+                    FrameOutcome::Idle
+                }
+            }
+            UiAction::FilesGoUp => {
+                self.emit_sound(SoundCue::NavBack);
+                if let Some(prev) = self.files_ui.pop_history() {
+                    FrameOutcome::FsList { uri: prev }
+                } else {
+                    FrameOutcome::FsList {
+                        uri: self.files_ui.current_uri.clone(),
+                    }
+                }
+            }
+            UiAction::FilesClosePreview => {
+                self.files_ui.preview = None;
+                self.emit_sound(SoundCue::NavBack);
+                FrameOutcome::Redraw
+            }
+            UiAction::FilesCopySelected => {
+                if let Some((uri, name)) = self
+                    .files_ui
+                    .selected_entry()
+                    .map(|e| (e.uri.clone(), e.name.clone()))
+                {
+                    self.files_ui.clipboard_copy_uri = Some(uri);
+                    self.status_banner = Some(format!("Copied URI: {name}"));
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::FilesPaste => {
+                if let Some(src_uri) = self.files_ui.clipboard_copy_uri.clone() {
+                    let name = src_uri.rsplit('/').next().unwrap_or("copy.bin");
+                    let base = self.files_ui.current_uri.trim_end_matches('/');
+                    let dst_uri = format!("{base}/{name}");
+                    self.emit_sound(SoundCue::ActionConfirm);
+                    FrameOutcome::FsCopy { src_uri, dst_uri }
+                } else {
+                    FrameOutcome::Idle
+                }
+            }
+            UiAction::FilesDeleteSelected => {
+                if let Some(entry) = self.files_ui.selected_entry() {
+                    let uri = entry.uri.clone();
+                    self.emit_sound(SoundCue::ActionConfirm);
+                    FrameOutcome::FsDelete { uri }
+                } else {
+                    FrameOutcome::Idle
+                }
+            }
+            UiAction::FilesToggleOneTapServer => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::FsServerToggle {
+                    enable: !self.files_ui.one_tap_server_running,
+                }
+            }
+            UiAction::FilesRefresh => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::FsList {
+                    uri: self.files_ui.current_uri.clone(),
+                }
+            }
+            UiAction::LinuxRunProbe => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::LinuxProbe
+            }
+            UiAction::LinuxSelectProfile(idx) => {
+                if idx < self.linux_ui.profiles.len() {
+                    self.linux_ui.selected_profile_idx = idx;
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::LinuxInstallProfile(profile_id) => {
+                self.linux_ui.busy = true;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::LinuxInstallProfile { profile_id }
+            }
+            UiAction::LinuxStartProfile(profile_id) => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::LinuxStartInstance { profile_id }
+            }
+            UiAction::LinuxStopProfile(profile_id) => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::LinuxStopInstance { profile_id }
+            }
+            UiAction::LinuxOpenInTerminal(profile_id) => {
+                self.switch_tab(NavTab::Terminal);
+                self.terminal_ui.session_id = format!("linux-{profile_id}");
+                self.emit_sound(SoundCue::NavForward);
+                FrameOutcome::TermSpawn {
+                    session_id: self.terminal_ui.session_id.clone(),
+                    cols: self.terminal_ui.cols,
+                    rows: self.terminal_ui.rows,
+                    init_cmd: Some(format!(
+                        "chroot /data/adb/aura/linux/{profile_id} /bin/sh || ls -la /data/adb/aura/linux/{profile_id}"
+                    )),
+                }
+            }
+            UiAction::SentinelRefresh => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::SentinelRefresh
+            }
+            UiAction::SentinelToggleBypass => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::SentinelToggleBypass {
+                    enable: !self.security_hw_ui.bypass_enabled,
+                }
+            }
+            UiAction::SentinelApplyFirewall => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::SentinelApplyFirewall
+            }
+            UiAction::SentinelToggleUsbLockdown => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::SentinelToggleUsbLockdown {
+                    lock: !self.security_hw_ui.usb_lockdown_active,
+                }
+            }
+            UiAction::GhostRunScan => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::GhostScan
+            }
+            UiAction::SlotsRefresh => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::SlotsRefresh
+            }
+            UiAction::DnaRunExport => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::DnaExport
+            }
+            UiAction::SuperRunInspect => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::SuperInspect
+            }
+            UiAction::BlackboxRefresh => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::BlackboxRead
+            }
+            UiAction::RecoveryToolsRefresh => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::RecoveryToolsProbe
+            }
+            UiAction::AutomationReload => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::AutomationReload
+            }
         }
     }
 

@@ -2944,32 +2944,50 @@ fn render_recovery_and_seamless(
     y += super_h + 12.0 * dp;
 
     // 6. Wave 7 Recovery Superpowers (Broken-Screen Rescue, Medic Mode & Blackbox Flight Recorder)
+    let rtools = &app.recovery_tools_ui;
     let wave7_cards = [
         (
             "Broken-Screen Rescue (ARSK Live Mirror)",
             pal.support_info,
             [
-                "Stream : ~1.1 KB DisplayList @ 120 Hz / 70 FPS Recovery",
-                "Auth   : Paired Ed25519 key or loopback Bearer token",
-                "CLI    : aura rescue-stream status",
+                if rtools.rescue_stream_status.is_empty() {
+                    "Stream : Tap Probe below to verify ARSK mirror readiness".to_string()
+                } else {
+                    format!("Stream : {}", rtools.rescue_stream_status)
+                },
+                "Auth   : Paired Ed25519 key or loopback Bearer token".to_string(),
+                "CLI    : aura rescue-stream status".to_string(),
             ],
         ),
         (
             "Phone-to-Phone Medic Mode (USB-OTG Host)",
             pal.support_warning,
             [
-                "Flow   : Connect -> Diagnose -> Patch -> Flash & Verify",
-                "Guard  : PhysicalInputGate required before write/switch",
-                "CLI    : aura medic probe",
+                if rtools.medic_probe_status.is_empty() {
+                    "Host   : Tap Probe below to check /dev/bus/usb".to_string()
+                } else {
+                    format!("Host   : {}", rtools.medic_probe_status)
+                },
+                "Guard  : PhysicalInputGate required before write/switch".to_string(),
+                "CLI    : aura medic probe".to_string(),
             ],
         ),
         (
             "Blackbox Flight Recorder (Crash Timeline)",
             pal.support_error,
             [
-                "Sources  : pstore / last_kmsg + audit.jsonl correlation",
-                "Privacy  : Deterministic scrubber (IMEI/IP/MAC/Serial)",
-                "CLI      : aura blackbox timeline|export",
+                if rtools.blackbox_event_count > 0 {
+                    format!(
+                        "Events : {} scrubbed event(s) loaded",
+                        rtools.blackbox_event_count
+                    )
+                } else {
+                    "Sources: pstore / last_kmsg + audit.jsonl correlation".to_string()
+                },
+                rtools.blackbox_summary.first().cloned().unwrap_or_else(|| {
+                    "Privacy: Deterministic scrubber (IMEI/IP/MAC/Serial)".to_string()
+                }),
+                "CLI    : aura blackbox timeline|export".to_string(),
             ],
         ),
     ];
@@ -2992,7 +3010,7 @@ fn render_recovery_and_seamless(
                 alpha_scale(pal.text_primary, ss_alpha),
             );
             let mut ly = rect.y + 38.0 * dp;
-            for line in lines {
+            for line in &lines {
                 dl.draw_text(
                     &truncate_to_width(
                         line,
@@ -3010,6 +3028,48 @@ fn render_recovery_and_seamless(
             }
         }
         y += ch + 10.0 * dp;
+    }
+    if ss_alpha > 0.01 {
+        let bgap = (8.0 * dp).round();
+        let bw = ((cw - bgap) * 0.5).floor();
+        let bh = (38.0 * dp).round();
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, bw, bh),
+            if app.language == Language::De {
+                "Blackbox lesen"
+            } else {
+                "Read Blackbox"
+            },
+            CarbonIcon::Terminal,
+            alpha_scale(pal.interactive, ss_alpha),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::BlackboxRefresh,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + bw + bgap, y, bw, bh),
+            if app.language == Language::De {
+                "Recovery/Medic prüfen"
+            } else {
+                "Probe Recovery/Medic"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.button_secondary, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::RecoveryToolsRefresh,
+        );
+        y += bh + 12.0 * dp;
     }
     y += 14.0 * dp;
 
@@ -3057,50 +3117,137 @@ fn render_security_and_hardware(
     y = draw_capability_notice_banner(dl, app, x0, y, cw, pal, card_bg, dp, clip, ss_alpha);
     y += 8.0 * dp;
 
-    let cards: [(&str, Rgba, [&str; 2], Option<CapabilityId>); 4] = [
-        (
-            "Hardware Bypass-Charging",
-            pal.support_success,
-            [
-                "Nodes : input_suspend / charging_enabled / charge_control_limit",
-                "Modes : Manual | Smart Limit (80%/75%) | Auto Dock/Desktop",
-            ],
-            None,
+    let sec = &app.security_hw_ui;
+    if let Some(msg) = &sec.last_message
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 8.0 * dp;
+    }
+
+    let bypass_line = match &sec.bypass_node {
+        Some(n) => format!(
+            "Node  : {n} ({})",
+            if sec.bypass_enabled { "ON" } else { "OFF" }
         ),
-        (
-            "Second-0 Early-Boot Firewall",
-            pal.support_info,
-            [
-                "Backend  : nftables (iptables fallback) via post-fs-data.sh",
-                "VPN Slot : 0% used (WireGuard / VPN stays fully free)",
+        None if sec.live_probed => "Node  : UNSUPPORTED ON DEVICE (no sysfs bypass node)".into(),
+        None => "Node  : Tap Refresh to probe charging bypass sysfs".into(),
+    };
+    let fw_line = format!(
+        "State : {} · VPN Slot 0% used",
+        if sec.firewall_active {
+            "RULES APPLIED"
+        } else {
+            "STANDBY"
+        }
+    );
+    let usb_line = format!(
+        "State : {} (auto-disabled in Recovery)",
+        if sec.usb_lockdown_active {
+            "LOCKED"
+        } else {
+            "UNLOCKED"
+        }
+    );
+    let ghost_line = sec
+        .ghost_last_summary
+        .clone()
+        .unwrap_or_else(|| "Tap Scan to audit /proc/self/mountinfo via aurad".into());
+
+    struct SecCard<'a> {
+        title: &'a str,
+        accent: Rgba,
+        lines: [String; 2],
+        cap: Option<CapabilityId>,
+        btn: Option<(&'a str, UiAction)>,
+    }
+    let cards = [
+        SecCard {
+            title: "Hardware Bypass-Charging",
+            accent: pal.support_success,
+            lines: [
+                bypass_line,
+                "Modes : Manual | Smart Limit (80%/75%) | Auto Dock/Desktop".into(),
             ],
-            Some(CapabilityId::EarlyBootFirewall),
-        ),
-        (
-            "USB Port Lockdown (Juice-Jacking Guard)",
-            pal.support_warning,
-            [
-                "Behavior  : Cuts USB data lines while locked; PD/QC keeps charging",
-                "Exemption : Automatically disabled inside Custom Recovery",
+            cap: None,
+            btn: Some((
+                if sec.bypass_enabled {
+                    "Bypass: ON"
+                } else {
+                    "Toggle Bypass"
+                },
+                UiAction::SentinelToggleBypass,
+            )),
+        },
+        SecCard {
+            title: "Second-0 Early-Boot Firewall",
+            accent: pal.support_info,
+            lines: ["Backend  : nftables (iptables fallback)".into(), fw_line],
+            cap: Some(CapabilityId::EarlyBootFirewall),
+            btn: Some(("Apply Firewall", UiAction::SentinelApplyFirewall)),
+        },
+        SecCard {
+            title: "USB Port Lockdown (Juice-Jacking Guard)",
+            accent: pal.support_warning,
+            lines: [
+                usb_line,
+                "Behavior : Cuts USB data lines while locked; PD/QC charges".into(),
             ],
-            None,
-        ),
-        (
-            "Hardware Duress Boot (Stealth Clean Slot)",
-            pal.support_error,
-            [
-                "Action : Secret key combo boots clean Slot A; hides work/LUKS2",
-                "Guard  : Requires PhysicalInputGate confirmation + audit log",
+            cap: None,
+            btn: Some((
+                if sec.usb_lockdown_active {
+                    "Unlock USB"
+                } else {
+                    "Lock USB"
+                },
+                UiAction::SentinelToggleUsbLockdown,
+            )),
+        },
+        SecCard {
+            title: "AURA Ghost Namespace Audit",
+            accent: pal.link_primary,
+            lines: [ghost_line, format!("Findings : {}", sec.ghost_leak_count)],
+            cap: None,
+            btn: Some(("Run Ghost Scan", UiAction::GhostRunScan)),
+        },
+        SecCard {
+            title: "Hardware Duress Boot (Stealth Clean Slot)",
+            accent: pal.support_error,
+            lines: [
+                "Action : Secret key combo boots clean Slot A; hides work/LUKS2".into(),
+                "Guard  : Requires PhysicalInputGate confirmation + audit log".into(),
             ],
-            Some(CapabilityId::HardwareDuressBoot),
-        ),
+            cap: Some(CapabilityId::HardwareDuressBoot),
+            btn: None,
+        },
     ];
 
-    for (title, accent, lines, maybe_cap) in cards {
+    for SecCard {
+        title,
+        accent,
+        lines,
+        cap: maybe_cap,
+        btn: action_btn,
+    } in cards
+    {
         let disabled_badge = maybe_cap.and_then(|c| app.capability_availability(c).badge());
         let is_disabled = disabled_badge.is_some();
+        let has_btn = !is_disabled && action_btn.is_some();
         let ch = if is_disabled {
             (108.0 * dp).round()
+        } else if has_btn {
+            (126.0 * dp).round()
         } else {
             (92.0 * dp).round()
         };
@@ -3182,7 +3329,7 @@ fn render_security_and_hardware(
                 );
             }
             let mut ly = rect.y + 38.0 * dp;
-            for line in lines {
+            for line in &lines {
                 dl.draw_text(
                     &truncate_to_width(
                         line,
@@ -3204,6 +3351,27 @@ fn render_security_and_hardware(
                     ),
                 );
                 ly += 19.0 * dp;
+            }
+            if has_btn && let Some((btn_lbl, act)) = action_btn {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(
+                        rect.x + 14.0 * dp,
+                        rect.y + 82.0 * dp,
+                        (cw - 28.0 * dp).min(240.0 * dp),
+                        (32.0 * dp).round(),
+                    ),
+                    btn_lbl,
+                    CarbonIcon::Shield,
+                    alpha_scale(pal.button_secondary, ss_alpha),
+                    alpha_scale(pal.layer_hover, ss_alpha),
+                    alpha_scale(pal.text_on_color, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    act,
+                );
             }
             if let (Some(cap_id), Some(badge)) = (maybe_cap, disabled_badge)
                 && let Some(reason) = app.capability_availability(cap_id).reason(app.language)
@@ -3232,6 +3400,28 @@ fn render_security_and_hardware(
             }
         }
         y += ch + 10.0 * dp;
+    }
+
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, (cw).min(220.0 * dp), (36.0 * dp).round()),
+            if app.language == Language::De {
+                "Sensoren neu prüfen"
+            } else {
+                "Refresh Probes"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.interactive, ss_alpha),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::SentinelRefresh,
+        );
+        y += (46.0 * dp).round();
     }
 
     y += 14.0 * dp;
@@ -3591,139 +3781,379 @@ fn render_files(
         );
     }
 
-    let worlds = [
-        (
-            "1. User & Android",
-            "user:// · android:// (FUSE bypass + setns)",
-        ),
-        (
-            "2. System & Super",
-            "system:// · super:// · archive:// (RO safe lock)",
-        ),
-        (
-            "3. AURA Linux",
-            "linux:// (live/offline rootfs + /aura/shared)",
-        ),
-        (
-            "4. External USB / SD",
-            "usb:// (exFAT · EXT4 · Btrfs · NTFS)",
-        ),
-        (
-            "5. Remote & 1-Tap",
-            "sftp:// · smb:// · webdav:// · aura-peer://",
-        ),
-    ];
-    for (idx, (title, sub)) in worlds.iter().enumerate() {
-        let locked_world = idx == 1 && !raw_write_av.is_available();
-        let h = if locked_world {
-            (72.0 * dp).round()
-        } else {
-            (64.0 * dp).round()
-        };
-        let rect = Rect::new(x0, y, cw, h);
-        if ss_alpha > 0.01 && is_visible(rect, clip) {
+    let fui = &app.files_ui;
+    if let Some(err) = &fui.last_error
+        && ss_alpha > 0.01
+    {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            err,
+            pal.support_warning,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 8.0 * dp;
+    }
+
+    // 5-World interactive selector bar (User | Android | System | Linux | Remote)
+    let wgap = (2.0 * dp).round();
+    let ww = ((cw - wgap * 4.0) / 5.0).floor();
+    let wh = (30.0 * dp).round();
+    for (idx, world) in crate::files_ui::FilesWorld::ALL.iter().enumerate() {
+        let wr = Rect::new(x0 + idx as f32 * (ww + wgap), y, ww, wh);
+        if ss_alpha > 0.01 && is_visible(wr, clip) {
+            let active = fui.active_world == *world;
             dl.fill_rect(
-                rect,
+                wr,
                 alpha_scale(
-                    if locked_world {
-                        pal.surface_disabled
+                    if active {
+                        pal.interactive
                     } else {
-                        card_bg
+                        pal.layer_02
                     },
                     ss_alpha,
                 ),
             );
-            dl.stroke_rect(
-                rect,
-                1.0,
-                alpha_scale(
-                    if locked_world {
-                        pal.border_disabled
-                    } else {
-                        pal.border_subtle
-                    },
-                    ss_alpha,
-                ),
-            );
-            dl.fill_rect(
-                Rect::new(rect.x, rect.y, (3.0 * dp).round(), rect.h),
-                alpha_scale(
-                    if locked_world {
-                        pal.text_disabled
-                    } else {
-                        pal.link_primary
-                    },
-                    ss_alpha,
-                ),
-            );
+            let lbl = world.label();
+            let lw = measure_text(lbl, FontFace::PlexMonoRegular, (10.0 * dp).round());
             dl.draw_text(
-                title,
-                rect.x + 14.0 * dp,
-                rect.y + 12.0 * dp,
-                FontFace::PlexSansMedium,
-                (13.0 * dp).round(),
-                alpha_scale(
-                    if locked_world {
-                        pal.text_disabled
-                    } else {
-                        pal.text_primary
-                    },
-                    ss_alpha,
-                ),
-            );
-            dl.draw_text(
-                &truncate_to_width(
-                    sub,
-                    FontFace::PlexMonoRegular,
-                    (10.0 * dp).round(),
-                    cw - 28.0 * dp,
-                ),
-                rect.x + 14.0 * dp,
-                rect.y + 36.0 * dp,
+                lbl,
+                wr.x + ((wr.w - lw) * 0.5).max(4.0),
+                wr.y + 9.0 * dp,
                 FontFace::PlexMonoRegular,
                 (10.0 * dp).round(),
                 alpha_scale(
-                    if locked_world {
-                        pal.text_disabled
+                    if active {
+                        pal.text_on_color
                     } else {
                         pal.text_secondary
                     },
                     ss_alpha,
                 ),
             );
-            if locked_world && let Some(badge) = raw_write_av.badge() {
-                let (bbg, bfg) = capability_badge_colors(badge, pal);
-                let bw =
-                    (measure_text(badge.label(), FontFace::PlexMonoRegular, (9.5 * dp).round())
-                        + 14.0 * dp)
-                        .max(78.0 * dp);
-                draw_carbon_tag(
-                    dl,
-                    Rect::new(
-                        rect.x + rect.w - bw - 12.0 * dp,
-                        rect.y + 10.0 * dp,
-                        bw,
-                        (20.0 * dp).round(),
+            hits.push((clip_rect(wr, clip), UiAction::FilesSelectWorld(*world)));
+        }
+    }
+    y += wh + 8.0 * dp;
+
+    // Toolbar: Up | Sync | 1-Tap Server toggle
+    let tbgap = (6.0 * dp).round();
+    let tbw = ((cw - tbgap * 2.0) / 3.0).floor();
+    let tbh = (32.0 * dp).round();
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, tbw, tbh),
+            "↑ Up",
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesGoUp,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + tbw + tbgap, y, tbw, tbh),
+            if app.language == Language::De {
+                "Laden"
+            } else {
+                "Sync"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.button_secondary, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesRefresh,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + (tbw + tbgap) * 2.0, y, tbw, tbh),
+            if fui.one_tap_server_running {
+                "1-Tap: ON"
+            } else {
+                "1-Tap: OFF"
+            },
+            CarbonIcon::Shield,
+            alpha_scale(
+                if fui.one_tap_server_running {
+                    pal.support_success
+                } else {
+                    pal.layer_02
+                },
+                ss_alpha,
+            ),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(
+                if fui.one_tap_server_running {
+                    pal.text_on_color
+                } else {
+                    pal.text_primary
+                },
+                ss_alpha,
+            ),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesToggleOneTapServer,
+        );
+    }
+    y += tbh + 6.0 * dp;
+
+    // Breadcrumb & 1-Tap address strip
+    let crumb_h = (28.0 * dp).round();
+    let crumb_r = Rect::new(x0, y, cw, crumb_h);
+    if ss_alpha > 0.01 && is_visible(crumb_r, clip) {
+        dl.fill_rect(crumb_r, alpha_scale(pal.layer_01, ss_alpha));
+        dl.stroke_rect(crumb_r, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+        let txt = if let Some(addr) = &fui.one_tap_server_addr {
+            format!("{} · HTTP {addr}", fui.current_uri)
+        } else {
+            fui.current_uri.clone()
+        };
+        dl.draw_text(
+            &truncate_to_width(
+                &txt,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                cw - 20.0 * dp,
+            ),
+            crumb_r.x + 10.0 * dp,
+            crumb_r.y + 8.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.0 * dp).round(),
+            alpha_scale(pal.link_primary, ss_alpha),
+        );
+    }
+    y += crumb_h + 6.0 * dp;
+
+    // Inline preview / container inspector drawer
+    if let Some(prev) = &fui.preview {
+        let lines_to_show = prev
+            .container_entries
+            .iter()
+            .chain(prev.text_lines.iter())
+            .take(12)
+            .collect::<Vec<_>>();
+        let ph = (74.0 * dp + (lines_to_show.len() as f32) * 15.0 * dp).round();
+        let pr = Rect::new(x0, y, cw, ph);
+        if ss_alpha > 0.01 && is_visible(pr, clip) {
+            dl.fill_rect(pr, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(pr, 1.0, alpha_scale(pal.link_primary, ss_alpha));
+            dl.fill_rect(
+                Rect::new(pr.x, pr.y, (3.0 * dp).round(), pr.h),
+                alpha_scale(pal.link_primary, ss_alpha),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &format!("{} · {} B · {}", prev.viewer_kind, prev.byte_len, prev.uri),
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    cw - 104.0 * dp,
+                ),
+                pr.x + 12.0 * dp,
+                pr.y + 10.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(
+                    pr.x + pr.w - 84.0 * dp,
+                    pr.y + 6.0 * dp,
+                    74.0 * dp,
+                    24.0 * dp,
+                ),
+                "Close",
+                CarbonIcon::Exit,
+                alpha_scale(pal.layer_02, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_primary, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::FilesClosePreview,
+            );
+            let mut ly = pr.y + 36.0 * dp;
+            for line in lines_to_show {
+                dl.draw_text(
+                    &truncate_to_width(
+                        line,
+                        FontFace::PlexMonoRegular,
+                        (9.5 * dp).round(),
+                        cw - 24.0 * dp,
                     ),
-                    badge.label(),
-                    alpha_scale(bbg, ss_alpha),
-                    alpha_scale(bfg, ss_alpha),
-                    dp,
+                    pr.x + 12.0 * dp,
+                    ly,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
                 );
-                hits.push((
-                    clip_rect(rect, clip),
-                    UiAction::DisabledCapabilityTap {
-                        capability: CapabilityId::RawBlockWriteAndErofsRw,
-                        control_label: if app.language == Language::De {
-                            "EROFS Direct-RW / Block-Write".into()
-                        } else {
-                            "EROFS Direct RW / Block Write".into()
-                        },
-                    },
-                ));
+                ly += 15.0 * dp;
             }
         }
-        y += h + 8.0 * dp;
+        y += ph + 8.0 * dp;
+    }
+
+    // Live directory entries
+    if fui.entries.is_empty() {
+        let msg = if !fui.live_loaded {
+            "Tap Sync to load live entries from aurad (LinuxVfsProvider)."
+        } else {
+            "Empty directory or remote world — select another storage world."
+        };
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            msg,
+            pal.support_info,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 8.0 * dp;
+    } else {
+        let rh = (44.0 * dp).round();
+        for (idx, entry) in fui.entries.iter().take(36).enumerate() {
+            let rr = Rect::new(x0, y, cw, rh);
+            if ss_alpha > 0.01 && is_visible(rr, clip) {
+                let selected = fui.selected_idx == Some(idx);
+                dl.fill_rect(
+                    rr,
+                    alpha_scale(
+                        if selected {
+                            pal.layer_selected
+                        } else {
+                            card_bg
+                        },
+                        ss_alpha,
+                    ),
+                );
+                dl.stroke_rect(rr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                dl.fill_rect(
+                    Rect::new(rr.x, rr.y, (3.0 * dp).round(), rr.h),
+                    alpha_scale(
+                        if entry.is_dir {
+                            pal.link_primary
+                        } else {
+                            pal.border_subtle
+                        },
+                        ss_alpha,
+                    ),
+                );
+                let title = if entry.is_dir {
+                    format!("{}/", entry.name)
+                } else {
+                    entry.name.clone()
+                };
+                dl.draw_text(
+                    &truncate_to_width(
+                        &title,
+                        FontFace::PlexSansMedium,
+                        (12.0 * dp).round(),
+                        cw - 120.0 * dp,
+                    ),
+                    rr.x + 12.0 * dp,
+                    rr.y + 8.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (12.0 * dp).round(),
+                    alpha_scale(pal.text_primary, ss_alpha),
+                );
+                let meta = format!(
+                    "{} · {} B{}",
+                    entry.mode_octal,
+                    entry.size_bytes,
+                    entry
+                        .selinux_ctx
+                        .as_deref()
+                        .map(|c| format!(" · {c}"))
+                        .unwrap_or_default()
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &meta,
+                        FontFace::PlexMonoRegular,
+                        (9.5 * dp).round(),
+                        cw - 24.0 * dp,
+                    ),
+                    rr.x + 12.0 * dp,
+                    rr.y + 26.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
+                );
+                hits.push((clip_rect(rr, clip), UiAction::FilesOpenEntry(idx)));
+            }
+            y += rh + 2.0 * dp;
+        }
+        y += 6.0 * dp;
+    }
+
+    // File Action row (Copy | Paste | Delete)
+    if ss_alpha > 0.01 {
+        let abw = ((cw - tbgap * 2.0) / 3.0).floor();
+        let abh = (32.0 * dp).round();
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, abw, abh),
+            "Copy",
+            CarbonIcon::Folder,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesCopySelected,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + abw + tbgap, y, abw, abh),
+            "Paste",
+            CarbonIcon::ArrowRight,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesPaste,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0 + (abw + tbgap) * 2.0, y, abw, abh),
+            "Delete",
+            CarbonIcon::Exit,
+            alpha_scale(pal.button_danger, ss_alpha),
+            alpha_scale(ibm::RED_50, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::FilesDeleteSelected,
+        );
+        y += abh + 8.0 * dp;
     }
 
     if let CapabilityAvailability::Unavailable { badge, .. } = raw_write_av {
@@ -4466,15 +4896,63 @@ fn render_linux(
     y = draw_capability_notice_banner(dl, app, x0, y, cw, pal, card_bg, dp, clip, ss_alpha);
     y += 8.0 * dp;
 
-    // Capability matrix summary card
-    let mh = (144.0 * dp).round();
+    let lui = &app.linux_ui;
+    if !lui.status_detail.is_empty() && ss_alpha > 0.01 {
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            &lui.status_detail,
+            pal.link_primary,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+        y += 8.0 * dp;
+    }
+
+    // Top Probe button
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, cw.min(220.0 * dp), (36.0 * dp).round()),
+            if app.language == Language::De {
+                "Kernel prüfen (Probe)"
+            } else {
+                "Probe Host Kernel"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.interactive, ss_alpha),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::LinuxRunProbe,
+        );
+        y += (44.0 * dp).round();
+    }
+
+    // Live capability matrix summary card
+    let probe_count = lui.probe_rows.len().max(1);
+    let mh = (48.0 * dp + (probe_count as f32) * 19.0 * dp).round();
     let mrect = Rect::new(x0, y, cw, mh);
     if ss_alpha > 0.01 && is_visible(mrect, clip) {
         dl.fill_rect(mrect, alpha_scale(card_bg, ss_alpha));
         dl.stroke_rect(mrect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
         dl.fill_rect(
             Rect::new(mrect.x, mrect.y, (3.0 * dp).round(), mrect.h),
-            alpha_scale(pal.support_success, ss_alpha),
+            alpha_scale(
+                if lui.probed {
+                    pal.support_success
+                } else {
+                    pal.border_subtle
+                },
+                ss_alpha,
+            ),
         );
         dl.draw_text(
             "Pre-Flight Kernel Capability Matrix",
@@ -4484,76 +4962,192 @@ fn render_linux(
             (14.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
         );
-        let rows = [
-            "Core Linux / Namespaces : SUPPORTED (unshare PID/MNT/UTS/IPC)",
-            "PID-1 systemd / cgroup2 : SUPPORTED (OpenRC fallback ready)",
-            "Wayland DRM / Adreno    : PARTIAL (SHM / Turnip probe)",
-            "Docker OverlayFS        : SUPPORTED (veth + bridge check)",
-            "Native KVM              : PROBED (/dev/kvm optional)",
-        ];
         let mut ly = mrect.y + 38.0 * dp;
-        for row in rows {
+        if lui.probe_rows.is_empty() {
             dl.draw_text(
-                &truncate_to_width(
-                    row,
-                    FontFace::PlexMonoRegular,
-                    (10.0 * dp).round(),
-                    cw - 28.0 * dp,
-                ),
+                "Tap Probe Host Kernel to inspect /proc/config.gz & /dev nodes.",
                 mrect.x + 14.0 * dp,
                 ly,
                 FontFace::PlexMonoRegular,
                 (10.0 * dp).round(),
                 alpha_scale(pal.text_secondary, ss_alpha),
             );
-            ly += 19.0 * dp;
+        } else {
+            for row in &lui.probe_rows {
+                let line = format!("{} : {} ({})", row.label, row.status, row.detail);
+                dl.draw_text(
+                    &truncate_to_width(
+                        &line,
+                        FontFace::PlexMonoRegular,
+                        (9.5 * dp).round(),
+                        cw - 28.0 * dp,
+                    ),
+                    mrect.x + 14.0 * dp,
+                    ly,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
+                );
+                ly += 19.0 * dp;
+            }
         }
     }
     y += mh + 10.0 * dp;
 
-    // Signed distro profiles & 3 Native Modes
-    let ph = (132.0 * dp).round();
-    let prect = Rect::new(x0, y, cw, ph);
-    if ss_alpha > 0.01 && is_visible(prect, clip) {
-        dl.fill_rect(prect, alpha_scale(card_bg, ss_alpha));
-        dl.stroke_rect(prect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
-        dl.fill_rect(
-            Rect::new(prect.x, prect.y, (3.0 * dp).round(), prect.h),
-            alpha_scale(pal.link_primary, ss_alpha),
-        );
-        dl.draw_text(
-            "Signed Profiles & AURA-in-Linux Bridge",
-            prect.x + 14.0 * dp,
-            prect.y + 12.0 * dp,
-            FontFace::PlexSansMedium,
-            (14.0 * dp).round(),
-            alpha_scale(pal.text_primary, ss_alpha),
-        );
-        let rows = [
-            "Profiles : Debian 13 · Arch+Sway · Alpine · NixOS",
-            "Modes    : Side-by-Side | Seamless Soft-Boot | Cold-Boot",
-            "Bridge   : Disabled | ReadOnly | RecoveryControl",
-            "CLI      : aura linux probe|profiles|sysfs",
-        ];
-        let mut ly = prect.y + 40.0 * dp;
-        for row in rows {
-            dl.draw_text(
-                &truncate_to_width(
-                    row,
+    // Interactive Linux distro profile list
+    if !lui.profiles.is_empty() {
+        for (idx, prof) in lui.profiles.iter().enumerate() {
+            let ph = (52.0 * dp).round();
+            let pr = Rect::new(x0, y, cw, ph);
+            if ss_alpha > 0.01 && is_visible(pr, clip) {
+                let sel = idx == lui.selected_profile_idx;
+                dl.fill_rect(
+                    pr,
+                    alpha_scale(if sel { pal.layer_selected } else { card_bg }, ss_alpha),
+                );
+                dl.stroke_rect(pr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                dl.fill_rect(
+                    Rect::new(pr.x, pr.y, (3.0 * dp).round(), pr.h),
+                    alpha_scale(
+                        if prof.running {
+                            pal.support_success
+                        } else if prof.installed {
+                            pal.link_primary
+                        } else {
+                            pal.border_subtle
+                        },
+                        ss_alpha,
+                    ),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &prof.name,
+                        FontFace::PlexSansMedium,
+                        (12.5 * dp).round(),
+                        cw - 110.0 * dp,
+                    ),
+                    pr.x + 12.0 * dp,
+                    pr.y + 9.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (12.5 * dp).round(),
+                    alpha_scale(pal.text_primary, ss_alpha),
+                );
+                dl.draw_text(
+                    &format!(
+                        "{} · {} · {} MB min",
+                        prof.arch, prof.init_system, prof.min_storage_mb
+                    ),
+                    pr.x + 12.0 * dp,
+                    pr.y + 30.0 * dp,
                     FontFace::PlexMonoRegular,
-                    (10.0 * dp).round(),
-                    cw - 28.0 * dp,
-                ),
-                prect.x + 14.0 * dp,
-                ly,
-                FontFace::PlexMonoRegular,
-                (10.0 * dp).round(),
-                alpha_scale(pal.text_secondary, ss_alpha),
+                    (9.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
+                );
+                let tag = if prof.running {
+                    "RUNNING"
+                } else if prof.installed {
+                    "INSTALLED"
+                } else {
+                    "REMOTE"
+                };
+                draw_carbon_tag(
+                    dl,
+                    Rect::new(
+                        pr.x + pr.w - 86.0 * dp,
+                        pr.y + 15.0 * dp,
+                        74.0 * dp,
+                        20.0 * dp,
+                    ),
+                    tag,
+                    alpha_scale(
+                        if prof.running {
+                            pal.support_success
+                        } else {
+                            pal.layer_02
+                        },
+                        ss_alpha,
+                    ),
+                    alpha_scale(
+                        if prof.running {
+                            pal.text_on_color
+                        } else {
+                            pal.text_secondary
+                        },
+                        ss_alpha,
+                    ),
+                    dp,
+                );
+                hits.push((clip_rect(pr, clip), UiAction::LinuxSelectProfile(idx)));
+            }
+            y += ph + 4.0 * dp;
+        }
+        if let Some(sel_prof) = lui.selected_profile()
+            && ss_alpha > 0.01
+        {
+            y += 6.0 * dp;
+            let bgap = (6.0 * dp).round();
+            let bw = ((cw - bgap * 2.0) / 3.0).floor();
+            let bh = (36.0 * dp).round();
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0, y, bw, bh),
+                if sel_prof.installed {
+                    "Re-Install"
+                } else {
+                    "Install"
+                },
+                CarbonIcon::ArrowRight,
+                alpha_scale(pal.interactive, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::LinuxInstallProfile(sel_prof.id.clone()),
             );
-            ly += 20.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + bw + bgap, y, bw, bh),
+                if sel_prof.running { "Stop" } else { "Start" },
+                CarbonIcon::Power,
+                alpha_scale(
+                    if sel_prof.running {
+                        pal.button_danger
+                    } else {
+                        pal.support_success
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                if sel_prof.running {
+                    UiAction::LinuxStopProfile(sel_prof.id.clone())
+                } else {
+                    UiAction::LinuxStartProfile(sel_prof.id.clone())
+                },
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + (bw + bgap) * 2.0, y, bw, bh),
+                "Terminal",
+                CarbonIcon::Terminal,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::LinuxOpenInTerminal(sel_prof.id.clone()),
+            );
+            y += bh + 10.0 * dp;
         }
     }
-    y += ph + 12.0 * dp;
 
     // 3 Native Execution Stages (Stage 1 always active; Stage 2 TEMP ROOT; Stage 3 LOCKED BL)
     let stages: [(CapabilityId, &str, &str); 3] = [
@@ -4719,7 +5313,7 @@ fn render_terminal(
     scroll_y: f32,
     clip: (f32, f32),
     ss: f32,
-    _hits: &mut Vec<(Rect, UiAction)>,
+    hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
     let m = app.metrics;
     let dp = m.dp;
@@ -4730,6 +5324,7 @@ fn render_terminal(
     let ss_alpha = (1.0 - ss * 0.92).clamp(0.0, 1.0);
     let mut y = vp.y + pad - scroll_y;
     let card_bg = card_surface(pal, app);
+    let tui = &app.terminal_ui;
 
     y = draw_page_header(
         dl,
@@ -4745,113 +5340,215 @@ fn render_terminal(
     );
     y += 8.0 * dp;
 
-    // Privilege profile banner
+    // Privilege profile & session status banner
     let bar_h = (34.0 * dp).round();
     let bar = Rect::new(x0, y, cw, bar_h);
     if ss_alpha > 0.01 && is_visible(bar, clip) {
         let is_rec = app.root_schema.context == ExecutionContext::CustomRecovery;
-        let accent = if is_rec {
+        let accent = if !tui.active || is_rec {
             pal.support_warning
         } else {
-            pal.support_info
+            pal.support_success
         };
         dl.fill_rect(bar, alpha_scale(pal.layer_02, ss_alpha));
         dl.fill_rect(
             Rect::new(bar.x, bar.y, (3.0 * dp).round(), bar.h),
             alpha_scale(accent, ss_alpha),
         );
+        let status_txt = if tui.alive {
+            format!("{} · {} · LIVE PTY", tui.session_id, tui.profile_label)
+        } else if let Some(err) = &tui.last_error {
+            format!("OFFLINE · {err}")
+        } else {
+            "NO ACTIVE PTY · TAP START PTY".into()
+        };
         dl.draw_text(
-            if is_rec {
-                "RECOVERY SHELL · FBE-SAFE"
-            } else {
-                "CONTAINER USER · ISOLATED PID/MNT NS"
-            },
+            &truncate_to_width(
+                &status_txt,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                cw - 24.0 * dp,
+            ),
             bar.x + 12.0 * dp,
             bar.y + 10.0 * dp,
             FontFace::PlexMonoRegular,
-            (10.5 * dp).round(),
+            (10.0 * dp).round(),
             alpha_scale(accent, ss_alpha),
         );
     }
     y += bar_h + 6.0 * dp;
 
-    // Terminal viewport
-    let term_h = (220.0 * dp).round();
+    // Terminal viewport rendered via OP_DRAW_TERMINAL_GRID (0x0C)
+    let term_h = (252.0 * dp).round();
     let term_rect = Rect::new(x0, y, cw, term_h);
     if ss_alpha > 0.01 && is_visible(term_rect, clip) {
         dl.fill_rect(term_rect, alpha_scale(ibm::GRAY_100, ss_alpha));
         dl.stroke_rect(term_rect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
-        let lines = [
-            (
-                "aura@android:~$ ",
-                "aura slot status --brief",
-                ibm::GREEN_40,
-            ),
-            ("", "slot=_a · vab=none · root=active", ibm::GRAY_30),
-            ("aura@android:~$ ", "aura super inspect", ibm::GREEN_40),
-            (
-                "",
-                "liblp v10.2 · 6 logical partitions · EROFS guard ON",
-                ibm::BLUE_40,
-            ),
-            ("aura@android:~$ ", "aura seamless status", ibm::GREEN_40),
-            (
-                "",
-                "tier=PATH_A · strict_mode=off · audit=synced",
-                ibm::BLUE_40,
-            ),
-            ("aura@android:~$ ", "_", ibm::GRAY_10),
-        ];
-        let mut ly = term_rect.y + 14.0 * dp;
-        for (prompt, body, color) in lines {
-            if !prompt.is_empty() {
-                dl.draw_text(
-                    prompt,
-                    term_rect.x + 12.0 * dp,
-                    ly,
-                    FontFace::PlexMonoRegular,
-                    (11.0 * dp).round(),
-                    alpha_scale(ibm::CYAN_40, ss_alpha),
-                );
-            }
+        if tui.grid_rows.is_empty() {
+            let empty_msg = if tui.alive {
+                "PTY connected — waiting for shell output (tap `id` or `ls` below)."
+            } else {
+                "No live /dev/ptmx session — tap Start PTY below."
+            };
             dl.draw_text(
                 &truncate_to_width(
-                    body,
+                    empty_msg,
                     FontFace::PlexMonoRegular,
-                    (11.0 * dp).round(),
-                    cw - 140.0 * dp,
+                    (10.5 * dp).round(),
+                    cw - 24.0 * dp,
                 ),
-                term_rect.x + (if prompt.is_empty() { 12.0 } else { 126.0 }) * dp,
-                ly,
+                term_rect.x + 12.0 * dp,
+                term_rect.y + 16.0 * dp,
                 FontFace::PlexMonoRegular,
-                (11.0 * dp).round(),
-                alpha_scale(color, ss_alpha),
+                (10.5 * dp).round(),
+                alpha_scale(ibm::GRAY_30, ss_alpha),
             );
-            ly += 24.0 * dp;
+        } else {
+            let rows_encoded: Vec<(u16, Vec<crate::display_list::TerminalGridSpan<'_>>)> = tui
+                .grid_rows
+                .iter()
+                .map(|r| {
+                    let spans = r
+                        .spans
+                        .iter()
+                        .map(|sp| crate::display_list::TerminalGridSpan {
+                            col_start: sp.col_start,
+                            fg: Rgba::rgb(sp.fg_rgb[0], sp.fg_rgb[1], sp.fg_rgb[2]),
+                            bg: Rgba::rgb(sp.bg_rgb[0], sp.bg_rgb[1], sp.bg_rgb[2]),
+                            flags: u8::from(sp.bold) | (u8::from(sp.underline) << 1),
+                            text: &sp.text,
+                        })
+                        .collect();
+                    (r.row, spans)
+                })
+                .collect();
+            let payload = crate::display_list::encode_terminal_grid_rows(&rows_encoded);
+            let cell_w = ((cw - 16.0 * dp) / tui.cols.max(20) as f32).max(5.0 * dp);
+            let cell_h = ((term_h - 16.0 * dp) / tui.rows.max(8) as f32).max(11.0 * dp);
+            dl.draw_terminal_grid(
+                term_rect.x + 8.0 * dp,
+                term_rect.y + 8.0 * dp,
+                cell_w,
+                cell_h,
+                &payload,
+            );
         }
     }
     y += term_h + 6.0 * dp;
 
-    // Extra-keys bar
-    let keys = ["ESC", "TAB", "CTRL", "ALT", "←", "↓", "↑", "→", "|", "/"];
+    // Clickable Extra-keys bar
+    let keys = [
+        "ESC", "TAB", "CTRL", "ALT", "←", "↓", "↑", "→", "|", "/", "↵",
+    ];
     let kw = (cw / keys.len() as f32).floor();
-    let kh = (32.0 * dp).round();
+    let kh = (34.0 * dp).round();
     for (idx, k) in keys.iter().enumerate() {
         let kr = Rect::new(x0 + idx as f32 * kw, y, kw - 2.0 * dp, kh);
         if ss_alpha > 0.01 && is_visible(kr, clip) {
-            dl.fill_rect(kr, alpha_scale(card_bg, ss_alpha));
+            let latched = (*k == "CTRL" && tui.ctrl_latched) || (*k == "ALT" && tui.alt_latched);
+            dl.fill_rect(
+                kr,
+                alpha_scale(if latched { pal.interactive } else { card_bg }, ss_alpha),
+            );
             dl.stroke_rect(kr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
             dl.draw_text(
                 k,
-                kr.x + 6.0 * dp,
-                kr.y + 9.0 * dp,
+                kr.x + 4.0 * dp,
+                kr.y + 10.0 * dp,
                 FontFace::PlexMonoRegular,
-                (10.0 * dp).round(),
-                alpha_scale(pal.text_primary, ss_alpha),
+                (9.5 * dp).round(),
+                alpha_scale(
+                    if latched {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
             );
+            let act = match *k {
+                "CTRL" => UiAction::TermToggleCtrl,
+                "ALT" => UiAction::TermToggleAlt,
+                other => UiAction::TermExtraKey(other.into()),
+            };
+            hits.push((clip_rect(kr, clip), act));
         }
     }
-    y += kh + 10.0 * dp;
+    y += kh + 8.0 * dp;
+
+    // Quick-command & session control bar
+    if ss_alpha > 0.01 {
+        let bgap = (6.0 * dp).round();
+        let bw = ((cw - bgap * 3.0) / 4.0).floor();
+        let bh = (34.0 * dp).round();
+        let btns = [
+            (
+                if tui.alive { "id" } else { "Start PTY" },
+                if tui.alive {
+                    UiAction::TermQuickCmd("id".into())
+                } else {
+                    UiAction::TermSpawnOrAttach
+                },
+            ),
+            ("ls -la", UiAction::TermQuickCmd("ls -la".into())),
+            ("clear", UiAction::TermQuickCmd("clear".into())),
+            (
+                if tui.ime_open { "IME: ON" } else { "Keyboard" },
+                UiAction::TermToggleIme,
+            ),
+        ];
+        for (i, (lbl, act)) in btns.into_iter().enumerate() {
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + i as f32 * (bw + bgap), y, bw, bh),
+                lbl,
+                CarbonIcon::Terminal,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                act,
+            );
+        }
+        y += bh + 6.0 * dp;
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, cw.min(180.0 * dp), (32.0 * dp).round()),
+            "Restart PTY",
+            CarbonIcon::Rotate,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::TermSpawnOrAttach,
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(
+                x0 + cw.min(180.0 * dp) + bgap,
+                y,
+                cw.min(130.0 * dp),
+                (32.0 * dp).round(),
+            ),
+            "Kill PTY",
+            CarbonIcon::Exit,
+            alpha_scale(pal.button_danger, ss_alpha),
+            alpha_scale(ibm::RED_50, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::TermKill,
+        );
+        y += (42.0 * dp).round();
+    }
 
     // Rich-Blocks & CLI summary card
     let ch = (96.0 * dp).round();
@@ -4979,7 +5676,8 @@ fn render_slots_and_storage(
 
     // DNA & Time Machine card (highlighted when subtab == 1)
     if app.slots_subtab == 1 {
-        let dna_h = (138.0 * dp).round();
+        let sui = &app.slots_ui;
+        let dna_h = (196.0 * dp).round();
         let dna_rect = Rect::new(x0, y, cw, dna_h);
         if ss_alpha > 0.01 && is_visible(dna_rect, clip) {
             dl.fill_rect(dna_rect, alpha_scale(card_bg, ss_alpha));
@@ -4997,17 +5695,21 @@ fn render_slots_and_storage(
                 alpha_scale(pal.text_primary, ss_alpha),
             );
             let lines = [
-                "Lockfile  : aura-state.lock.toml (Modules, KMI, Settings)",
-                "Diff      : Added, removed & updated module SHA-256",
-                "Rollback  : Atomic restore plan across settings & modules",
-                "Migration : Compact AURA-DNA1:<hex> QR code payload",
-                "CLI       : aura dna export | aura dna qr",
+                sui.dna_last_export_summary.clone().unwrap_or_else(|| {
+                    "Lockfile  : aura-state.lock.toml (secrets excluded)".into()
+                }),
+                sui.dna_last_qr
+                    .as_deref()
+                    .map(|q| format!("QR        : {}", q.chars().take(48).collect::<String>()))
+                    .unwrap_or_else(|| "Migration : Tap Export DNA & QR below".into()),
+                "Privacy   : vault-keys.enc & attest/ hard-excluded".into(),
+                "CLI       : aura dna export | aura dna qr | aura dna import".into(),
             ];
             let mut ly = dna_rect.y + 38.0 * dp;
             for line in lines {
                 dl.draw_text(
                     &truncate_to_width(
-                        line,
+                        &line,
                         FontFace::PlexMonoRegular,
                         (10.0 * dp).round(),
                         cw - 28.0 * dp,
@@ -5018,8 +5720,31 @@ fn render_slots_and_storage(
                     (10.0 * dp).round(),
                     alpha_scale(pal.text_secondary, ss_alpha),
                 );
-                ly += 18.0 * dp;
+                ly += 19.0 * dp;
             }
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(
+                    dna_rect.x + 14.0 * dp,
+                    dna_rect.y + 136.0 * dp,
+                    (cw - 28.0 * dp).min(240.0 * dp),
+                    (38.0 * dp).round(),
+                ),
+                if app.language == Language::De {
+                    "DNA & QR exportieren"
+                } else {
+                    "Export DNA & QR"
+                },
+                CarbonIcon::Shield,
+                alpha_scale(pal.interactive, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DnaRunExport,
+            );
         }
         y += dna_h + 24.0 * dp;
         return (y + scroll_y) - vp.y;
@@ -5027,11 +5752,8 @@ fn render_slots_and_storage(
 
     if app.slots_subtab == 2 {
         let super_flash_av = app.capability_availability(CapabilityId::SuperRo2RwDirectFlash);
-        let sup_h = if super_flash_av.is_available() {
-            (138.0 * dp).round()
-        } else {
-            (184.0 * dp).round()
-        };
+        let sui = &app.slots_ui;
+        let sup_h = (196.0 * dp).round();
         let sup_rect = Rect::new(x0, y, cw, sup_h);
         if ss_alpha > 0.01 && is_visible(sup_rect, clip) {
             dl.fill_rect(sup_rect, alpha_scale(card_bg, ss_alpha));
@@ -5049,17 +5771,18 @@ fn render_slots_and_storage(
                 alpha_scale(pal.text_primary, ss_alpha),
             );
             let lines = [
-                "Parser    : Pure-Rust liblp v10.0-10.2 (bounds-checked)",
-                "Default   : Build-Only verifiable image output",
-                "Guards    : Backup SHA-256 + Unmount + Physical Gate",
-                "Modes     : DFE Only | RO2RW Only | DFE + RO2RW",
-                "CLI       : aura super inspect|ro2rw|dfe|backup|restore",
+                sui.super_summary.clone().unwrap_or_else(|| {
+                    "Parser    : Tap Inspect Super to read liblp metadata".into()
+                }),
+                "Default   : Build-Only verifiable image output".into(),
+                "Guards    : Backup SHA-256 + Unmount + Physical Gate".into(),
+                "CLI       : aura super inspect|ro2rw|dfe|backup|restore".into(),
             ];
             let mut ly = sup_rect.y + 38.0 * dp;
             for line in lines {
                 dl.draw_text(
                     &truncate_to_width(
-                        line,
+                        &line,
                         FontFace::PlexMonoRegular,
                         (10.0 * dp).round(),
                         cw - 28.0 * dp,
@@ -5070,7 +5793,7 @@ fn render_slots_and_storage(
                     (10.0 * dp).round(),
                     alpha_scale(pal.text_secondary, ss_alpha),
                 );
-                ly += 18.0 * dp;
+                ly += 19.0 * dp;
             }
             if let CapabilityAvailability::Unavailable { badge, .. } = super_flash_av {
                 draw_disabled_carbon_button(
@@ -5090,6 +5813,30 @@ fn render_slots_and_storage(
                     clip,
                     hits,
                 );
+            } else {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(
+                        sup_rect.x + 14.0 * dp,
+                        sup_rect.y + 136.0 * dp,
+                        (cw - 28.0 * dp).min(240.0 * dp),
+                        (38.0 * dp).round(),
+                    ),
+                    if app.language == Language::De {
+                        "Super prüfen"
+                    } else {
+                        "Inspect Super"
+                    },
+                    CarbonIcon::Storage,
+                    alpha_scale(pal.interactive, ss_alpha),
+                    alpha_scale(pal.interactive_hover, ss_alpha),
+                    alpha_scale(pal.text_on_color, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::SuperRunInspect,
+                );
             }
         }
         y += sup_h + 24.0 * dp;
@@ -5097,7 +5844,9 @@ fn render_slots_and_storage(
     }
 
     // Slot cards (_a / _b)
-    let active_sfx = if app.telemetry.active_slot.contains('b') {
+    let active_sfx = if app.slots_ui.live_probed {
+        app.slots_ui.active_slot_label.as_str()
+    } else if app.telemetry.active_slot.contains('b') {
         "_b"
     } else {
         "_a"
@@ -5242,7 +5991,28 @@ fn render_slots_and_storage(
             );
         }
     }
-    y += dh + 24.0 * dp;
+    y += dh + 12.0 * dp;
+    if ss_alpha > 0.01 {
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, cw.min(220.0 * dp), (36.0 * dp).round()),
+            if app.language == Language::De {
+                "Slots aktualisieren"
+            } else {
+                "Refresh Slots"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.interactive, ss_alpha),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::SlotsRefresh,
+        );
+        y += (44.0 * dp).round();
+    }
     (y + scroll_y) - vp.y
 }
 
@@ -12041,6 +12811,72 @@ fn render_system(
         }
     }
     y += seamless_h + 12.0 * dp;
+
+    // 6c-bis. ITTK Automation Live Panel (/data/adb/aura/automations.toml)
+    let aui = &app.automation_ui;
+    let auto_h = (114.0 * dp).round();
+    let auto_rect = Rect::new(x0 + part_r, y, cw, auto_h);
+    if ss_alpha > 0.01 && is_visible(auto_rect, clip) {
+        dl.fill_rect(auto_rect, alpha_scale(card_bg, ss_alpha));
+        dl.stroke_rect(auto_rect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+        dl.fill_rect(
+            Rect::new(auto_rect.x, auto_rect.y, (3.0 * dp).round(), auto_rect.h),
+            alpha_scale(pal.support_info, ss_alpha),
+        );
+        dl.draw_text(
+            "ITTK Automation Rules",
+            auto_rect.x + rt_pad,
+            auto_rect.y + 12.0 * dp,
+            FontFace::PlexSansMedium,
+            (14.0 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        let a_line = if aui.last_reload_status.is_empty() {
+            format!(
+                "{} rule(s) cached (/data/adb/aura/automations.toml)",
+                aui.rules_count
+            )
+        } else {
+            aui.last_reload_status.clone()
+        };
+        dl.draw_text(
+            &truncate_to_width(
+                &a_line,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                cw - rt_pad * 2.0,
+            ),
+            auto_rect.x + rt_pad,
+            auto_rect.y + 38.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
+        );
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(
+                auto_rect.x + rt_pad,
+                auto_rect.y + 64.0 * dp,
+                (cw - rt_pad * 2.0).min(240.0 * dp),
+                (34.0 * dp).round(),
+            ),
+            if app.language == Language::De {
+                "Regeln neu laden"
+            } else {
+                "Reload Rules"
+            },
+            CarbonIcon::Rotate,
+            alpha_scale(pal.button_secondary, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::AutomationReload,
+        );
+    }
+    y += auto_h + 12.0 * dp;
 
     // 6d. Stealth-Trigger & Module-Free Runtime Card (Re-Randomize + Complete Uninstall)
     let stealth_h = (168.0 * dp).round();

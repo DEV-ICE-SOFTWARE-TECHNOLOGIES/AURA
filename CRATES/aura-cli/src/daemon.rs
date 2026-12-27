@@ -525,6 +525,8 @@ pub struct DaemonState {
     uapi_key_path: Mutex<PathBuf>,
     #[cfg(feature = "full")]
     tune_state: Mutex<crate::daemon_su_tune::TuneDaemonState>,
+    #[cfg(feature = "recovery-lite")]
+    suite_state: crate::daemon_suite::SuiteDaemonState,
     #[cfg(test)]
     uapi_binary_sha_override: Mutex<Option<[u8; 32]>>,
 }
@@ -574,6 +576,8 @@ impl DaemonState {
             uapi_key_path: Mutex::new(PathBuf::from(aura_su::AURA_SU_KEY_PATH)),
             #[cfg(feature = "full")]
             tune_state: Mutex::new(crate::daemon_su_tune::TuneDaemonState::default()),
+            #[cfg(feature = "recovery-lite")]
+            suite_state: crate::daemon_suite::SuiteDaemonState::default(),
             #[cfg(test)]
             uapi_binary_sha_override: Mutex::new(None),
         }
@@ -1885,6 +1889,12 @@ impl DaemonState {
                     IpcResponse::err("UNAVAILABLE", "AURA Tune requires full build", true)
                 }
             }
+            other => self
+                .suite_state
+                .handle_suite_request(other)
+                .unwrap_or_else(|| {
+                    IpcResponse::err("UNKNOWN_REQUEST", "unsupported IPC request", true)
+                }),
         }
     }
 
