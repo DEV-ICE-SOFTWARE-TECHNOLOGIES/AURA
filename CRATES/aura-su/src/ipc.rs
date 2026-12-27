@@ -350,6 +350,28 @@ pub enum IpcRequest {
     RecoveryToolsProbe,
     /// Run AURA Vault pre-lock chain & key readiness check (`uid == 0` only).
     VaultPrelockCheck,
+    /// Query persistent AURA Vault setup wizard state (`uid == 0` only).
+    VaultGetState,
+    /// Generate RSA Vault keypair & encrypted `vault-keys.enc` (`uid == 0` only).
+    VaultGenerateKey {
+        passphrase: String,
+        #[serde(default)]
+        bits: u32,
+    },
+    /// Backup stock slot, patch & sign `init_boot` + `vbmeta`, and flash unlocked dry-run (`uid == 0` only).
+    VaultDryRunFlash {
+        passphrase: String,
+    },
+    /// Restore SHA-256-verified stock `init_boot` + `vbmeta` backup (`uid == 0` only).
+    VaultDryRunRestore,
+    /// Emit verified `VaultHandoffManifest` JSON (`AURAVLT1` encrypted vault only, `uid == 0` only).
+    VaultHandoff,
+    /// Re-import encrypted `AURAVLT1` `vault-keys.enc` backup (`0600`, `uid == 0` only).
+    VaultRestoreEncrypted {
+        vault_b64: String,
+        #[serde(default)]
+        expected_sha256: Option<String>,
+    },
     /// Query interactive AURA-SU prompt policy config (`uid == 0` only).
     GetSuPromptConfig,
     /// Update interactive AURA-SU prompt policy config (`uid == 0` only).

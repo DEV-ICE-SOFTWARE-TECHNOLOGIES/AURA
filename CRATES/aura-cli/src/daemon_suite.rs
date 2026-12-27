@@ -95,6 +95,19 @@ impl SuiteDaemonState {
             IpcRequest::AutomationReload => Some(self.handle_automation_list(true)),
             IpcRequest::RecoveryToolsProbe => Some(self.handle_recovery_tools_probe()),
             IpcRequest::VaultPrelockCheck => Some(self.handle_vault_prelock_check()),
+            IpcRequest::VaultGetState => Some(self.handle_vault_get_state()),
+            IpcRequest::VaultGenerateKey { passphrase, bits } => {
+                Some(self.handle_vault_generate_key(&passphrase, bits))
+            }
+            IpcRequest::VaultDryRunFlash { passphrase } => {
+                Some(self.handle_vault_dry_run_flash(&passphrase))
+            }
+            IpcRequest::VaultDryRunRestore => Some(self.handle_vault_dry_run_restore()),
+            IpcRequest::VaultHandoff => Some(self.handle_vault_handoff()),
+            IpcRequest::VaultRestoreEncrypted {
+                vault_b64,
+                expected_sha256,
+            } => Some(self.handle_vault_restore_encrypted(&vault_b64, expected_sha256.as_deref())),
             _ => None,
         }
     }
@@ -995,15 +1008,18 @@ impl SuiteDaemonState {
         }))
     }
 
-    fn handle_vault_prelock_check(&self) -> IpcResponse {
-        let vault_path = Path::new("/data/adb/aura/vault-keys.enc");
-        let pkmd_path = Path::new("/data/adb/aura/vault/avb_pkmd.bin");
-        let has_vault = vault_path.is_file();
-        let has_pub = Path::new(aura_su::AURA_SU_PUBKEY_PATH).is_file();
-        let pkmd_sha256 = std::fs::read(pkmd_path)
-            .ok()
-            .filter(|b| !b.is_empty())
-            .map(|b| aura_pkg::sha256_hex(&b));
+    fn probe_vault_live_env(
+        &self,
+    ) -> (
+        Option<bool>,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+    ) {
         #[cfg(target_os = "linux")]
         let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
         #[cfg(not(target_os = "linux"))]
@@ -1016,20 +1032,407 @@ impl SuiteDaemonState {
             } => (Some(true), verified_boot_state.to_ascii_lowercase()),
             aura_su::BootloaderState::UnknownFailClosed { .. } => (None, String::new()),
         };
-        let detail = if has_vault && has_pub {
-            "vault-keys.enc (0600) & su.pub present; ready for aura avb verify"
-        } else if has_vault {
-            "vault-keys.enc present; /etc/aura/su.pub missing"
+        let slot = aura_su::detect_active_slot(&aura_su::RealSys);
+        let device = std::process::Command::new("getprop")
+            .arg("ro.product.device")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let selinux_enforcing = std::fs::read_to_string("/sys/fs/selinux/enforce")
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+        let oem_unlock_allowed = std::process::Command::new("getprop")
+            .arg("sys.oem_unlock_allowed")
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+        let aura_su_live = Path::new("/sys/module/aura_su").is_dir();
+        (
+            bootloader_locked,
+            verified_boot_state,
+            slot,
+            device,
+            boot_id,
+            selinux_enforcing,
+            oem_unlock_allowed,
+            aura_su_live,
+        )
+    }
+
+    fn handle_vault_get_state(&self) -> IpcResponse {
+        let (
+            bootloader_locked,
+            verified_boot_state,
+            slot,
+            device,
+            _boot_id,
+            selinux_enforcing,
+            oem_unlock_allowed,
+            aura_su_live,
+        ) = self.probe_vault_live_env();
+        let mut st =
+            aura_avb::load_vault_state(&aura_su::RealSys, Path::new(aura_avb::VAULT_STATE_PATH));
+        let has_vault_keys = Path::new(aura_avb::VAULT_KEYS_PATH).is_file();
+        if bootloader_locked == Some(true) && verified_boot_state.eq_ignore_ascii_case("yellow") {
+            st.stage = aura_avb::VaultSetupStage::VaultLockedYellow;
+        } else if st.stage == aura_avb::VaultSetupStage::Idle && has_vault_keys {
+            st.stage = aura_avb::VaultSetupStage::KeyReady;
+        }
+        let pkmd_sha256 = std::fs::read(aura_avb::VAULT_PKMD_PATH)
+            .ok()
+            .filter(|b| !b.is_empty())
+            .map(|b| aura_pkg::sha256_hex(&b))
+            .or_else(|| st.key_fingerprint_sha256.clone());
+        let has_stock_backup = st.backup.is_some();
+        let init_boot_budget_ok = std::fs::metadata(format!("/dev/block/by-name/init_boot{slot}"))
+            .map(|m| m.len() <= aura_su::PIXEL_INIT_BOOT_BUDGET_BYTES as u64)
+            .unwrap_or(true);
+        IpcResponse::ok(serde_json::json!({
+            "state": st,
+            "stage": st.stage.as_slug(),
+            "verified_boot_state": verified_boot_state,
+            "bootloader_locked": bootloader_locked,
+            "selinux_enforcing": selinux_enforcing,
+            "oem_unlock_allowed": oem_unlock_allowed,
+            "init_boot_budget_ok": init_boot_budget_ok,
+            "slot": slot,
+            "device": device,
+            "aura_su_live": aura_su_live,
+            "has_vault_keys": has_vault_keys,
+            "pkmd_sha256": pkmd_sha256,
+            "has_stock_backup": has_stock_backup,
+        }))
+    }
+
+    fn handle_vault_generate_key(&self, passphrase: &str, bits: u32) -> IpcResponse {
+        use base64::Engine;
+        if passphrase.trim().is_empty() {
+            return IpcResponse::err("INVALID_ARG", "Vault passphrase must not be empty", false);
+        }
+        let key_bits = if bits == 2048 { 2048 } else { 4096 };
+        let avb_key = match aura_avb::AvbKeyPair::generate_random(key_bits) {
+            Ok(k) => k,
+            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+        };
+        let ota_key = match aura_avb::AvbKeyPair::generate_random(key_bits.min(2048)) {
+            Ok(k) => k,
+            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+        };
+        let pkmd = match aura_avb::encode_pkmd(&avb_key.public_key()) {
+            Ok(p) => p,
+            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+        };
+        let pkmd_sha256 = aura_pkg::sha256_hex(&pkmd);
+        let (avb_der, ota_der) = match (avb_key.to_pkcs8_der(), ota_key.to_pkcs8_der()) {
+            (Ok(a), Ok(o)) => (a, o),
+            (Err(e), _) | (_, Err(e)) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+        };
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let bundle = aura_avb::VaultKeyBundle {
+            avb_pkcs8_der_b64: b64.encode(avb_der.as_bytes_slice()),
+            ota_pkcs8_der_b64: b64.encode(ota_der.as_bytes_slice()),
+            pkmd_sha256: pkmd_sha256.clone(),
+            key_bits: key_bits as u32,
+            created_epoch_s: crate::daemon::now_epoch_s(),
+            zero_key_on_device: false,
+        };
+        let pw = aura_su::ZeroizingSecret::from_string(passphrase.to_string());
+        let enc = match aura_avb::encrypt_vault_bundle_random(
+            &bundle,
+            &pw,
+            aura_avb::VaultArgon2Params::default(),
+        ) {
+            Ok(e) => e,
+            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+        };
+        if let Err(e) = aura_avb::save_vault_file_atomic(
+            &aura_su::RealSys,
+            Path::new(aura_avb::VAULT_KEYS_PATH),
+            &enc,
+        ) {
+            return IpcResponse::err("IO", e.to_string(), false);
+        }
+        if let Some(parent) = Path::new(aura_avb::VAULT_PKMD_PATH).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = aura_su::write_file_atomic(
+            &aura_su::RealSys,
+            Path::new(aura_avb::VAULT_PKMD_PATH),
+            &pkmd,
+            0o644,
+        ) {
+            return IpcResponse::err("IO", e.to_string(), false);
+        }
+        let mut st =
+            aura_avb::load_vault_state(&aura_su::RealSys, Path::new(aura_avb::VAULT_STATE_PATH));
+        st.stage = aura_avb::VaultSetupStage::KeyReady;
+        st.key_fingerprint_sha256 = Some(pkmd_sha256.clone());
+        st.updated_epoch_s = crate::daemon::now_epoch_s();
+        if let Err(e) = aura_avb::save_vault_state_atomic(
+            &aura_su::RealSys,
+            Path::new(aura_avb::VAULT_STATE_PATH),
+            &st,
+        ) {
+            return IpcResponse::err("IO", e.to_string(), false);
+        }
+        IpcResponse::ok(serde_json::json!({
+            "stage": st.stage.as_slug(),
+            "pkmd_sha256": pkmd_sha256,
+            "key_bits": key_bits,
+            "detail": format!("Vault RSA-{key_bits} key created · pkmd {}...", &pkmd_sha256[..16]),
+        }))
+    }
+
+    fn handle_vault_dry_run_flash(&self, passphrase: &str) -> IpcResponse {
+        use base64::Engine;
+        let enc = match std::fs::read(aura_avb::VAULT_KEYS_PATH) {
+            Ok(b) => b,
+            Err(_) => {
+                return IpcResponse::err(
+                    "NO_VAULT_KEY",
+                    "No vault-keys.enc found — complete Step 1 first",
+                    false,
+                );
+            }
+        };
+        let pw = aura_su::ZeroizingSecret::from_string(passphrase.to_string());
+        let bundle = match aura_avb::decrypt_vault_bundle(&enc, &pw) {
+            Ok(b) => b,
+            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+        };
+        let avb_der =
+            match base64::engine::general_purpose::STANDARD.decode(&bundle.avb_pkcs8_der_b64) {
+                Ok(d) => aura_su::ZeroizingSecret::from_bytes(d),
+                Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+            };
+        let key = match aura_avb::AvbKeyPair::from_pkcs8_der(&avb_der) {
+            Ok(k) => k,
+            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+        };
+        let init_bin = match std::fs::read("/data/adb/aura/bin/aura-init") {
+            Ok(b) => b,
+            Err(e) => {
+                return IpcResponse::err(
+                    "MISSING_ASSET",
+                    format!("missing /data/adb/aura/bin/aura-init: {e}"),
+                    false,
+                );
+            }
+        };
+        let lkm_bin = match std::fs::read("/data/adb/aura/aura_su.ko") {
+            Ok(b) => b,
+            Err(e) => {
+                return IpcResponse::err(
+                    "MISSING_ASSET",
+                    format!("missing /data/adb/aura/aura_su.ko: {e}"),
+                    false,
+                );
+            }
+        };
+        let (_, _, slot, _, boot_id, _, _, _) = self.probe_vault_live_env();
+        let kmi = std::process::Command::new("uname")
+            .arg("-r")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let rel = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                aura_su::parse_kmi_from_uname(&rel).ok().map(|k| k.kmi)
+            })
+            .unwrap_or_else(|| "android14-6.1".to_string());
+        #[cfg(target_os = "linux")]
+        let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+        #[cfg(not(target_os = "linux"))]
+        let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+        let req = aura_avb::DryRunFlashRequest {
+            slot: &slot,
+            block_dir: "/dev/block/by-name",
+            backup_dir: aura_avb::VAULT_BACKUP_DIR,
+            state_path: Path::new(aura_avb::VAULT_STATE_PATH),
+            pkmd_path: Path::new(aura_avb::VAULT_PKMD_PATH),
+            aura_init_bin: &init_bin,
+            aura_su_ko: &lkm_bin,
+            pubkey_hex: "cold_bootstrap",
+            kmi: &kmi,
+            self_contained: Some(aura_su::SelfContainedPayload {
+                aura_daemon_bin: None,
+                trigger_template_apk: None,
+                cold_start_bootstrap: true,
+            }),
+            epoch_s: crate::daemon::now_epoch_s(),
+        };
+        match aura_avb::execute_dry_run_flash(&aura_su::RealSys, &guard, &req, &key, &boot_id) {
+            Ok(st) => IpcResponse::ok(serde_json::json!({
+                "stage": st.stage.as_slug(),
+                "state": st,
+                "detail": "Dry-run init_boot + vbmeta verified & flashed. Reboot unlocked to complete Step 3.",
+            })),
+            Err(e) => IpcResponse::err("DRY_RUN_FAILED", e.to_string(), false),
+        }
+    }
+
+    fn handle_vault_dry_run_restore(&self) -> IpcResponse {
+        #[cfg(target_os = "linux")]
+        let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+        #[cfg(not(target_os = "linux"))]
+        let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+        match aura_avb::execute_dry_run_restore(
+            &aura_su::RealSys,
+            &guard,
+            "/dev/block/by-name",
+            Path::new(aura_avb::VAULT_STATE_PATH),
+            crate::daemon::now_epoch_s(),
+        ) {
+            Ok(st) => IpcResponse::ok(serde_json::json!({
+                "stage": st.stage.as_slug(),
+                "state": st,
+                "detail": "Stock init_boot + vbmeta backup SHA-256 verified & restored.",
+            })),
+            Err(e) => IpcResponse::err("RESTORE_FAILED", e.to_string(), false),
+        }
+    }
+
+    fn handle_vault_handoff(&self) -> IpcResponse {
+        let (_, verified_boot_state, slot, device, _, _, oem_unlock_allowed, _) =
+            self.probe_vault_live_env();
+        let st =
+            aura_avb::load_vault_state(&aura_su::RealSys, Path::new(aura_avb::VAULT_STATE_PATH));
+        let pkmd = match std::fs::read(aura_avb::VAULT_PKMD_PATH) {
+            Ok(b) => b,
+            Err(_) => {
+                return IpcResponse::err(
+                    "NO_PKMD",
+                    "No avb_pkmd.bin enrolled yet — run `aura avb keygen` or Step 1 first",
+                    false,
+                );
+            }
+        };
+        let enc_vault = std::fs::read(aura_avb::VAULT_KEYS_PATH).ok();
+        let dry_run_verified = st.stage == aura_avb::VaultSetupStage::DryRunVerified;
+        let manifest = match aura_avb::VaultHandoffManifest::build(
+            device,
+            st.slot.clone().unwrap_or(slot),
+            verified_boot_state,
+            oem_unlock_allowed,
+            dry_run_verified,
+            st.dry_run_boot_id.clone(),
+            &pkmd,
+            enc_vault.as_deref(),
+            st.last_prelock.as_ref().is_some_and(|p| p.all_passed),
+        ) {
+            Ok(m) => m,
+            Err(e) => return IpcResponse::err("HANDOFF_ERROR", e.to_string(), false),
+        };
+        if let Err(e) = manifest.verify_integrity() {
+            return IpcResponse::err("HANDOFF_VERIFY_FAILED", e.to_string(), false);
+        }
+        IpcResponse::ok(serde_json::to_value(manifest).unwrap_or_default())
+    }
+
+    fn handle_vault_restore_encrypted(
+        &self,
+        vault_b64: &str,
+        expected_sha256: Option<&str>,
+    ) -> IpcResponse {
+        use base64::Engine;
+        let raw = match base64::engine::general_purpose::STANDARD.decode(vault_b64.trim()) {
+            Ok(b) => b,
+            Err(e) => return IpcResponse::err("INVALID_B64", e.to_string(), false),
+        };
+        match aura_avb::restore_encrypted_vault_bundle(
+            &aura_su::RealSys,
+            &raw,
+            expected_sha256,
+            Path::new(aura_avb::VAULT_KEYS_PATH),
+        ) {
+            Ok(sha) => IpcResponse::ok(serde_json::json!({
+                "restored": true,
+                "sha256": sha,
+                "detail": format!("Encrypted vault-keys.enc restored (0600, sha256 {}...)", &sha[..16]),
+            })),
+            Err(e) => IpcResponse::err("RESTORE_VAULT_FAILED", e.to_string(), false),
+        }
+    }
+
+    fn handle_vault_prelock_check(&self) -> IpcResponse {
+        let vault_path = Path::new(aura_avb::VAULT_KEYS_PATH);
+        let pkmd_path = Path::new(aura_avb::VAULT_PKMD_PATH);
+        let has_vault = vault_path.is_file();
+        let has_pub = Path::new(aura_su::AURA_SU_PUBKEY_PATH).is_file();
+        let pkmd_sha256 = std::fs::read(pkmd_path)
+            .ok()
+            .filter(|b| !b.is_empty())
+            .map(|b| aura_pkg::sha256_hex(&b));
+        let (
+            bootloader_locked,
+            verified_boot_state,
+            _slot,
+            _device,
+            boot_id,
+            selinux_enforcing,
+            oem_unlock_allowed,
+            aura_su_live,
+        ) = self.probe_vault_live_env();
+        let state_path = Path::new(aura_avb::VAULT_STATE_PATH);
+        let current_state = aura_avb::load_vault_state(&aura_su::RealSys, state_path);
+        let updated = if matches!(
+            current_state.stage,
+            aura_avb::VaultSetupStage::DryRunFlashed | aura_avb::VaultSetupStage::DryRunVerified
+        ) {
+            aura_avb::execute_prelock_check(
+                &aura_su::RealSys,
+                state_path,
+                "/dev/block/by-name",
+                &boot_id,
+                aura_su_live,
+                true,
+                selinux_enforcing,
+                oem_unlock_allowed,
+                &verified_boot_state,
+                bootloader_locked == Some(true),
+                crate::daemon::now_epoch_s(),
+            )
+            .ok()
         } else {
-            "No vault-keys.enc enrolled yet — run `aura avb keygen --out <dir>` first"
+            None
+        };
+        let prelock = updated
+            .as_ref()
+            .and_then(|s| s.last_prelock.clone())
+            .or(current_state.last_prelock);
+        let stage = updated
+            .as_ref()
+            .map(|s| s.stage.as_slug())
+            .unwrap_or_else(|| current_state.stage.as_slug());
+        let detail = if let Some(ref p) = prelock {
+            if p.all_passed {
+                "Dry-run verified cleanly! Ready for WebFlash Auto-Sync handoff.".to_string()
+            } else {
+                format!("Pre-lock check pending: {}", p.reasons.join("; "))
+            }
+        } else if has_vault && has_pub {
+            "vault-keys.enc (0600) & su.pub present; ready for dry-run flash".to_string()
+        } else if has_vault {
+            "vault-keys.enc present; /etc/aura/su.pub missing".to_string()
+        } else {
+            "No vault-keys.enc enrolled yet — complete Step 1 or run `aura avb keygen`".to_string()
         };
         IpcResponse::ok(serde_json::json!({
-            "ready": has_vault && has_pub,
+            "ready": prelock.as_ref().is_some_and(|p| p.all_passed),
+            "stage": stage,
+            "prelock": prelock,
             "has_vault_keys": has_vault,
             "has_su_pub": has_pub,
             "pkmd_sha256": pkmd_sha256,
             "bootloader_locked": bootloader_locked,
             "verified_boot_state": verified_boot_state,
+            "selinux_enforcing": selinux_enforcing,
+            "oem_unlock_allowed": oem_unlock_allowed,
+            "aura_su_live": aura_su_live,
             "detail": detail,
         }))
     }

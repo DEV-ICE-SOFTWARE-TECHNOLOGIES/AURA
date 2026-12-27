@@ -1072,7 +1072,7 @@ pub(crate) fn render_hw_gate_modal(
     );
 }
 
-/// Renders the `Root -> Vault` IBM Carbon v11 sub-view (AVB Yellow Relock & On-Device Auto-OTA).
+/// Renders the `Root -> Vault` IBM Carbon v11 guided 5-step AVB Yellow Setup Wizard.
 /// Strictly honest: never spoofs `AVB GREEN`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_root_vault(
@@ -1090,7 +1090,7 @@ pub(crate) fn render_root_vault(
     ss_alpha: f32,
     hits: &mut Vec<(Rect, UiAction)>,
 ) -> f32 {
-    use crate::vault_ui::VaultKeyMode;
+    use crate::vault_ui::{VaultKeyMode, VaultWizardStep};
 
     let is_de = app.language == Language::De;
     let vt = &app.vault_ui;
@@ -1110,11 +1110,91 @@ pub(crate) fn render_root_vault(
             dp,
             clip,
         );
-        y += 10.0 * dp;
+        y += 8.0 * dp;
     }
 
+    // 5-Step Wizard Progress Strip (IBM Carbon v11 tabs, 0px corners)
+    let step_labels: [(&str, u8); 5] = if is_de {
+        [
+            ("1 KEY", 1),
+            ("2 TEST", 2),
+            ("3 CHECK", 3),
+            ("4 SYNC", 4),
+            ("5 LOCK", 5),
+        ]
+    } else {
+        [
+            ("1 KEY", 1),
+            ("2 DRY", 2),
+            ("3 CHECK", 3),
+            ("4 SYNC", 4),
+            ("5 LOCK", 5),
+        ]
+    };
+    let live_step = VaultWizardStep::from_stage_slug(&vt.stage_slug).index();
+    let active_step = vt.wizard_step.index();
+    let tab_gap = (2.0 * dp).round();
+    let tab_w = ((cw - tab_gap * 4.0) / 5.0).floor();
+    let tab_h = (32.0 * dp).round();
+    if ss_alpha > 0.01 {
+        for (i, (label, idx)) in step_labels.iter().enumerate() {
+            let tx = x0 + (i as f32) * (tab_w + tab_gap);
+            let tr = Rect::new(tx, y, tab_w, tab_h);
+            let is_active = active_step == *idx;
+            let is_done = *idx < live_step || vt.stage_slug == "vault_locked_yellow";
+            if is_visible(tr, clip) {
+                dl.fill_rect(
+                    tr,
+                    alpha_scale(if is_active { pal.layer_02 } else { card_bg }, ss_alpha),
+                );
+                dl.stroke_rect(tr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                if is_active {
+                    dl.fill_rect(
+                        Rect::new(
+                            tr.x,
+                            tr.y + tr.h - (3.0 * dp).max(2.0),
+                            tr.w,
+                            (3.0 * dp).max(2.0),
+                        ),
+                        alpha_scale(pal.interactive, ss_alpha),
+                    );
+                } else if is_done {
+                    dl.fill_rect(
+                        Rect::new(
+                            tr.x,
+                            tr.y + tr.h - (2.0 * dp).max(2.0),
+                            tr.w,
+                            (2.0 * dp).max(2.0),
+                        ),
+                        alpha_scale(pal.support_success, ss_alpha),
+                    );
+                }
+                let tw = measure_text(label, FontFace::PlexMonoRegular, (9.5 * dp).round());
+                dl.draw_text(
+                    label,
+                    tr.x + ((tr.w - tw) * 0.5).max(2.0),
+                    tr.y + ((tr.h - 10.0 * dp) * 0.5).round(),
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(
+                        if is_active {
+                            pal.text_primary
+                        } else if is_done {
+                            pal.support_success
+                        } else {
+                            pal.text_secondary
+                        },
+                        ss_alpha,
+                    ),
+                );
+                hits.push((tr, UiAction::VaultSelectStep(*idx)));
+            }
+        }
+    }
+    y += tab_h + 10.0 * dp;
+
     // Header status card (3px left accent bar, 0px corners)
-    let hdr_h = (88.0 * dp).round();
+    let hdr_h = (82.0 * dp).round();
     let hdr_r = Rect::new(x0, y, cw, hdr_h);
     if ss_alpha > 0.01 && is_visible(hdr_r, clip) {
         let vbs = vt.verified_boot_state.to_ascii_lowercase();
@@ -1135,18 +1215,27 @@ pub(crate) fn render_root_vault(
             Rect::new(hdr_r.x, hdr_r.y, (3.0 * dp).max(3.0), hdr_r.h),
             alpha_scale(accent, ss_alpha),
         );
+        let dev_tag = if vt.device_codename.is_empty() {
+            "AURA VAULT · AVB2 CUSTOM ROOT".to_string()
+        } else {
+            format!(
+                "AURA VAULT · {} {}",
+                vt.device_codename.to_ascii_uppercase(),
+                vt.active_slot
+            )
+        };
         dl.draw_text(
-            "AURA VAULT · AVB2 CUSTOM ROOT",
+            &dev_tag,
             hdr_r.x + 14.0 * dp,
-            hdr_r.y + 12.0 * dp,
+            hdr_r.y + 10.0 * dp,
             FontFace::PlexMonoRegular,
-            (10.0 * dp).round(),
+            (9.5 * dp).round(),
             alpha_scale(accent, ss_alpha),
         );
         dl.draw_text(
             title,
             hdr_r.x + 14.0 * dp,
-            hdr_r.y + 30.0 * dp,
+            hdr_r.y + 28.0 * dp,
             FontFace::PlexSansMedium,
             (15.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
@@ -1165,142 +1254,582 @@ pub(crate) fn render_root_vault(
         dl.draw_text(
             &fp,
             hdr_r.x + 14.0 * dp,
-            hdr_r.y + 58.0 * dp,
+            hdr_r.y + 54.0 * dp,
             FontFace::PlexMonoRegular,
-            (10.5 * dp).round(),
+            (10.0 * dp).round(),
             alpha_scale(pal.text_secondary, ss_alpha),
         );
     }
     y += hdr_h + 10.0 * dp;
 
-    // 5 security status rows
-    let rows = [
-        (
-            "dm-verity (flags = 0)",
-            if vt.dm_verity_flags_zero {
-                ("ENFORCED", BadgeTone::Success)
-            } else {
-                ("UNVERIFIED", BadgeTone::Warning)
-            },
-        ),
-        (
-            if is_de {
-                "Chain-Prüfung (AVB2)"
-            } else {
-                "Chain Verification"
-            },
-            if vt.last_chain_verified {
-                ("VERIFIED", BadgeTone::Success)
-            } else {
-                ("UNVERIFIED", BadgeTone::Warning)
-            },
-        ),
-        (
-            "FRP-Write-Guard",
-            if vt.frp_guard_active {
-                ("LOCKED (-EACCES)", BadgeTone::Success)
-            } else {
-                ("INACTIVE", BadgeTone::Neutral)
-            },
-        ),
-        (
-            "otacerts.zip (VFS System)",
-            if vt.otacerts_vfs_active {
-                ("MOUNTED", BadgeTone::Info)
-            } else {
-                ("STOCK", BadgeTone::Neutral)
-            },
-        ),
-        (
-            "Virtual-A/B Merge Guard",
-            if vt.vab_merge_clean {
-                ("CLEAN", BadgeTone::Success)
-            } else {
-                ("WAIT / UNKNOWN", BadgeTone::Warning)
-            },
-        ),
-    ];
+    let draw_row =
+        |dl: &mut DisplayList, yy: f32, label: &str, badge: &str, tone: BadgeTone| -> f32 {
+            let row_h = (40.0 * dp).round();
+            let rr = Rect::new(x0, yy, cw, row_h);
+            if ss_alpha > 0.01 && is_visible(rr, clip) {
+                dl.fill_rect(rr, alpha_scale(card_bg, ss_alpha));
+                dl.stroke_rect(rr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                dl.draw_text(
+                    label,
+                    rr.x + 12.0 * dp,
+                    rr.y + ((row_h - 11.5 * dp) * 0.5).round(),
+                    FontFace::PlexSansRegular,
+                    (11.5 * dp).round(),
+                    alpha_scale(pal.text_primary, ss_alpha),
+                );
+                let (tbg, tfg) = badge_colors(tone, pal);
+                let bw =
+                    measure_text(badge, FontFace::PlexMonoRegular, (10.0 * dp).round()) + 14.0 * dp;
+                draw_carbon_tag(
+                    dl,
+                    Rect::new(
+                        rr.x + rr.w - bw - 10.0 * dp,
+                        rr.y + ((row_h - 22.0 * dp) * 0.5).round(),
+                        bw,
+                        (22.0 * dp).round(),
+                    ),
+                    badge,
+                    tbg,
+                    tfg,
+                    dp,
+                );
+            }
+            yy + row_h + 2.0 * dp
+        };
 
-    let row_h = (44.0 * dp).round();
-    for (label, (badge, tone)) in rows {
-        let rr = Rect::new(x0, y, cw, row_h);
-        if ss_alpha > 0.01 && is_visible(rr, clip) {
-            dl.fill_rect(rr, alpha_scale(card_bg, ss_alpha));
-            dl.stroke_rect(rr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
-            dl.draw_text(
-                label,
-                rr.x + 14.0 * dp,
-                rr.y + ((row_h - 12.0 * dp) * 0.5).round(),
-                FontFace::PlexSansRegular,
-                (12.0 * dp).round(),
-                alpha_scale(pal.text_primary, ss_alpha),
-            );
-            let (tbg, tfg) = badge_colors(tone, pal);
-            let bw =
-                measure_text(badge, FontFace::PlexMonoRegular, (10.5 * dp).round()) + 16.0 * dp;
-            draw_carbon_tag(
-                dl,
-                Rect::new(
-                    rr.x + rr.w - bw - 12.0 * dp,
-                    rr.y + ((row_h - 22.0 * dp) * 0.5).round(),
-                    bw,
-                    (22.0 * dp).round(),
-                ),
-                badge,
-                tbg,
-                tfg,
-                dp,
-            );
-        }
-        y += row_h + 2.0 * dp;
-    }
-    y += 10.0 * dp;
+    let draw_passphrase_box =
+        |dl: &mut DisplayList, yy: f32, hits: &mut Vec<(Rect, UiAction)>| -> f32 {
+            let box_h = (42.0 * dp).round();
+            let br = Rect::new(x0, yy, cw, box_h);
+            if ss_alpha > 0.01 && is_visible(br, clip) {
+                dl.fill_rect(br, alpha_scale(pal.layer_01, ss_alpha));
+                dl.stroke_rect(
+                    br,
+                    if vt.passphrase_focused { 2.0 } else { 1.0 },
+                    alpha_scale(
+                        if vt.passphrase_focused {
+                            pal.interactive
+                        } else {
+                            pal.border_strong
+                        },
+                        ss_alpha,
+                    ),
+                );
+                let masked = if vt.passphrase_input.is_empty() {
+                    if is_de {
+                        "Vault-Passphrase (tippen zum Eingeben)".to_string()
+                    } else {
+                        "Vault passphrase (tap to type)".to_string()
+                    }
+                } else {
+                    let dots: String =
+                        std::iter::repeat_n('•', vt.passphrase_input.chars().count()).collect();
+                    if vt.passphrase_focused {
+                        format!("{dots}_")
+                    } else {
+                        dots
+                    }
+                };
+                dl.draw_text(
+                    &masked,
+                    br.x + 12.0 * dp,
+                    br.y + ((box_h - 11.5 * dp) * 0.5).round(),
+                    FontFace::PlexMonoRegular,
+                    (11.0 * dp).round(),
+                    alpha_scale(
+                        if vt.passphrase_input.is_empty() {
+                            pal.text_helper
+                        } else {
+                            pal.text_primary
+                        },
+                        ss_alpha,
+                    ),
+                );
+                hits.push((br, UiAction::VaultTogglePassphraseFocus));
+            }
+            yy + box_h + 8.0 * dp
+        };
 
-    // Action buttons: toggle key custody mode + pre-lock check
     let bh = (40.0 * dp).round();
     let gap = (8.0 * dp).round();
-    let bw = ((cw - gap) * 0.5).floor();
-    let key_label = match (vt.key_mode, is_de) {
-        (VaultKeyMode::OnDeviceEncrypted, false) => "Key: On-Device (0600)",
-        (VaultKeyMode::OnDeviceEncrypted, true) => "Key: Gerät (0600)",
-        (VaultKeyMode::ZeroKeyOnDevice, false) => "Key: Zero-Key Mode",
-        (VaultKeyMode::ZeroKeyOnDevice, true) => "Key: Zero-Key-Modus",
-    };
-    if ss_alpha > 0.01 {
-        draw_carbon_button(
-            dl,
-            app,
-            Rect::new(x0, y, bw, bh),
-            key_label,
-            CarbonIcon::Shield,
-            pal.layer_02,
-            pal.layer_01,
-            pal.text_primary,
-            dp,
-            clip,
-            hits,
-            UiAction::VaultToggleKeyMode,
-        );
-        draw_carbon_button(
-            dl,
-            app,
-            Rect::new(x0 + bw + gap, y, bw, bh),
-            if is_de {
-                "Pre-Lock-Prüfung"
-            } else {
-                "Pre-Lock Check"
-            },
-            CarbonIcon::Terminal,
-            pal.interactive,
-            pal.interactive,
-            ibm::WHITE,
-            dp,
-            clip,
-            hits,
-            UiAction::VaultRunPrelockCheck,
-        );
+    let hw = ((cw - gap) * 0.5).floor();
+
+    match vt.wizard_step {
+        VaultWizardStep::Step1Key => {
+            let bl_badge = match vt.bootloader_locked {
+                Some(false) => ("UNLOCKED", BadgeTone::Success),
+                Some(true) => ("LOCKED", BadgeTone::Warning),
+                None => ("UNKNOWN", BadgeTone::Neutral),
+            };
+            y = draw_row(dl, y, "Bootloader", bl_badge.0, bl_badge.1);
+            y = draw_row(
+                dl,
+                y,
+                "SELinux",
+                if vt.selinux_enforcing {
+                    "ENFORCING"
+                } else {
+                    "CHECK"
+                },
+                if vt.selinux_enforcing {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                if is_de {
+                    "OEM-Entsperrung"
+                } else {
+                    "OEM Unlocking"
+                },
+                if vt.oem_unlock_allowed { "ON" } else { "OFF" },
+                if vt.oem_unlock_allowed {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Danger
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "init_boot Budget (<= 8 MiB)",
+                if vt.init_boot_budget_ok {
+                    "OK"
+                } else {
+                    "CHECK"
+                },
+                if vt.init_boot_budget_ok {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y += 8.0 * dp;
+            y = draw_passphrase_box(dl, y, hits);
+            if ss_alpha > 0.01 {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, bh),
+                    if is_de {
+                        "Vault-Key erzeugen (RSA-4096)"
+                    } else {
+                        "Generate Vault Key (RSA-4096)"
+                    },
+                    CarbonIcon::Shield,
+                    pal.interactive,
+                    pal.interactive,
+                    ibm::WHITE,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultGenerateKey,
+                );
+            }
+            y += bh + 10.0 * dp;
+        }
+        VaultWizardStep::Step2DryRun => {
+            if ss_alpha > 0.01 {
+                let info = if is_de {
+                    "Pflicht-Trockentest (entsperrt): Stock-Backup -> Patch init_boot -> Sign vbmeta -> Verify -> Flash auf aktiven Slot."
+                } else {
+                    "Mandatory unlocked dry-run: stock backup -> patch init_boot -> sign vbmeta -> verify -> flash active slot."
+                };
+                y = draw_inline_notice(
+                    dl,
+                    x0,
+                    y,
+                    cw,
+                    info,
+                    pal.link_primary,
+                    pal,
+                    alpha_scale(card_bg, ss_alpha),
+                    dp,
+                    clip,
+                );
+                y += 8.0 * dp;
+            }
+            y = draw_passphrase_box(dl, y, hits);
+            if ss_alpha > 0.01 {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, bh),
+                    if is_de {
+                        "Trockentest vorbereiten & flashen"
+                    } else {
+                        "Prepare & Flash Dry-Run"
+                    },
+                    CarbonIcon::Terminal,
+                    pal.interactive,
+                    pal.interactive,
+                    ibm::WHITE,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultDryRunFlash,
+                );
+                y += bh + 8.0 * dp;
+                if vt.stage_slug == "dry_run_flashed" {
+                    draw_carbon_button(
+                        dl,
+                        app,
+                        Rect::new(x0, y, cw, bh),
+                        if is_de {
+                            "Jetzt neu starten (noch entsperrt)"
+                        } else {
+                            "Reboot Now (Still Unlocked)"
+                        },
+                        CarbonIcon::Shield,
+                        pal.support_warning,
+                        pal.support_warning,
+                        ibm::GRAY_100,
+                        dp,
+                        clip,
+                        hits,
+                        UiAction::VaultRebootUnlocked,
+                    );
+                    y += bh + 8.0 * dp;
+                }
+                if vt.has_stock_backup {
+                    draw_carbon_button(
+                        dl,
+                        app,
+                        Rect::new(x0, y, cw, bh),
+                        if is_de {
+                            "Stock-Backup wiederherstellen"
+                        } else {
+                            "Restore Stock Backup"
+                        },
+                        CarbonIcon::Warning,
+                        pal.support_error,
+                        pal.support_error,
+                        ibm::WHITE,
+                        dp,
+                        clip,
+                        hits,
+                        UiAction::VaultDryRunRestore,
+                    );
+                    y += bh + 8.0 * dp;
+                }
+            }
+        }
+        VaultWizardStep::Step3Verify => {
+            y = draw_row(
+                dl,
+                y,
+                if is_de {
+                    "Neue Boot-ID nach Reboot"
+                } else {
+                    "New boot_id After Reboot"
+                },
+                if vt.boot_id_changed { "OK" } else { "WAIT" },
+                if vt.boot_id_changed {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "aura_su.ko Live",
+                if vt.aura_su_live { "ACTIVE" } else { "OFFLINE" },
+                if vt.aura_su_live {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "SELinux Enforcing",
+                if vt.selinux_enforcing {
+                    "ENFORCING"
+                } else {
+                    "NO"
+                },
+                if vt.selinux_enforcing {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Danger
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "Custom-Key in vbmeta (flags = 0)",
+                if vt.vbmeta_key_matched {
+                    "VERIFIED"
+                } else {
+                    "PENDING"
+                },
+                if vt.vbmeta_key_matched {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                if is_de {
+                    "OEM-Entsperrung"
+                } else {
+                    "OEM Unlocking"
+                },
+                if vt.oem_unlock_allowed { "ON" } else { "OFF" },
+                if vt.oem_unlock_allowed {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Danger
+                },
+            );
+            y += 8.0 * dp;
+            if ss_alpha > 0.01 {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, hw, bh),
+                    if is_de {
+                        "Pre-Lock-Prüfung"
+                    } else {
+                        "Pre-Lock Check"
+                    },
+                    CarbonIcon::Terminal,
+                    pal.interactive,
+                    pal.interactive,
+                    ibm::WHITE,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultRunPrelockCheck,
+                );
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0 + hw + gap, y, hw, bh),
+                    if is_de {
+                        "Stock Restore"
+                    } else {
+                        "Restore Stock"
+                    },
+                    CarbonIcon::Warning,
+                    pal.layer_02,
+                    pal.border_strong,
+                    pal.text_primary,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultDryRunRestore,
+                );
+            }
+            y += bh + 10.0 * dp;
+        }
+        VaultWizardStep::Step4Handoff => {
+            if ss_alpha > 0.01 {
+                let msg = if vt.handoff_ready {
+                    if is_de {
+                        "BEREIT FÜR WEBFLASH-HANDSHAKE: Gerät per USB mit webflash.html verbinden und auf 'Mit AURA synchronisieren' klicken."
+                    } else {
+                        "READY FOR WEBFLASH HANDSHAKE: Connect via USB to webflash.html and click 'Sync with AURA'."
+                    }
+                } else if is_de {
+                    "Gesperrt: Bitte zuerst Schritt 2 & 3 (Unlocked-Trockentest + Pre-Lock-Check) erfolgreich abschließen."
+                } else {
+                    "Locked: Complete Steps 2 & 3 (unlocked dry-run + pre-lock check) first."
+                };
+                y = draw_inline_notice(
+                    dl,
+                    x0,
+                    y,
+                    cw,
+                    msg,
+                    if vt.handoff_ready {
+                        pal.support_success
+                    } else {
+                        pal.support_warning
+                    },
+                    pal,
+                    alpha_scale(card_bg, ss_alpha),
+                    dp,
+                    clip,
+                );
+                y += 8.0 * dp;
+            }
+            y = draw_row(
+                dl,
+                y,
+                "Handoff Manifest",
+                if vt.handoff_ready { "READY" } else { "BLOCKED" },
+                if vt.handoff_ready {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "vault-keys.enc (AURAVLT1)",
+                if vt.has_vault_keys { "0600" } else { "MISSING" },
+                if vt.has_vault_keys {
+                    BadgeTone::Info
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y += 8.0 * dp;
+            if ss_alpha > 0.01 {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, bh),
+                    if is_de {
+                        "Status aktualisieren"
+                    } else {
+                        "Refresh Status"
+                    },
+                    CarbonIcon::Terminal,
+                    pal.layer_02,
+                    pal.border_strong,
+                    pal.text_primary,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultRefreshState,
+                );
+            }
+            y += bh + 10.0 * dp;
+        }
+        VaultWizardStep::Step5ActiveYellow => {
+            y = draw_row(
+                dl,
+                y,
+                "dm-verity (flags = 0)",
+                if vt.dm_verity_flags_zero {
+                    "ENFORCED"
+                } else {
+                    "UNVERIFIED"
+                },
+                if vt.dm_verity_flags_zero {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                if is_de {
+                    "Chain-Prüfung (AVB2)"
+                } else {
+                    "Chain Verification"
+                },
+                if vt.last_chain_verified {
+                    "VERIFIED"
+                } else {
+                    "UNVERIFIED"
+                },
+                if vt.last_chain_verified {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "FRP-Write-Guard",
+                if vt.frp_guard_active {
+                    "LOCKED (-EACCES)"
+                } else {
+                    "INACTIVE"
+                },
+                if vt.frp_guard_active {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Neutral
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "otacerts.zip (VFS System)",
+                if vt.otacerts_vfs_active {
+                    "MOUNTED"
+                } else {
+                    "STOCK"
+                },
+                if vt.otacerts_vfs_active {
+                    BadgeTone::Info
+                } else {
+                    BadgeTone::Neutral
+                },
+            );
+            y = draw_row(
+                dl,
+                y,
+                "Virtual-A/B Merge Guard",
+                if vt.vab_merge_clean {
+                    "CLEAN"
+                } else {
+                    "WAIT / UNKNOWN"
+                },
+                if vt.vab_merge_clean {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+            );
+            y += 8.0 * dp;
+            let key_label = match (vt.key_mode, is_de) {
+                (VaultKeyMode::OnDeviceEncrypted, false) => "Key: On-Device (0600)",
+                (VaultKeyMode::OnDeviceEncrypted, true) => "Key: Gerät (0600)",
+                (VaultKeyMode::ZeroKeyOnDevice, false) => "Key: Zero-Key Mode",
+                (VaultKeyMode::ZeroKeyOnDevice, true) => "Key: Zero-Key-Modus",
+            };
+            if ss_alpha > 0.01 {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, hw, bh),
+                    key_label,
+                    CarbonIcon::Shield,
+                    pal.layer_02,
+                    pal.layer_01,
+                    pal.text_primary,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultToggleKeyMode,
+                );
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0 + hw + gap, y, hw, bh),
+                    if is_de {
+                        "vault-keys.enc Import"
+                    } else {
+                        "Re-import Vault"
+                    },
+                    CarbonIcon::Terminal,
+                    pal.interactive,
+                    pal.interactive,
+                    ibm::WHITE,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultReimportKey,
+                );
+            }
+            y += bh + 10.0 * dp;
+        }
     }
-    y += bh + 10.0 * dp;
 
     if ss_alpha > 0.01 {
         let note = if is_de {
@@ -1324,4 +1853,49 @@ pub(crate) fn render_root_vault(
     y += 12.0 * dp;
 
     (y - (vp_y - scroll_y)).max(0.0)
+}
+
+#[cfg(test)]
+mod vault_wizard_tests {
+    use super::*;
+    use crate::WizardManifest;
+    use crate::theme::ThemeId;
+    use crate::vault_ui::VaultWizardStep;
+
+    #[test]
+    fn vault_wizard_renders_all_five_steps_in_en_de_and_dark_light_themes() {
+        for (theme, lang) in [
+            (ThemeId::Gray100, Language::En),
+            (ThemeId::White, Language::De),
+        ] {
+            let mut app = AuraApp::new(WizardManifest::builtin_demo(), 540, 960);
+            app.theme = theme;
+            app.language = lang;
+            app.splash.active = false;
+            app.onboarding.active = false;
+            app.active_tab = crate::app::NavTab::Root;
+            app.root_subtab = RootSubtab::Vault;
+            app.vault_ui.device_codename = "cheetah".into();
+            app.vault_ui.active_slot = "_b".into();
+            app.vault_ui.pkmd_fingerprint = Some("ab".repeat(32));
+            app.vault_ui.has_stock_backup = true;
+            app.vault_ui.has_vault_keys = true;
+
+            for slug in [
+                "idle",
+                "key_ready",
+                "dry_run_flashed",
+                "dry_run_verified",
+                "vault_locked_yellow",
+            ] {
+                app.vault_ui.apply_stage_slug(slug);
+                assert_eq!(
+                    app.vault_ui.wizard_step,
+                    VaultWizardStep::from_stage_slug(slug)
+                );
+                let dl = app.render_display_list();
+                assert!(!dl.is_empty());
+            }
+        }
+    }
 }

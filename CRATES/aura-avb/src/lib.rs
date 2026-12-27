@@ -15,11 +15,13 @@
 use thiserror::Error;
 
 pub mod footer;
+pub mod handoff;
 pub mod key;
 pub mod ota_pipeline;
 pub mod ota_sign;
 pub mod pkmd;
 pub mod sign;
+pub mod state;
 pub mod vault;
 pub mod vbmeta;
 pub mod verify;
@@ -57,6 +59,9 @@ pub use footer::{
     AVB_FOOTER_MAGIC, AVB_FOOTER_SIZE, ParsedAvbFooter, SignedAvbFooterHook,
     append_signed_avb_hash_footer, parse_avb_footer,
 };
+pub use handoff::{
+    HandoffVerificationSummary, VAULT_HANDOFF_SCHEMA_VERSION, VaultHandoffManifest, VerifiedHandoff,
+};
 pub use key::{AvbAlgorithm, AvbKeyPair, SeededCtrRng};
 pub use ota_pipeline::{
     AutoOtaPlan, InactiveSlotResignReport, InactiveSlotResignRequest, OTACERTS_BACKING_PATH,
@@ -73,6 +78,15 @@ pub use pkmd::{DecodedPkmd, compute_n0inv, compute_rr, decode_pkmd, encode_pkmd}
 pub use sign::{
     AvbImageInspection, AvbImageKind, PIXEL_INIT_BOOT_MAX_BYTES, inspect_avb_image,
     resign_vbmeta_for_init_boot, sign_partition_hash, strip_avb_footer_if_present,
+};
+#[cfg(feature = "full")]
+pub use state::{
+    DryRunFlashRequest, execute_dry_run_flash, execute_dry_run_restore, execute_prelock_check,
+    load_vault_state, restore_encrypted_vault_bundle, save_vault_state_atomic,
+};
+pub use state::{
+    VAULT_BACKUP_DIR, VAULT_PKMD_PATH, VAULT_STATE_PATH, VaultBackupRecord, VaultPersistedState,
+    VaultPrelockCheckDetail, VaultSetupStage, evaluate_prelock_check,
 };
 pub use vault::{
     VAULT_KEYS_PATH, VAULT_MAGIC, VaultArgon2Params, VaultKeyBundle, decrypt_vault_bundle,

@@ -319,33 +319,63 @@
           <div class="term" id="wpLog" style="height:150px;">[aura-webpatcher] Pure-Rust WASM WebPatcher ready. Drop a boot.img/init_boot.img or connect WebFastboot.</div>
         </div>
       </section>
-      <!-- Phase 2 (AURA Vault): 5-Step AVB Yellow Relock Wizard -->
+      <!-- AURA Vault: Automatic AURA <-> WebFlash Handshake & 1-Click AVB Yellow Relock -->
       <section class="panel" id="auraVaultWizard" style="margin-top:24px;">
-        <div class="panel__hdr">
-          <span>AURA Vault · 5-Step AVB Yellow Relock Wizard (dm-verity flags = 0)</span>
-          <span class="mono" id="avbWizardStatus">ZERO-KEY-UPLOAD · PURE-RUST WASM</span>
+        <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <span id="avbPanelTitle">AURA Vault · AVB Yellow Relock (Auto-Sync)</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="mono" id="avbWizardStatus">ZERO-PLAINTEXT-KEY · PURE-RUST WASM</span>
+            <button class="util-btn" type="button" id="btnAvbLangEn" style="padding:4px 8px;">EN</button>
+            <button class="util-btn" type="button" id="btnAvbLangDe" style="padding:4px 8px;">DE</button>
+          </div>
         </div>
         <div class="panel__body">
           <div class="spec-grid" style="grid-template-columns:repeat(5,1fr);">
-            <div class="spec-tile"><span class="spec-tile__k">1 · ACQUIRE</span><span class="spec-tile__v" id="avbStep1">3-Stage / Drop</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">2 · VAULT KEY</span><span class="spec-tile__v" id="avbStep2">RSA-4096 pkmd</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">3 · FLASH KEY</span><span class="spec-tile__v" id="avbStep3">avb_custom_key</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">4 · DRY-RUN</span><span class="spec-tile__v" id="avbStep4">Pending Boot Test</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">5 · RELOCK</span><span class="spec-tile__v" id="avbStep5">Locked Behind #4</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">1 · SYNC</span><span class="spec-tile__v" id="avbStep1">Waiting ADB</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">2 · DRY-RUN</span><span class="spec-tile__v" id="avbStep2">Gate Locked</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">3 · BACKUP</span><span class="spec-tile__v" id="avbStep3">vault-keys.enc</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">4 · RELOCK</span><span class="spec-tile__v" id="avbStep4">Blocked</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">5 · RE-IMPORT</span><span class="spec-tile__v" id="avbStep5">Post-Lock</span></div>
           </div>
+
           <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-            <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbKeygenDemo">Step 2: Generate RSA-4096 pkmd.bin (WASM RAM)</button>
-            <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbVerifyDemo">Verify Full AVB2 Lock-Set (WASM)</button>
-            <button class="util-btn" type="button" id="btnAvbFlashKey" disabled>Step 3: erase + flash avb_custom_key</button>
+            <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoSync">1. Connect &amp; Sync with AURA (WebUSB ADB)</button>
+            <button class="util-btn" type="button" id="btnAvbDownloadBackup" disabled>Download encrypted vault-keys.enc backup</button>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;">
+
+          <div id="avbGateBanner" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;font-size:0.82rem;color:var(--text-1);">
+            Connect via WebUSB ADB to fetch and WASM-verify the AURA Vault handoff manifest.
+          </div>
+
+          <div id="avbRedWarning" style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid #da1e28;border-left:4px solid #da1e28;">
+            <div class="mono" id="avbRedWarnText" style="font-size:0.78rem;color:#ff8389;">
+              WARNING: `fastboot flashing lock` performs a FACTORY RESET (/data wipe). NEVER disable 'OEM Unlocking' in Developer Options.
+            </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--text-1);cursor:pointer;">
-              <input type="checkbox" id="chkAvbDryRunOk" />
-              <span><strong>Step 4 Mandatory Unlocked Dry-Run:</strong> I booted Android once with custom signed <code>init_boot</code> + <code>vbmeta</code> (<code>flags = 0</code>) while unlocked and confirmed stability.</span>
+              <input type="checkbox" id="chkAvbBackupSaved" disabled />
+              <span id="avbBackupConfirmLabel">I have safely stored the encrypted key backup (AURAVLT1).</span>
             </label>
-            <button class="cds-btn cds-btn--primary" type="button" id="btnAvbRelock" disabled>Step 5: fastboot flashing lock</button>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoRelock" disabled style="background:#da1e28;border-color:#da1e28;">4. Start 1-Click AVB Yellow Relock</button>
+              <button class="util-btn" type="button" id="btnAvbReimport">5. Push encrypted vault-keys.enc back via WebUSB ADB</button>
+              <input type="file" id="avbReimportInput" accept=".enc" style="display:none;" />
+            </div>
           </div>
-          <div class="term" id="avbLog" style="height:120px;">[aura-vault] Never run `flashing lock` before completing Step 4 unlocked boot test.</div>
+
+          <div id="avbConfirmDeviceBanner" style="display:none;padding:14px;background:#161616;border:2px solid #f1c21b;color:#f1c21b;font-weight:600;font-size:0.95rem;">
+            CONFIRM ON YOUR PIXEL 7 PRO NOW: Use Volume + Power on the device screen to confirm locking.
+          </div>
+
+          <details style="margin-top:4px;">
+            <summary class="mono" style="cursor:pointer;font-size:0.75rem;color:var(--text-2);">Offline / Manual WASM Fallback Tools (keygen / demo verify / manual flash)</summary>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px;">
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbKeygenDemo">Generate RSA-4096 pkmd.bin (WASM RAM)</button>
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbVerifyDemo">Verify Full AVB2 Lock-Set (WASM Demo)</button>
+              <button class="util-btn" type="button" id="btnAvbFlashKey" disabled>Manual: erase + flash avb_custom_key</button>
+            </div>
+          </details>
+
+          <div class="term" id="avbLog" style="height:130px;">[aura-vault] Hard dry-run gate active. Connect to AURA via WebUSB ADB to sync verified state.</div>
         </div>
       </section>
     </div>
@@ -357,6 +387,14 @@
     import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
     import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
     import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
+    import {
+      VAULT_I18N,
+      buildBackupFilename,
+      evaluateLockReadiness,
+      hasAuraVaultMagic,
+      parseHandoffOutput,
+      runAutoRelockSequence,
+    } from "./vault-handoff.js";
 
     const $ = (id) => document.getElementById(id);
     const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
@@ -847,8 +885,185 @@
       } catch (e) { wpLog("[err] " + e.message); }
     };
 
+    /* ========================================================================
+       AURA Vault: Automatic WebUSB ADB -> WASM Verify -> WebFastboot Relock
+       ======================================================================== */
     const avbLog = (m) => { const el = $("avbLog"); el.textContent += "\n" + m; el.scrollTop = el.scrollHeight; };
+    let avbLang = "en";
     let avbPkmdBytes = null;
+    let avbHandoffManifest = null;
+    let avbWasmSummary = null;
+    let avbEncryptedVaultBytes = null;
+
+    function applyAvbLang(lang) {
+      avbLang = lang === "de" ? "de" : "en";
+      const t = VAULT_I18N[avbLang];
+      $("avbPanelTitle").textContent = t.title;
+      $("btnAvbAutoSync").textContent = t.connectSync;
+      $("btnAvbDownloadBackup").textContent = t.backupSave;
+      $("avbBackupConfirmLabel").textContent = t.backupConfirm;
+      $("btnAvbAutoRelock").textContent = t.relockBtn;
+      $("avbRedWarnText").textContent = t.redWarn;
+      $("avbConfirmDeviceBanner").textContent = t.confirmDevice;
+      $("btnAvbReimport").textContent = t.reimportBtn;
+      refreshAvbGateUi();
+    }
+
+    function refreshAvbGateUi() {
+      const t = VAULT_I18N[avbLang];
+      if (!avbHandoffManifest) {
+        $("btnAvbAutoRelock").disabled = true;
+        $("avbStep4").textContent = "Blocked";
+        return;
+      }
+      const res = evaluateLockReadiness(
+        avbHandoffManifest,
+        avbWasmSummary,
+        !!$("chkAvbBackupSaved").checked,
+        avbLang,
+      );
+      const banner = $("avbGateBanner");
+      if (res.canLock) {
+        banner.style.borderLeftColor = "#42be65";
+        banner.textContent = `${t.readyTitle} · ${avbHandoffManifest.device} ${avbHandoffManifest.slot} · pkmd ${avbHandoffManifest.key_fingerprint_sha256.slice(0, 16)}...`;
+        $("btnAvbAutoRelock").disabled = false;
+        $("avbStep4").textContent = "Ready to Lock";
+      } else {
+        banner.style.borderLeftColor = "#da1e28";
+        banner.textContent = `${t.blockedTitle} ${res.reasons.join(" | ")}`;
+        $("btnAvbAutoRelock").disabled = true;
+        $("avbStep4").textContent = "Blocked";
+      }
+    }
+
+    function triggerEncryptedBackupDownload() {
+      if (!avbEncryptedVaultBytes || !avbHandoffManifest) return;
+      const fname = buildBackupFilename(avbHandoffManifest);
+      const blob = new Blob([avbEncryptedVaultBytes], { type: "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      a.click();
+      avbLog(`[backup] Downloaded encrypted vault backup: ${fname} (${avbEncryptedVaultBytes.byteLength} B, AURAVLT1)`);
+      $("avbStep3").textContent = "Downloaded";
+      $("chkAvbBackupSaved").disabled = false;
+    }
+
+    $("btnAvbLangEn").onclick = () => applyAvbLang("en");
+    $("btnAvbLangDe").onclick = () => applyAvbLang("de");
+    $("chkAvbBackupSaved").onchange = () => refreshAvbGateUi();
+    $("btnAvbDownloadBackup").onclick = () => triggerEncryptedBackupDownload();
+
+    $("btnAvbAutoSync").onclick = async () => {
+      try {
+        if (!adb) {
+          $("btnConnect").click();
+          await new Promise((r) => setTimeout(r, 1200));
+          if (!adb) throw new Error("Connect WebUSB ADB first, then click Sync again.");
+        }
+        avbLog("[sync] " + VAULT_I18N[avbLang].syncing);
+        let raw = await shellText("/data/adb/aura/bin/aura avb handoff --json").catch(() => "");
+        if (!raw || !raw.includes("{")) {
+          raw = await shellText("su -c '/data/adb/aura/bin/aura avb handoff --json'");
+        }
+        const parsed = parseHandoffOutput(raw);
+        const w = await ensureWpWasm();
+        const [hp, hl] = wpWriteBytes(w, new TextEncoder().encode(parsed.rawJson));
+        const hlen = w.aura_wasm_avb_verify_handoff(hp, hl);
+        w.aura_wasm_dealloc(hp, hl);
+        if (!hlen) throw new Error("WASM handoff check failed: " + wpReadErr(w));
+        const summary = JSON.parse(wpReadResultStr(w));
+
+        const [pp, pl] = wpWriteBytes(w, parsed.pkmdBytes);
+        const plen = w.aura_wasm_avb_verify_pkmd(pp, pl);
+        w.aura_wasm_dealloc(pp, pl);
+        if (!plen) throw new Error("WASM pkmd check failed: " + wpReadErr(w));
+
+        avbHandoffManifest = parsed.manifest;
+        avbWasmSummary = summary;
+        avbPkmdBytes = parsed.pkmdBytes;
+        avbEncryptedVaultBytes = parsed.encryptedVaultBytes;
+
+        $("avbStep1").textContent = `${parsed.manifest.device} ${parsed.manifest.slot}`;
+        $("avbStep2").textContent = parsed.manifest.dry_run_verified ? "Verified OK" : "Pending Test";
+        $("btnAvbDownloadBackup").disabled = !avbEncryptedVaultBytes;
+        $("btnAvbFlashKey").disabled = !avbPkmdBytes || !fbClient.device;
+        avbLog(`[sync] OK fp=${parsed.manifest.key_fingerprint_sha256.slice(0, 16)}... dry_run=${parsed.manifest.dry_run_verified} oem_unlock=${parsed.manifest.oem_unlock_allowed}`);
+
+        if (avbEncryptedVaultBytes) {
+          triggerEncryptedBackupDownload();
+        } else {
+          $("chkAvbBackupSaved").disabled = false;
+          avbLog("[warn] No vault-keys.enc included in handoff; keep an offline backup before locking.");
+        }
+        refreshAvbGateUi();
+      } catch (e) {
+        avbLog("[err] " + e.message);
+      }
+    };
+
+    $("btnAvbAutoRelock").onclick = async () => {
+      const gate = evaluateLockReadiness(
+        avbHandoffManifest,
+        avbWasmSummary,
+        !!$("chkAvbBackupSaved").checked,
+        avbLang,
+      );
+      if (!gate.canLock) {
+        refreshAvbGateUi();
+        return;
+      }
+      try {
+        await runAutoRelockSequence({
+          adbRebootBootloader: adb
+            ? async () => {
+                avbLog("[adb] Rebooting to bootloader...");
+                await adb.power.bootloader();
+                adb = null;
+              }
+            : null,
+          connectFastboot: async () => {
+            if (!fbClient.device) {
+              avbLog("[fastboot] Waiting for bootloader USB handle (0xFF/0x42/0x03)...");
+              await fbClient.connect();
+            }
+          },
+          sendCmd: (cmd) => fbClient.sendCmd(cmd),
+          flashPartition: (part, bytes) => fbClient.flashPartition(part, bytes),
+          pkmdBytes: avbPkmdBytes,
+          onProgress: (step) => avbLog(`[relock] step=${step}`),
+        });
+        $("avbConfirmDeviceBanner").style.display = "block";
+        $("avbStep4").textContent = "Confirm on Device";
+      } catch (e) {
+        avbLog("[err] " + e.message);
+      }
+    };
+
+    $("btnAvbReimport").onclick = () => $("avbReimportInput").click();
+    $("avbReimportInput").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        if (!adb) throw new Error("Connect WebUSB ADB first.");
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (!hasAuraVaultMagic(bytes)) {
+          throw new Error("Refused: file is not an encrypted AURAVLT1 vault-keys.enc.");
+        }
+        const sha = await sha256Hex(bytes);
+        const tmp = "/data/local/tmp/aura-vault-restore.enc";
+        await pushBytes(bytes, tmp);
+        const out = await shellText(
+          `/data/adb/aura/bin/aura avb restore-vault --in ${tmp} --expected-sha256 ${sha} && rm -f ${tmp}`,
+        );
+        $("avbStep5").textContent = "Restored (0600)";
+        avbLog(`[re-import] OK sha256=${sha.slice(0, 16)}... ${out.trim()}`);
+      } catch (err) {
+        avbLog("[err] " + err.message);
+      }
+    };
+
+    // Offline / manual WASM fallback handlers
     $("btnAvbKeygenDemo").onclick = async () => {
       try {
         const w = await ensureWpWasm();
@@ -857,7 +1072,6 @@
         if (!rlen) throw new Error(wpReadErr(w));
         const res = JSON.parse(wpReadResultStr(w));
         avbPkmdBytes = new Uint8Array(res.pkmd_hex.match(/.{1,2}/g).map((h) => parseInt(h, 16)));
-        $("avbStep2").textContent = `RSA-4096 (${res.pkmd_len} B)`;
         $("btnAvbFlashKey").disabled = !fbClient.device;
         avbLog(`[pkmd] Generated RSA-4096 pkmd.bin sha256=${res.pkmd_sha256.slice(0, 16)}... (otacerts.zip=${res.otacerts_zip_bytes} B)`);
       } catch (e) { avbLog("[err] " + e.message); }
@@ -876,25 +1090,7 @@
       try {
         await fbClient.sendCmd("erase:avb_custom_key");
         await fbClient.flashPartition("avb_custom_key", avbPkmdBytes);
-        $("avbStep3").textContent = "Flashed avb_custom_key";
-        avbLog("[fastboot] Flashed avb_custom_key cleanly! Now flash signed init_boot + vbmeta and run Step 4 dry-run boot.");
-      } catch (e) { avbLog("[err] " + e.message); }
-    };
-    $("chkAvbDryRunOk").onchange = (e) => {
-      const ok = !!e.target.checked;
-      $("avbStep4").textContent = ok ? "Confirmed OK" : "Pending Boot Test";
-      $("avbStep5").textContent = ok ? "Ready to Lock" : "Locked Behind #4";
-      $("btnAvbRelock").disabled = !ok;
-    };
-    $("btnAvbRelock").onclick = async () => {
-      if (!$("chkAvbDryRunOk").checked) return;
-      if (!fbClient.device) {
-        avbLog("[cmd] Run in bootloader: fastboot flashing lock");
-        return;
-      }
-      try {
-        await fbClient.sendCmd("flashing lock");
-        avbLog("[fastboot] flashing lock issued — confirm on device screen.");
+        avbLog("[fastboot] Flashed avb_custom_key cleanly! Complete unlocked dry-run before locking.");
       } catch (e) { avbLog("[err] " + e.message); }
     };
   </script>

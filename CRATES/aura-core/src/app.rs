@@ -250,6 +250,14 @@ pub enum UiAction {
     TuneToggleAutoSwitch,
     VaultToggleKeyMode,
     VaultRunPrelockCheck,
+    VaultSelectStep(u8),
+    VaultTogglePassphraseFocus,
+    VaultGenerateKey,
+    VaultDryRunFlash,
+    VaultDryRunRestore,
+    VaultRebootUnlocked,
+    VaultRefreshState,
+    VaultReimportKey,
     TuneCycleAppProfile(String),
     TuneRefresh,
     SetBackupUiMode(BackupUiMode),
@@ -466,6 +474,12 @@ pub enum FrameOutcome {
     RecoveryToolsProbe,
     AutomationReload,
     VaultPrelockCheck,
+    VaultGenerateKey(String),
+    VaultDryRunFlash(String),
+    VaultDryRunRestore,
+    VaultRebootUnlocked,
+    VaultRefreshState,
+    VaultReimportKey,
     SetDreamServiceBypass(bool),
     SetSuPromptMode(SuPromptModeUi),
     SubmitSuPromptDecision {
@@ -1801,10 +1815,24 @@ impl AuraApp {
                     self.command_palette.push_char(ch);
                     return FrameOutcome::Redraw;
                 }
+                if self.active_tab == NavTab::Root
+                    && self.root_subtab == RootSubtab::Vault
+                    && self.vault_ui.passphrase_focused
+                {
+                    self.vault_ui.push_passphrase_char(ch);
+                    return FrameOutcome::Redraw;
+                }
             }
             InputEvent::PaletteBackspace => {
                 if self.command_palette.open {
                     self.command_palette.pop_char();
+                    return FrameOutcome::Redraw;
+                }
+                if self.active_tab == NavTab::Root
+                    && self.root_subtab == RootSubtab::Vault
+                    && self.vault_ui.passphrase_focused
+                {
+                    self.vault_ui.pop_passphrase_char();
                     return FrameOutcome::Redraw;
                 }
             }
@@ -3252,6 +3280,44 @@ impl AuraApp {
             UiAction::VaultRunPrelockCheck => {
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::VaultPrelockCheck
+            }
+            UiAction::VaultSelectStep(idx) => {
+                self.vault_ui.select_step(idx);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::VaultTogglePassphraseFocus => {
+                self.vault_ui.passphrase_focused = !self.vault_ui.passphrase_focused;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::VaultGenerateKey => {
+                let pw = self.vault_ui.take_passphrase();
+                self.vault_ui.passphrase_focused = false;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::VaultGenerateKey(pw)
+            }
+            UiAction::VaultDryRunFlash => {
+                let pw = self.vault_ui.take_passphrase();
+                self.vault_ui.passphrase_focused = false;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::VaultDryRunFlash(pw)
+            }
+            UiAction::VaultDryRunRestore => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::VaultDryRunRestore
+            }
+            UiAction::VaultRebootUnlocked => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::VaultRebootUnlocked
+            }
+            UiAction::VaultRefreshState => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::VaultRefreshState
+            }
+            UiAction::VaultReimportKey => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::VaultReimportKey
             }
             UiAction::PostOtaRestartUi => {
                 self.dismiss_post_ota_modal();

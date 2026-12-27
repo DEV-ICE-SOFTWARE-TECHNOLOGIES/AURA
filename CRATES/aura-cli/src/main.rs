@@ -489,6 +489,7 @@ mod live_linux {
         if !is_recovery {
             sync_live_grants_into_app(&mut app);
             sync_live_tune_into_app(&mut app);
+            sync_live_vault_state_into_app(&mut app, true);
             if let Ok(IpcResponse::Ok { data }) =
                 IpcClient::default().send(IpcRequest::GetSuPromptConfig)
             {
@@ -1946,22 +1947,7 @@ mod live_linux {
                     FrameOutcome::VaultPrelockCheck => {
                         match IpcClient::default().send(IpcRequest::VaultPrelockCheck) {
                             Ok(IpcResponse::Ok { data }) => {
-                                app.vault_ui.live_probed = true;
-                                if let Some(fp) = data.get("pkmd_sha256").and_then(|v| v.as_str()) {
-                                    app.vault_ui.pkmd_fingerprint = Some(fp.to_string());
-                                }
-                                if let Some(vbs) =
-                                    data.get("verified_boot_state").and_then(|v| v.as_str())
-                                {
-                                    app.vault_ui.verified_boot_state = vbs.to_string();
-                                    app.vault_ui.avb_yellow_active =
-                                        vbs.eq_ignore_ascii_case("yellow");
-                                }
-                                if let Some(locked) =
-                                    data.get("bootloader_locked").and_then(|v| v.as_bool())
-                                {
-                                    app.vault_ui.bootloader_locked = Some(locked);
-                                }
+                                apply_vault_json_into_app(&mut app, &data);
                                 app.status_banner = data
                                     .get("detail")
                                     .and_then(|v| v.as_str())
@@ -1972,6 +1958,123 @@ mod live_linux {
                             }
                             Err(e) => {
                                 app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultGenerateKey(passphrase) => {
+                        match IpcClient::default().send(IpcRequest::VaultGenerateKey {
+                            passphrase,
+                            bits: 4096,
+                        }) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                apply_vault_json_into_app(&mut app, &data);
+                                app.status_banner = data
+                                    .get("detail")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                sync_live_vault_state_into_app(&mut app, false);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.status_banner = Some(format!("Vault keygen failed: {message}"));
+                            }
+                            Err(e) => {
+                                app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultDryRunFlash(passphrase) => {
+                        match IpcClient::default().send(IpcRequest::VaultDryRunFlash { passphrase })
+                        {
+                            Ok(IpcResponse::Ok { data }) => {
+                                apply_vault_json_into_app(&mut app, &data);
+                                app.status_banner = data
+                                    .get("detail")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                sync_live_vault_state_into_app(&mut app, false);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.status_banner = Some(format!("Dry-run failed: {message}"));
+                            }
+                            Err(e) => {
+                                app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultDryRunRestore => {
+                        match IpcClient::default().send(IpcRequest::VaultDryRunRestore) {
+                            Ok(IpcResponse::Ok { data }) => {
+                                apply_vault_json_into_app(&mut app, &data);
+                                app.status_banner = data
+                                    .get("detail")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_string);
+                                sync_live_vault_state_into_app(&mut app, false);
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.status_banner = Some(format!("Restore failed: {message}"));
+                            }
+                            Err(e) => {
+                                app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultRebootUnlocked => {
+                        let _ = std::process::Command::new("svc")
+                            .args(["power", "reboot"])
+                            .status();
+                        app.status_banner = Some("Rebooting (bootloader stays UNLOCKED)...".into());
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultRefreshState => {
+                        sync_live_vault_state_into_app(&mut app, true);
+                        dirty = true;
+                    }
+                    FrameOutcome::VaultReimportKey => {
+                        use base64::Engine;
+                        let candidates = [
+                            "/data/local/tmp/aura-vault-restore.enc",
+                            "/sdcard/Download/vault-keys.enc",
+                        ];
+                        let found = candidates
+                            .iter()
+                            .find_map(|p| std::fs::read(p).ok().map(|b| (*p, b)));
+                        match found {
+                            Some((src, raw)) => {
+                                let vault_b64 =
+                                    base64::engine::general_purpose::STANDARD.encode(&raw);
+                                match IpcClient::default().send(IpcRequest::VaultRestoreEncrypted {
+                                    vault_b64,
+                                    expected_sha256: None,
+                                }) {
+                                    Ok(IpcResponse::Ok { data }) => {
+                                        app.status_banner = data
+                                            .get("detail")
+                                            .and_then(|v| v.as_str())
+                                            .map(str::to_string);
+                                        if src.starts_with("/data/local/tmp/") {
+                                            let _ = std::fs::remove_file(src);
+                                        }
+                                        sync_live_vault_state_into_app(&mut app, false);
+                                    }
+                                    Ok(IpcResponse::Err { message, .. }) => {
+                                        app.status_banner =
+                                            Some(format!("Vault import failed: {message}"));
+                                    }
+                                    Err(e) => {
+                                        app.status_banner = Some(format!("aurad offline: {e}"));
+                                    }
+                                }
+                            }
+                            None => {
+                                app.status_banner = Some(
+                                    "Place encrypted vault-keys.enc in /sdcard/Download/ or push via WebFlash."
+                                        .into(),
+                                );
                             }
                         }
                         dirty = true;
@@ -2443,6 +2546,92 @@ mod live_linux {
         }
 
         (schema, rt)
+    }
+
+    fn apply_vault_json_into_app(app: &mut AuraApp, data: &serde_json::Value) {
+        app.vault_ui.live_probed = true;
+        if let Some(stage) = data.get("stage").and_then(|v| v.as_str()) {
+            app.vault_ui.apply_stage_slug(stage);
+        }
+        if let Some(fp) = data.get("pkmd_sha256").and_then(|v| v.as_str()) {
+            app.vault_ui.pkmd_fingerprint = Some(fp.to_string());
+        }
+        if let Some(vbs) = data.get("verified_boot_state").and_then(|v| v.as_str()) {
+            app.vault_ui.verified_boot_state = vbs.to_string();
+            app.vault_ui.avb_yellow_active = vbs.eq_ignore_ascii_case("yellow");
+        }
+        if let Some(locked) = data.get("bootloader_locked").and_then(|v| v.as_bool()) {
+            app.vault_ui.bootloader_locked = Some(locked);
+        }
+        if let Some(v) = data.get("selinux_enforcing").and_then(|v| v.as_bool()) {
+            app.vault_ui.selinux_enforcing = v;
+        }
+        if let Some(v) = data.get("oem_unlock_allowed").and_then(|v| v.as_bool()) {
+            app.vault_ui.oem_unlock_allowed = v;
+        }
+        if let Some(v) = data.get("init_boot_budget_ok").and_then(|v| v.as_bool()) {
+            app.vault_ui.init_boot_budget_ok = v;
+        }
+        if let Some(v) = data.get("aura_su_live").and_then(|v| v.as_bool()) {
+            app.vault_ui.aura_su_live = v;
+        }
+        if let Some(v) = data.get("has_vault_keys").and_then(|v| v.as_bool()) {
+            app.vault_ui.has_vault_keys = v;
+        }
+        if let Some(v) = data.get("has_stock_backup").and_then(|v| v.as_bool()) {
+            app.vault_ui.has_stock_backup = v;
+        }
+        if let Some(dev) = data.get("device").and_then(|v| v.as_str()) {
+            app.vault_ui.device_codename = dev.to_string();
+        }
+        if let Some(slot) = data.get("slot").and_then(|v| v.as_str()) {
+            app.vault_ui.active_slot = slot.to_string();
+        }
+        if let Some(pl) = data
+            .get("prelock")
+            .or_else(|| data.get("state").and_then(|s| s.get("last_prelock")))
+            && pl.is_object()
+        {
+            if let Some(v) = pl.get("boot_id_changed").and_then(|v| v.as_bool()) {
+                app.vault_ui.boot_id_changed = v;
+            }
+            if let Some(v) = pl.get("aura_su_live").and_then(|v| v.as_bool()) {
+                app.vault_ui.aura_su_live = v;
+            }
+            if let Some(v) = pl.get("selinux_enforcing").and_then(|v| v.as_bool()) {
+                app.vault_ui.selinux_enforcing = v;
+            }
+            if let Some(v) = pl.get("oem_unlock_allowed").and_then(|v| v.as_bool()) {
+                app.vault_ui.oem_unlock_allowed = v;
+            }
+            if let Some(v) = pl.get("vbmeta_key_matched").and_then(|v| v.as_bool()) {
+                app.vault_ui.vbmeta_key_matched = v;
+            }
+            if let Some(v) = pl.get("vbmeta_flags_zero").and_then(|v| v.as_bool()) {
+                app.vault_ui.dm_verity_flags_zero = v;
+            }
+            if let Some(v) = pl.get("all_passed").and_then(|v| v.as_bool()) {
+                app.vault_ui.last_chain_verified = v;
+            }
+        }
+    }
+
+    fn sync_live_vault_state_into_app(app: &mut AuraApp, auto_prelock: bool) {
+        if let Ok(IpcResponse::Ok { data }) = IpcClient::default().send(IpcRequest::VaultGetState) {
+            apply_vault_json_into_app(app, &data);
+            // Automatically run prelock-check after reboot when waiting in DryRunFlashed!
+            if auto_prelock
+                && app.vault_ui.stage_slug == "dry_run_flashed"
+                && let Ok(IpcResponse::Ok { data: check_data }) =
+                    IpcClient::default().send(IpcRequest::VaultPrelockCheck)
+            {
+                apply_vault_json_into_app(app, &check_data);
+                app.status_banner = check_data
+                    .get("detail")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+        }
     }
 
     fn sync_live_uapi_status_into_app(app: &mut AuraApp) {

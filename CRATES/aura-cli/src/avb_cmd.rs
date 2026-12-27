@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use aura_avb::AvbAlgorithm;
 use aura_avb::{
-    AvbDescriptor, AvbImageKind, AvbKeyPair, InactiveSlotResignRequest, OtaResignMode,
-    SignedAvbFooterHook, VAULT_MAGIC, VaultArgon2Params, VaultKeyBundle, build_otacerts_zip,
-    build_self_signed_ota_x509_der, decrypt_vault_bundle, encode_pkmd, encrypt_vault_bundle_random,
-    inspect_avb_image, parse_avb_footer, rebuild_vbmeta_updating_partition,
-    resign_inactive_slot_for_ota, resign_vbmeta_for_init_boot, save_vault_file_atomic,
-    sign_partition_hash, verify_lock_set, verify_partition_footer,
+    AvbDescriptor, AvbImageKind, AvbKeyPair, DryRunFlashRequest, InactiveSlotResignRequest,
+    OtaResignMode, SignedAvbFooterHook, VAULT_BACKUP_DIR, VAULT_KEYS_PATH, VAULT_MAGIC,
+    VAULT_PKMD_PATH, VAULT_STATE_PATH, VaultArgon2Params, VaultHandoffManifest, VaultKeyBundle,
+    VaultSetupStage, build_otacerts_zip, build_self_signed_ota_x509_der, decrypt_vault_bundle,
+    encode_pkmd, encrypt_vault_bundle_random, execute_dry_run_flash, execute_dry_run_restore,
+    execute_prelock_check, inspect_avb_image, load_vault_state, parse_avb_footer,
+    rebuild_vbmeta_updating_partition, resign_inactive_slot_for_ota, resign_vbmeta_for_init_boot,
+    restore_encrypted_vault_bundle, save_vault_file_atomic, sign_partition_hash, verify_lock_set,
+    verify_partition_footer,
 };
 use aura_su::{
     AURAD_SOCKET_PATH, AuraSuInitBootRequest, AvbFooterStrategy, IpcRequest, IpcResponse,
@@ -46,7 +49,7 @@ fn read_passphrase(args: &[String]) -> Result<ZeroizingSecret, String> {
 pub fn cmd_avb(args: &[String]) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(
-            "usage: aura avb <keygen|inspect|sign|verify|lock-plan|export-pkmd|patch-lock-set|verify-chain|prelock-check|unlock-prep|resign-inactive-slot> [options]"
+            "usage: aura avb <keygen|inspect|sign|verify|lock-plan|export-pkmd|patch-lock-set|verify-chain|dry-run-flash|dry-run-restore|prelock-check|handoff|restore-vault|unlock-prep|resign-inactive-slot> [options]"
                 .into(),
         );
     };
@@ -59,7 +62,11 @@ pub fn cmd_avb(args: &[String]) -> Result<(), String> {
         "lock-plan" => cmd_lock_plan(rest),
         "export-pkmd" => cmd_export_pkmd(rest),
         "patch-lock-set" => cmd_patch_lock_set(rest),
+        "dry-run-flash" => cmd_dry_run_flash(rest),
+        "dry-run-restore" => cmd_dry_run_restore(rest),
         "prelock-check" => cmd_prelock_check(rest),
+        "handoff" => cmd_handoff(rest),
+        "restore-vault" => cmd_restore_vault(rest),
         "unlock-prep" => cmd_unlock_prep(rest),
         "resign-inactive-slot" => cmd_resign_inactive_slot(rest),
         other => Err(format!("unknown `aura avb` subcommand '{other}'")),
@@ -351,7 +358,8 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         let pubkey_hex = flag_value(args, "--pubkey").unwrap_or_else(|| "cold_bootstrap".into());
         let kmi = flag_value(args, "--kmi").ok_or("missing --kmi <kmi> when patching init_boot")?;
         let slot = flag_value(args, "--slot").unwrap_or_else(|| "_b".into());
-        let self_contained = args.iter().any(|a| a == "--self-contained");
+        let self_contained = args.iter().any(|a| a == "--self-contained")
+            || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
         let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
         let lkm_bin = std::fs::read(&lkm_path).map_err(|e| format!("read {lkm_path}: {e}"))?;
         let hook = SignedAvbFooterHook {
@@ -510,7 +518,8 @@ fn cmd_resign_inactive_slot(args: &[String]) -> Result<(), String> {
     let block_dir = flag_value(args, "--block-dir").unwrap_or_else(|| "/dev/block/by-name".into());
     let vab_merge_clean = args.iter().any(|a| a == "--vab-clean");
     let dry_run = args.iter().any(|a| a == "--dry-run");
-    let self_contained = args.iter().any(|a| a == "--self-contained");
+    let self_contained = args.iter().any(|a| a == "--self-contained")
+        || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
 
     let key = load_avb_key_auto(&key_path, args)?;
     let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
@@ -590,7 +599,8 @@ fn cmd_patch_lock_set(args: &[String]) -> Result<(), String> {
     let kmi = flag_value(args, "--kmi").ok_or("missing --kmi <kmi>")?;
     let out_dir = PathBuf::from(flag_value(args, "--out-dir").ok_or("missing --out-dir <dir>")?);
     let slot = flag_value(args, "--slot").unwrap_or_else(|| "_b".into());
-    let self_contained = args.iter().any(|a| a == "--self-contained");
+    let self_contained = args.iter().any(|a| a == "--self-contained")
+        || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
 
     let (key, _bundle) = load_avb_key_from_vault(&vault_path, args)?;
     let algo = key.default_algorithm();
@@ -691,6 +701,68 @@ fn cmd_verify_chain(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_prelock_check(args: &[String]) -> Result<(), String> {
+    let has_offline_flags = flag_value(args, "--pkmd").is_some()
+        || flag_value(args, "--vbmeta").is_some()
+        || flag_value(args, "--init-boot").is_some();
+    if !has_offline_flags || args.iter().any(|a| a == "--live") {
+        let state_path = flag_value(args, "--state")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(VAULT_STATE_PATH));
+        let block_dir =
+            flag_value(args, "--block-dir").unwrap_or_else(|| "/dev/block/by-name".into());
+        let boot_id = flag_value(args, "--boot-id").unwrap_or_else(|| {
+            std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        });
+        let selinux_enforcing = std::fs::read_to_string("/sys/fs/selinux/enforce")
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+        let oem_unlock_allowed = std::process::Command::new("getprop")
+            .arg("sys.oem_unlock_allowed")
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+        let aura_su_live = Path::new("/sys/module/aura_su").is_dir();
+        #[cfg(target_os = "linux")]
+        let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+        #[cfg(not(target_os = "linux"))]
+        let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+        let (locked, vbs) = match bl_guard.bootloader_state() {
+            aura_su::BootloaderState::Unlocked { .. } => (false, "orange".to_string()),
+            aura_su::BootloaderState::Locked {
+                verified_boot_state,
+                ..
+            } => (true, verified_boot_state.to_ascii_lowercase()),
+            aura_su::BootloaderState::UnknownFailClosed { .. } => (false, String::new()),
+        };
+        let st = execute_prelock_check(
+            &RealSys,
+            &state_path,
+            &block_dir,
+            &boot_id,
+            aura_su_live,
+            true,
+            selinux_enforcing,
+            oem_unlock_allowed,
+            &vbs,
+            locked,
+            now_epoch_s(),
+        )
+        .map_err(|e| e.to_string())?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?
+        );
+        return if st.stage == VaultSetupStage::DryRunVerified
+            || st.stage == VaultSetupStage::VaultLockedYellow
+        {
+            Ok(())
+        } else {
+            Err("live prelock-check did not pass; DO NOT run fastboot flashing lock".into())
+        };
+    }
+
     let pkmd_path = flag_value(args, "--pkmd").ok_or("missing --pkmd <pkmd.bin>")?;
     let vb_path = flag_value(args, "--vbmeta").ok_or("missing --vbmeta <vbmeta.img>")?;
     let ib_path = flag_value(args, "--init-boot").ok_or("missing --init-boot <init_boot.img>")?;
@@ -725,6 +797,182 @@ fn cmd_prelock_check(args: &[String]) -> Result<(), String> {
     } else {
         Err("prelock-check failed; DO NOT run fastboot flashing lock".into())
     }
+}
+
+fn cmd_dry_run_flash(args: &[String]) -> Result<(), String> {
+    let vault_path = flag_value(args, "--vault").unwrap_or_else(|| VAULT_KEYS_PATH.into());
+    let key = load_avb_key_auto(&vault_path, args)?;
+    let slot = flag_value(args, "--slot").unwrap_or_else(|| aura_su::detect_active_slot(&RealSys));
+    let init_path =
+        flag_value(args, "--init").unwrap_or_else(|| "/data/adb/aura/bin/aura-init".into());
+    let lkm_path = flag_value(args, "--lkm").unwrap_or_else(|| "/data/adb/aura/aura_su.ko".into());
+    let pubkey_hex = flag_value(args, "--pubkey").unwrap_or_else(|| "cold_bootstrap".into());
+    let kmi = flag_value(args, "--kmi").unwrap_or_else(|| "android14-6.1".into());
+    let block_dir = flag_value(args, "--block-dir").unwrap_or_else(|| "/dev/block/by-name".into());
+    let backup_dir = flag_value(args, "--backup-dir").unwrap_or_else(|| VAULT_BACKUP_DIR.into());
+    let state_path = flag_value(args, "--state")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_STATE_PATH));
+    let pkmd_path = flag_value(args, "--pkmd-out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_PKMD_PATH));
+    let self_contained = args.iter().any(|a| a == "--self-contained")
+        || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
+
+    let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
+    let lkm_bin = std::fs::read(&lkm_path).map_err(|e| format!("read {lkm_path}: {e}"))?;
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    #[cfg(target_os = "linux")]
+    let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+    #[cfg(not(target_os = "linux"))]
+    let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+    let sc = self_contained.then_some(SelfContainedPayload {
+        aura_daemon_bin: None,
+        trigger_template_apk: None,
+        cold_start_bootstrap: true,
+    });
+    let st = execute_dry_run_flash(
+        &RealSys,
+        &guard,
+        &DryRunFlashRequest {
+            slot: &slot,
+            block_dir: &block_dir,
+            backup_dir: &backup_dir,
+            state_path: &state_path,
+            pkmd_path: &pkmd_path,
+            aura_init_bin: &init_bin,
+            aura_su_ko: &lkm_bin,
+            pubkey_hex: &pubkey_hex,
+            kmi: &kmi,
+            self_contained: sc,
+            epoch_s: now_epoch_s(),
+        },
+        &key,
+        &boot_id,
+    )
+    .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn cmd_dry_run_restore(args: &[String]) -> Result<(), String> {
+    let block_dir = flag_value(args, "--block-dir").unwrap_or_else(|| "/dev/block/by-name".into());
+    let state_path = flag_value(args, "--state")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_STATE_PATH));
+    #[cfg(target_os = "linux")]
+    let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+    #[cfg(not(target_os = "linux"))]
+    let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+    let st = execute_dry_run_restore(&RealSys, &guard, &block_dir, &state_path, now_epoch_s())
+        .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&st).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn cmd_handoff(args: &[String]) -> Result<(), String> {
+    let state_path = flag_value(args, "--state")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_STATE_PATH));
+    let pkmd_path = flag_value(args, "--pkmd")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_PKMD_PATH));
+    let vault_path = flag_value(args, "--vault")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(VAULT_KEYS_PATH));
+    let as_json = args.iter().any(|a| a == "--json");
+
+    let st = load_vault_state(&RealSys, &state_path);
+    let pkmd =
+        std::fs::read(&pkmd_path).map_err(|e| format!("read {}: {e}", pkmd_path.display()))?;
+    let enc_vault = std::fs::read(&vault_path).ok();
+    let device = flag_value(args, "--device").unwrap_or_else(|| {
+        std::process::Command::new("getprop")
+            .arg("ro.product.device")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".into())
+    });
+    let slot = flag_value(args, "--slot")
+        .or_else(|| st.slot.clone())
+        .unwrap_or_else(|| aura_su::detect_active_slot(&RealSys));
+    #[cfg(target_os = "linux")]
+    let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+    #[cfg(not(target_os = "linux"))]
+    let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+    let vbs = match bl_guard.bootloader_state() {
+        aura_su::BootloaderState::Unlocked { .. } => "orange".to_string(),
+        aura_su::BootloaderState::Locked {
+            verified_boot_state,
+            ..
+        } => verified_boot_state.to_ascii_lowercase(),
+        aura_su::BootloaderState::UnknownFailClosed { .. } => "unknown".to_string(),
+    };
+    let oem_unlock_allowed = std::process::Command::new("getprop")
+        .arg("sys.oem_unlock_allowed")
+        .output()
+        .ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+    let dry_run_verified = st.stage == VaultSetupStage::DryRunVerified;
+    let chain_verified = st.last_prelock.as_ref().is_some_and(|p| p.all_passed);
+
+    let manifest = VaultHandoffManifest::build(
+        device,
+        slot,
+        vbs,
+        oem_unlock_allowed,
+        dry_run_verified,
+        st.dry_run_boot_id,
+        &pkmd,
+        enc_vault.as_deref(),
+        chain_verified,
+    )
+    .map_err(|e| e.to_string())?;
+    manifest.verify_integrity().map_err(|e| e.to_string())?;
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string(&manifest).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?
+        );
+    }
+    Ok(())
+}
+
+fn cmd_restore_vault(args: &[String]) -> Result<(), String> {
+    let input = flag_value(args, "--in")
+        .ok_or("usage: aura avb restore-vault --in <vault-keys.enc> [--expected-sha256 <hex>] [--out </data/adb/aura/vault-keys.enc>]")?;
+    let expected = flag_value(args, "--expected-sha256");
+    let out = flag_value(args, "--out").unwrap_or_else(|| VAULT_KEYS_PATH.into());
+    let bytes = std::fs::read(&input).map_err(|e| format!("read {input}: {e}"))?;
+    let sha =
+        restore_encrypted_vault_bundle(&RealSys, &bytes, expected.as_deref(), Path::new(&out))
+            .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "restored": true,
+            "path": out,
+            "sha256": sha,
+        }))
+        .map_err(|e| e.to_string())?
+    );
+    Ok(())
 }
 
 fn cmd_unlock_prep(args: &[String]) -> Result<(), String> {
@@ -1017,6 +1265,68 @@ mod tests {
             ]))
             .is_err()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn avb_cli_handoff_and_restore_vault_enforce_encryption() {
+        let dir = std::env::temp_dir().join(format!("aura_avb_handoff_cli_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let kp = AvbKeyPair::generate_with_seed(2048, [0x71u8; 32]).unwrap();
+        let pkmd = encode_pkmd(&kp.public_key()).unwrap();
+        let pkmd_path = dir.join("avb_pkmd.bin");
+        let state_path = dir.join("vault-state.json");
+        let vault_path = dir.join("vault-keys.enc");
+        std::fs::write(&pkmd_path, &pkmd).unwrap();
+
+        // Plaintext vault payload must be rejected by restore-vault and handoff.
+        let plain = dir.join("plain.key");
+        std::fs::write(&plain, b"-----BEGIN PRIVATE KEY-----").unwrap();
+        assert!(
+            cmd_avb(&s(&[
+                "restore-vault",
+                "--in",
+                plain.to_str().unwrap(),
+                "--out",
+                vault_path.to_str().unwrap(),
+            ]))
+            .is_err()
+        );
+
+        let mut enc = VAULT_MAGIC.to_vec();
+        enc.extend_from_slice(&[0x55u8; 80]);
+        let enc_in = dir.join("enc_in.enc");
+        std::fs::write(&enc_in, &enc).unwrap();
+        let sha = aura_pkg::sha256_hex(&enc);
+        cmd_avb(&s(&[
+            "restore-vault",
+            "--in",
+            enc_in.to_str().unwrap(),
+            "--expected-sha256",
+            &sha,
+            "--out",
+            vault_path.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        cmd_avb(&s(&[
+            "handoff",
+            "--json",
+            "--state",
+            state_path.to_str().unwrap(),
+            "--pkmd",
+            pkmd_path.to_str().unwrap(),
+            "--vault",
+            vault_path.to_str().unwrap(),
+            "--device",
+            "cheetah",
+            "--slot",
+            "_b",
+        ]))
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

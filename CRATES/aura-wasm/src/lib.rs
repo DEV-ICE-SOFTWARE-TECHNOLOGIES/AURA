@@ -2146,6 +2146,104 @@ fn build_minimal_demo_zip() -> Vec<u8> {
 /// # Safety
 /// `ptr` must point to `len` valid bytes in WASM linear memory.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_inspect(ptr: *const u8, len: usize) -> usize {
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    unsafe { aura_wasm_avb_inspect_image(ptr, len) }
+}
+
+/// Validates an AOSP `avb_pkmd.bin` blob (Montgomery `n0inv` & `rr`) in browser RAM and writes
+/// `{ valid, key_num_bits, n0inv, byte_len, sha256 }` JSON to `result_json`.
+///
+/// # Safety
+/// `ptr` must point to `len` valid bytes in WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_verify_pkmd(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return with_state(|st| {
+            st.last_err = "null or empty pkmd buffer".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    with_state(|st| match aura_avb::decode_pkmd(bytes) {
+        Ok(dec) => {
+            let val = serde_json::json!({
+                "valid": true,
+                "key_num_bits": dec.key_num_bits,
+                "n0inv": dec.n0inv,
+                "byte_len": bytes.len(),
+                "sha256": aura_pkg::sha256_hex(bytes),
+            });
+            match serde_json::to_string(&val) {
+                Ok(json) => {
+                    st.last_err.clear();
+                    st.result_json = json;
+                    st.result_json.len()
+                }
+                Err(e) => {
+                    st.last_err = e.to_string();
+                    0
+                }
+            }
+        }
+        Err(e) => {
+            st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
+/// Validates an AURA ↔ WebFlash `VaultHandoffManifest` JSON document in browser RAM,
+/// enforcing `AURAVLT1` encryption, `pkmd.bin` Montgomery constants, SHA-256 digests, and
+/// hard dry-run / OEM-unlock lock gates.
+///
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes in WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_verify_handoff(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return with_state(|st| {
+            st.last_err = "null or empty handoff JSON buffer".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    with_state(|st| {
+        let parsed = match serde_json::from_slice::<aura_avb::VaultHandoffManifest>(bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                st.last_err = format!("invalid handoff JSON: {e}");
+                return 0;
+            }
+        };
+        match parsed.verify_integrity() {
+            Ok(verified) => match serde_json::to_string(&verified.summary) {
+                Ok(json) => {
+                    st.last_err.clear();
+                    st.result_json = json;
+                    st.result_json.len()
+                }
+                Err(e) => {
+                    st.last_err = e.to_string();
+                    0
+                }
+            },
+            Err(e) => {
+                st.last_err = e.to_string();
+                0
+            }
+        }
+    })
+}
+
+/// Parses an `AVB0` VBMeta OR `AVBf`-footer partition buffer in browser RAM and writes
+/// the full [`aura_avb::AvbImageInspection`] JSON to `result_json`.
+///
+/// # Safety
+/// `ptr` must point to `len` valid bytes in WASM linear memory.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn aura_wasm_avb_inspect_image(ptr: *const u8, len: usize) -> usize {
     if ptr.is_null() || len == 0 {
         return with_state(|st| {
@@ -2781,5 +2879,56 @@ title = "Options"
             assert_eq!(st.app.root_subtab, RootSubtab::Vault);
         });
         let _ = aura_wasm_set_root_subtab(0);
+    }
+
+    #[test]
+    fn wasm_avb_verify_pkmd_and_handoff_enforce_gates() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let kp = aura_avb::AvbKeyPair::generate_with_seed(2048, [0x74u8; 32]).unwrap();
+        let pkmd = aura_avb::encode_pkmd(&kp.public_key()).unwrap();
+
+        let plen = unsafe { aura_wasm_avb_verify_pkmd(pkmd.as_ptr(), pkmd.len()) };
+        assert!(plen > 0);
+        let pj: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(pj["valid"], true);
+        assert_eq!(pj["key_num_bits"], 2048);
+
+        let mut bad_pkmd = pkmd.clone();
+        bad_pkmd[5] ^= 0x01;
+        assert_eq!(
+            unsafe { aura_wasm_avb_verify_pkmd(bad_pkmd.as_ptr(), bad_pkmd.len()) },
+            0
+        );
+
+        let mut enc_vault = aura_avb::VAULT_MAGIC.to_vec();
+        enc_vault.extend_from_slice(&[0x33u8; 64]);
+        let manifest_ok = aura_avb::VaultHandoffManifest::build(
+            "cheetah",
+            "_b",
+            "orange",
+            true,
+            true,
+            Some("boot-99".into()),
+            &pkmd,
+            Some(&enc_vault),
+            true,
+        )
+        .unwrap();
+        let ok_bytes = serde_json::to_vec(&manifest_ok).unwrap();
+        assert!(unsafe { aura_wasm_avb_verify_handoff(ok_bytes.as_ptr(), ok_bytes.len()) } > 0);
+        let hj: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(hj["valid"], true);
+        assert_eq!(hj["ready_for_lock"], true);
+        assert_eq!(hj["has_encrypted_vault"], true);
+
+        let manifest_blocked = aura_avb::VaultHandoffManifest::build(
+            "cheetah", "_b", "orange", true, false, None, &pkmd, None, false,
+        )
+        .unwrap();
+        let blk_bytes = serde_json::to_vec(&manifest_blocked).unwrap();
+        assert!(unsafe { aura_wasm_avb_verify_handoff(blk_bytes.as_ptr(), blk_bytes.len()) } > 0);
+        let bj: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(bj["valid"], true);
+        assert_eq!(bj["ready_for_lock"], false);
     }
 }
