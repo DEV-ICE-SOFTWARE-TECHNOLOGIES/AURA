@@ -39,6 +39,9 @@ use crate::ipc_client::IpcClient;
 #[cfg(unix)]
 pub trait GuiLauncher: Send + Sync {
     fn launch_surface_control_gui(&self) -> Result<(), String>;
+    fn launch_prompt_modal(&self, _request_id: u64) -> Result<(), String> {
+        Ok(())
+    }
     fn stop_active_gui_except(&self, _except_pid: Option<u32>) {}
 }
 
@@ -46,6 +49,9 @@ pub trait GuiLauncher: Send + Sync {
 #[allow(dead_code)]
 pub trait GuiLauncher: Send + Sync {
     fn launch_surface_control_gui(&self) -> Result<(), String>;
+    fn launch_prompt_modal(&self, _request_id: u64) -> Result<(), String> {
+        Ok(())
+    }
     fn stop_active_gui_except(&self, _except_pid: Option<u32>) {}
 }
 
@@ -87,9 +93,9 @@ fn wait_for_surfaceflinger_ready(max_wait_ms: u64) {
     }
 }
 
-impl GuiLauncher for DefaultGuiLauncher {
-    #[cfg(target_os = "linux")]
-    fn launch_surface_control_gui(&self) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+impl DefaultGuiLauncher {
+    fn spawn_android_gui(&self, args: &[&str]) -> Result<(), String> {
         use std::process::{Command, Stdio};
 
         // HyperOS 4 late-load safety: ensure SurfaceFlinger is alive before binding AuraBridge.dex.
@@ -105,7 +111,7 @@ impl GuiLauncher for DefaultGuiLauncher {
         });
 
         let mut cmd = Command::new(&bin);
-        cmd.args(["run", "--backend", "android"])
+        cmd.args(args)
             .env_remove("LD_PRELOAD")
             .env_remove("LD_LIBRARY_PATH")
             .env_remove("CLASSPATH")
@@ -207,6 +213,33 @@ impl GuiLauncher for DefaultGuiLauncher {
             }
         });
         Ok(())
+    }
+}
+
+impl GuiLauncher for DefaultGuiLauncher {
+    #[cfg(target_os = "linux")]
+    fn launch_surface_control_gui(&self) -> Result<(), String> {
+        self.spawn_android_gui(&["run", "--backend", "android"])
+    }
+
+    #[cfg(target_os = "linux")]
+    fn launch_prompt_modal(&self, request_id: u64) -> Result<(), String> {
+        if let Some(pid) = *self.active_gui_pid.lock().expect("active_gui_pid lock")
+            && pid > 1
+            && unsafe { libc::kill(pid as i32, 0) == 0 }
+        {
+            // Running UI polls GetPendingSuPrompt every 250ms.
+            return Ok(());
+        }
+        let rid = request_id.to_string();
+        self.spawn_android_gui(&[
+            "run",
+            "--backend",
+            "android",
+            "--prompt-only",
+            "--request-id",
+            &rid,
+        ])
     }
 
     #[cfg(target_os = "linux")]
@@ -3074,16 +3107,7 @@ mod unix_server {
                                     timeout_secs,
                                     remaining_secs: timeout_secs,
                                 });
-                            if let Ok(exe) = std::env::current_exe() {
-                                let _ = std::process::Command::new(exe)
-                                    .args([
-                                        "ui",
-                                        "--prompt-only",
-                                        "--request-id",
-                                        &req.request_id.to_string(),
-                                    ])
-                                    .spawn();
-                            }
+                            let _ = st_ev.gui_launcher.launch_prompt_modal(req.request_id);
                         }
                     });
                 }

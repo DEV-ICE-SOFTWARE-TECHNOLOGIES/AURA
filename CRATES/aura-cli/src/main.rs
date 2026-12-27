@@ -539,7 +539,7 @@ mod live_linux {
             let short_hash: String = hash.chars().take(16).collect();
             let storage = crate::kiosk_runner::probe_device_storage_state(&manifest);
             app.enter_kiosk_install(manifest, Some(zp.clone()), Some(short_hash), storage);
-        } else {
+        } else if !prompt_only {
             app.start_splash();
         }
         for cue in app.take_pending_sounds() {

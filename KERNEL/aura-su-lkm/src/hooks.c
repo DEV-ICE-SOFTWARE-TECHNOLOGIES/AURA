@@ -19,6 +19,7 @@
 #include <linux/bio.h>
 #include <linux/blk_types.h>
 #include <linux/blkdev.h>
+#include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/err.h>
 #include <linux/fs.h>
@@ -615,10 +616,24 @@ static int kp_bprm_check_pre(struct kprobe *p, struct pt_regs *regs)
 	}
 
 	now = hooks_now_sec();
+	uid = from_kuid_munged(&init_user_ns, current_uid());
+	if (uid != 0 && bprm->cred &&
+	    strcmp(path, "/data/adb/aura/bin/su") == 0 &&
+	    aura_su_hooks_should_prompt_exec(uid, path, now,
+					     atomic_read(&g_daemon_authed))) {
+		bprm->cred->uid = make_kuid(&init_user_ns, uid);
+		bprm->cred->euid = GLOBAL_ROOT_UID;
+		bprm->cred->suid = GLOBAL_ROOT_UID;
+		bprm->cred->fsuid = GLOBAL_ROOT_UID;
+		bprm->cred->cap_permitted = CAP_FULL_SET;
+		bprm->cred->cap_effective = CAP_FULL_SET;
+		aura_su_apply_su_sid_to_cred(bprm->cred);
+		return 0;
+	}
+
 	if (aura_su_grant_active_count(now) == 0)
 		return 0;
 
-	uid = from_kuid_munged(&init_user_ns, current_uid());
 	if (uid == 0)
 		return 0;
 
