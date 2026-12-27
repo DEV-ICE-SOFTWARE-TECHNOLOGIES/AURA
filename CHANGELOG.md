@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261267] — 2026-12-27
+
+### Changes
+- feat(aura-vault): add 5-step In-App AVB Yellow wizard, persistent dry-run state machine, and automatic WebFlash handoff (`c2dffce`)
+
+---
+
 ## [V261266] — 2026-12-27
 
 ### Changes
