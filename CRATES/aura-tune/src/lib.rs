@@ -27,6 +27,7 @@ pub use stage1::{
     build_stage1_plan, check_kmi_lkm_compat,
 };
 pub use stage2_dtbo::{
-    DtboGpuOpp, DtboGpuTuneDecision, DtboGpuTuneRequest, FdtHeaderInfo, inspect_fdt_blob,
+    DT_TABLE_MAGIC, DtboGpuOpp, DtboGpuTuneDecision, DtboGpuTuneRequest, DtboRewriteReport,
+    FdtHeaderInfo, inspect_fdt_blob, rewrite_adreno_dtbo_image, rewrite_adreno_fdt_opps,
     validate_dtbo_tune_gates,
 };

@@ -5028,6 +5028,61 @@ mod suite_cmds {
             )),
         }
     }
+    pub(crate) fn cmd_handoff(args: &[String]) -> Result<(), String> {
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        let as_json = args.iter().any(|a| a == "--json");
+        let socket_path = args
+            .windows(2)
+            .find(|w| w[0] == "--socket")
+            .map(|w| w[1].clone())
+            .unwrap_or_else(|| AURAD_SOCKET_PATH.to_string());
+        let cfg = aura_su::SesameHandoffConfig {
+            current_euid: daemon::current_euid(),
+            socket_path: socket_path.clone(),
+            dry_run,
+            ..aura_su::SesameHandoffConfig::default()
+        };
+        #[cfg(target_os = "linux")]
+        let env = aura_su::LinuxSessionProbeEnv;
+        #[cfg(not(target_os = "linux"))]
+        let env = aura_su::MockSessionEnv::default();
+        let report =
+            aura_su::execute_sesame_handoff(&RealSys, &env, &cfg).map_err(|e| e.to_string())?;
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+        } else {
+            println!(
+                "Ghost-Session handoff ({:?}): write_guard={} enforcing_preserved={} socket={}",
+                report.session_mode,
+                report.write_guard_active,
+                report.selinux_enforcing_preserved,
+                report.socket_path
+            );
+        }
+        if !dry_run {
+            let client = ipc_client::IpcClient::new(PathBuf::from(&socket_path));
+            if client.ping().is_err() {
+                let exe = std::env::current_exe()
+                    .unwrap_or_else(|_| PathBuf::from(aura_su::AURA_RUNTIME_BIN));
+                let _ = std::process::Command::new(exe)
+                    .args([
+                        "daemon",
+                        "start",
+                        "--entry-stage",
+                        "sesame-handoff",
+                        "--socket",
+                        &socket_path,
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "recovery-lite")]
@@ -5061,6 +5116,7 @@ fn main() -> ExitCode {
         "uninstall" => setup_cmd::cmd_uninstall(&args[1..]),
         "boot-guard" => setup_cmd::cmd_boot_guard_shorthand(&args[1..]),
         "daemon" => daemon::run_daemon(&args[1..]),
+        "handoff" => cmd_handoff(&args[1..]),
         "takeover" => cmd_takeover(&args[1..]),
         "root" => cmd_root(&args[1..]),
         "avb" => {

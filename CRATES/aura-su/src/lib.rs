@@ -199,9 +199,10 @@ pub use takeover::{
 pub use temp_root::detect_ksu_throne_external;
 pub use temp_root::{
     EPHEMERAL_SESSION_STATE_PATH, EntryStage, EphemeralSessionState, KSUD_SEARCH_PATHS,
-    MockSoftRebootExecutor, RecommendedReboot, SoftRebootExecutor, SoftRebootOutcome,
-    SystemSoftRebootExecutor, TEMP_ROOT_AUDIT_LOG_PATH, TRUST_BAR_LABEL_TEMP_ROOT_LOCKED_BL,
-    TempRootRuntimeStatus, evaluate_runtime_status, has_ksud_binary, init_or_load_ephemeral_state,
+    MockSoftRebootExecutor, RecommendedReboot, SESAME_HANDOFF_MARKER_PATH, SesameHandoffConfig,
+    SesameHandoffReport, SoftRebootExecutor, SoftRebootOutcome, SystemSoftRebootExecutor,
+    TEMP_ROOT_AUDIT_LOG_PATH, TRUST_BAR_LABEL_TEMP_ROOT_LOCKED_BL, TempRootRuntimeStatus,
+    evaluate_runtime_status, execute_sesame_handoff, has_ksud_binary, init_or_load_ephemeral_state,
     load_valid_ephemeral_state, perform_soft_reboot, save_ephemeral_state_atomic,
 };
 pub use uapi::{

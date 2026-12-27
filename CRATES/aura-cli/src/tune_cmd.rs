@@ -156,6 +156,78 @@ pub fn cmd_tune(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        "dtbo-rewrite" => {
+            let input = flag_value(rest, "--input").ok_or(
+                "usage: aura tune dtbo-rewrite --input <dtbo.img> --output <out.img> --codename <name> --soc <soc> --opps <mhz:lvl,...> [--trust-mode aura_full|aura_vault] [--dry-run]",
+            )?;
+            let output = flag_value(rest, "--output").ok_or("missing --output <out.img>")?;
+            let codename = flag_value(rest, "--codename").ok_or("missing --codename <name>")?;
+            let soc = flag_value(rest, "--soc").ok_or("missing --soc <soc>")?;
+            let opps_raw = flag_value(rest, "--opps").ok_or("missing --opps <mhz:lvl,...>")?;
+            let dry_run = rest.iter().any(|a| a == "--dry-run");
+            let trust_mode = match flag_value(rest, "--trust-mode")
+                .unwrap_or_else(|| "aura_full".into())
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "aura_vault" | "vault" => aura_su::TrustMode::AuraVault,
+                "ghost_session" | "ghost" => aura_su::TrustMode::GhostSession,
+                _ => aura_su::TrustMode::AuraFull,
+            };
+            let opps = opps_raw
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|pair| {
+                    let (m, l) = pair
+                        .split_once(':')
+                        .ok_or_else(|| format!("invalid OPP '{pair}' (expected mhz:lvl)"))?;
+                    Ok(aura_tune::DtboGpuOpp {
+                        freq_mhz: m
+                            .trim()
+                            .parse::<u32>()
+                            .map_err(|_| format!("bad mhz '{m}'"))?,
+                        voltage_level: l
+                            .trim()
+                            .parse::<u32>()
+                            .map_err(|_| format!("bad lvl '{l}'"))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let bytes = std::fs::read(&input).map_err(|e| format!("read {input}: {e}"))?;
+            #[cfg(target_os = "linux")]
+            let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+            #[cfg(not(target_os = "linux"))]
+            let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+            let permit = guard
+                .issue_write_permit(aura_su::ProtectedOperation::BootPartitionWrite)
+                .map_err(|e| e.to_string())?;
+            let quirks = include_str!("../../../REGISTRY/device-quirks.toml");
+            let req = aura_tune::DtboGpuTuneRequest {
+                device_codename: codename,
+                soc_prefix: soc,
+                trust_mode,
+                opps,
+                try_once_enabled: true,
+                max_boot_failures: 3,
+            };
+            let (patched, report) =
+                aura_tune::rewrite_adreno_dtbo_image(&bytes, &req, Some(&permit), quirks)
+                    .map_err(|e| e.to_string())?;
+            if !dry_run {
+                aura_su::write_file_atomic(
+                    &aura_su::RealSys,
+                    std::path::Path::new(&output),
+                    &patched,
+                    0o644,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         other => Err(format!("unknown `aura tune` subcommand '{other}'")),
     }
 }

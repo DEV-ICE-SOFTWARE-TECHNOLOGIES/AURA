@@ -628,11 +628,29 @@ fn detect_late_load(env: &dyn SessionProbeEnv) -> (bool, Option<String>) {
     {
         return (true, Some("env:KSU_LATE_LOAD=1".to_string()));
     }
-    if env
-        .get_env("AURA_ENTRY_STAGE")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("late-load"))
-    {
-        return (true, Some("env:AURA_ENTRY_STAGE=late-load".to_string()));
+    if env.get_env("AURA_ENTRY_STAGE").is_some_and(|v| {
+        let low = v.trim().to_ascii_lowercase();
+        matches!(
+            low.as_str(),
+            "late-load" | "sesame-handoff" | "sesame" | "ghost-session"
+        )
+    }) {
+        return (
+            true,
+            Some(format!(
+                "env:AURA_ENTRY_STAGE={}",
+                env.get_env("AURA_ENTRY_STAGE").unwrap_or_default().trim()
+            )),
+        );
+    }
+    if env.path_exists(crate::temp_root::SESAME_HANDOFF_MARKER_PATH) {
+        return (
+            true,
+            Some(format!(
+                "marker:{}",
+                crate::temp_root::SESAME_HANDOFF_MARKER_PATH
+            )),
+        );
     }
     if env.path_exists(LATE_LOAD_MARKER_PATH) {
         return (true, Some(format!("marker:{LATE_LOAD_MARKER_PATH}")));
@@ -1207,5 +1225,19 @@ mod tests {
                 .issue_write_permit(ProtectedOperation::InitBootPartitionWrite)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn sesame_handoff_marker_keeps_locked_bl_green_write_guard_active() {
+        let env = MockSessionEnv::new()
+            .with_cmdline("androidboot.flash.locked=1 androidboot.verifiedbootstate=green")
+            .with_path(crate::temp_root::SESAME_HANDOFF_MARKER_PATH);
+        let guard = LockedBootloaderGuard::probe(&env);
+        assert_eq!(guard.session_mode(), SessionMode::TemporaryRootLockedBl);
+        assert!(guard.write_guard_active());
+        assert!(guard.is_temp_root());
+        for op in ProtectedOperation::ALL {
+            assert!(guard.issue_write_permit(op).is_err());
+        }
     }
 }

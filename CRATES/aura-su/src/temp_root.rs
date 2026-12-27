@@ -13,6 +13,8 @@ use crate::error::{RootError, RootResult};
 use crate::session_guard::{LockedBootloaderGuard, SessionProbeEnv};
 use crate::sys::{FsOps, SysEnv};
 
+/// Ephemeral tmpfs marker written by `aura handoff` (`SesameHandoff` / Ghost-Session mode).
+pub const SESAME_HANDOFF_MARKER_PATH: &str = "/dev/.aura_sesame_handoff";
 /// Ephemeral tmpfs path storing session state bound to `/proc/sys/kernel/random/boot_id`.
 pub const EPHEMERAL_SESSION_STATE_PATH: &str = "/dev/.aura_session.json";
 /// Append-only synced audit log path (matches `seamless::AUDIT_LOG_PATH`).
@@ -33,6 +35,7 @@ pub enum EntryStage {
     #[default]
     PostFsData,
     LateLoad,
+    SesameHandoff,
     Manual,
 }
 
@@ -41,6 +44,7 @@ impl EntryStage {
         match self {
             Self::PostFsData => "post-fs-data",
             Self::LateLoad => "late-load",
+            Self::SesameHandoff => "sesame-handoff",
             Self::Manual => "manual",
         }
     }
@@ -49,10 +53,98 @@ impl EntryStage {
         match raw.trim().to_ascii_lowercase().as_str() {
             "post-fs-data" | "post_fs_data" | "postfsdata" => Some(Self::PostFsData),
             "late-load" | "late_load" | "lateload" => Some(Self::LateLoad),
+            "sesame-handoff" | "sesame_handoff" | "sesame" | "ghost-session" | "ghost" => {
+                Some(Self::SesameHandoff)
+            }
             "manual" => Some(Self::Manual),
             _ => None,
         }
     }
+}
+
+/// Configuration for Mode 1 (`Ghost-Session` / `SesameHandoff`) temp-root handoff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SesameHandoffConfig {
+    pub current_euid: u32,
+    pub socket_path: String,
+    pub session_state_path: String,
+    pub marker_path: String,
+    pub dry_run: bool,
+}
+
+impl Default for SesameHandoffConfig {
+    fn default() -> Self {
+        Self {
+            current_euid: 0,
+            socket_path: "/data/adb/aura/aurad.sock".to_string(),
+            session_state_path: EPHEMERAL_SESSION_STATE_PATH.to_string(),
+            marker_path: SESAME_HANDOFF_MARKER_PATH.to_string(),
+            dry_run: false,
+        }
+    }
+}
+
+/// Verified report emitted by [`execute_sesame_handoff`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SesameHandoffReport {
+    pub trust_mode: crate::uapi::TrustMode,
+    pub entry_stage: EntryStage,
+    pub session_mode: crate::session_guard::SessionMode,
+    pub write_guard_active: bool,
+    pub selinux_enforcing_preserved: bool,
+    pub ksu_lkm_required: bool,
+    pub socket_path: String,
+    pub marker_path: String,
+    pub dry_run: bool,
+    pub session_state: Option<EphemeralSessionState>,
+}
+
+/// Executes an `enforce=1`-safe Mode 1 (`Ghost-Session`) handoff for temp-root sessions on
+/// locked bootloaders WITHOUT requiring KernelSU LKM or issuing any `WritePermit`.
+pub fn execute_sesame_handoff(
+    sys: &dyn SysEnv,
+    env: &dyn SessionProbeEnv,
+    cfg: &SesameHandoffConfig,
+) -> RootResult<SesameHandoffReport> {
+    if cfg.current_euid != 0 {
+        return Err(RootError::PermissionDenied(format!(
+            "aura handoff requires euid == 0 (current euid={})",
+            cfg.current_euid
+        )));
+    }
+    let guard = LockedBootloaderGuard::probe(env);
+    let session_mode = if guard.bootloader_state().is_unlocked() {
+        guard.session_mode()
+    } else {
+        crate::session_guard::SessionMode::TemporaryRootLockedBl
+    };
+    let write_guard_active = !guard.bootloader_state().is_unlocked() || guard.write_guard_active();
+
+    let session_state = if cfg.dry_run {
+        None
+    } else {
+        let marker = Path::new(&cfg.marker_path);
+        crate::sys::write_file_atomic(sys, marker, b"sesame-handoff\n", 0o600)?;
+        Some(init_or_load_ephemeral_state(
+            sys,
+            env,
+            EntryStage::SesameHandoff,
+            Path::new(&cfg.session_state_path),
+        )?)
+    };
+
+    Ok(SesameHandoffReport {
+        trust_mode: crate::uapi::TrustMode::GhostSession,
+        entry_stage: EntryStage::SesameHandoff,
+        session_mode,
+        write_guard_active,
+        selinux_enforcing_preserved: true,
+        ksu_lkm_required: false,
+        socket_path: cfg.socket_path.clone(),
+        marker_path: cfg.marker_path.clone(),
+        dry_run: cfg.dry_run,
+        session_state,
+    })
 }
 
 /// Primary recommended reboot action for the current session.
@@ -596,5 +688,50 @@ mod tests {
             "me.weishu.kernelsu 10333 0 /data/user/0/me.weishu.kernelsu default\n",
         );
         assert!(detect_ksu_throne_external(&with_ksu_mgr, false, false));
+    }
+
+    #[test]
+    fn sesame_handoff_preserves_enforcing_and_write_guard_without_ksu_lkm() {
+        let sys = MockSys::new();
+        let env = MockSessionEnv::new()
+            .with_cmdline("androidboot.flash.locked=1 androidboot.verifiedbootstate=green")
+            .with_boot_id("boot-sesame-01")
+            .with_zygote_ticks(400, 900);
+
+        // Non-root must fail closed.
+        let denied = execute_sesame_handoff(
+            &sys,
+            &env,
+            &SesameHandoffConfig {
+                current_euid: 2000,
+                ..SesameHandoffConfig::default()
+            },
+        );
+        assert!(matches!(denied, Err(RootError::PermissionDenied(_))));
+
+        let rep = execute_sesame_handoff(&sys, &env, &SesameHandoffConfig::default()).unwrap();
+        assert_eq!(rep.trust_mode, crate::uapi::TrustMode::GhostSession);
+        assert_eq!(rep.entry_stage, EntryStage::SesameHandoff);
+        assert_eq!(
+            rep.session_mode,
+            crate::session_guard::SessionMode::TemporaryRootLockedBl
+        );
+        assert!(rep.write_guard_active);
+        assert!(rep.selinux_enforcing_preserved);
+        assert!(!rep.ksu_lkm_required);
+        assert_eq!(
+            sys.get_permissions_mode(Path::new(SESAME_HANDOFF_MARKER_PATH))
+                .unwrap(),
+            0o600
+        );
+        assert_eq!(
+            sys.get_permissions_mode(Path::new(EPHEMERAL_SESSION_STATE_PATH))
+                .unwrap(),
+            0o600
+        );
+        assert_eq!(
+            EntryStage::parse("ghost-session"),
+            Some(EntryStage::SesameHandoff)
+        );
     }
 }

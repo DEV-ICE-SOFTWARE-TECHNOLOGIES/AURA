@@ -2672,12 +2672,12 @@ mod unix_server {
                 }
                 "--entry-stage" => {
                     i += 1;
-                    let raw = args
-                        .get(i)
-                        .ok_or("--entry-stage requires post-fs-data|late-load|manual")?;
+                    let raw = args.get(i).ok_or(
+                        "--entry-stage requires post-fs-data|late-load|sesame-handoff|manual",
+                    )?;
                     entry_stage = EntryStage::parse(raw).ok_or_else(|| {
                         format!(
-                            "invalid --entry-stage '{raw}' (expected post-fs-data|late-load|manual)"
+                            "invalid --entry-stage '{raw}' (expected post-fs-data|late-load|sesame-handoff|manual)"
                         )
                     })?;
                 }
@@ -2693,6 +2693,13 @@ mod unix_server {
         if entry_stage == EntryStage::LateLoad {
             let _ = sys.write_string(Path::new(aura_su::LATE_LOAD_MARKER_PATH), "");
             let _ = sys.set_permissions_mode(Path::new(aura_su::LATE_LOAD_MARKER_PATH), 0o600);
+        } else if entry_stage == EntryStage::SesameHandoff {
+            let _ = aura_su::write_file_atomic(
+                &sys,
+                Path::new(aura_su::SESAME_HANDOFF_MARKER_PATH),
+                b"sesame-handoff\n",
+                0o600,
+            );
         }
 
         // Idempotent `daemon start`: if an existing aurad is already healthy on the socket, exit 0.

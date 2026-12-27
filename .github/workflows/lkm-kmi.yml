@@ -22,6 +22,11 @@ on:
         required: false
         default: 'dev'
         type: string
+      build_feature_lkms:
+        description: 'Also build optional GKI feature LKMs (wireguard, btrfs, ntfs3, overlay, usb_f_hid)'
+        required: false
+        default: true
+        type: boolean
   workflow_call:
     inputs:
       release_tag:
@@ -29,6 +34,11 @@ on:
         required: false
         default: 'dev'
         type: string
+      build_feature_lkms:
+        description: 'Also build optional GKI feature LKMs (wireguard, btrfs, ntfs3, overlay, usb_f_hid)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -157,4 +167,82 @@ jobs:
             /tmp/aura-kmi-pool/*_aura_su.meta.json
             /tmp/aura-kmi-pool/kmi-pool-manifest.json
             /tmp/aura-kmi-pool/SHA256SUMS.txt
+          retention-days: 7
+
+  feature-lkms-gki-build:
+    name: Optional GKI Feature LKMs (${{ matrix.kmi }})
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && (inputs.build_feature_lkms == true)
+    needs: lkm-host-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kmi: android14-6.1
+            branch: aosp_kernel-common-android14-6.1
+            fallback_build_id: '16614533'
+          - kmi: android15-6.6
+            branch: aosp_kernel-common-android15-6.6
+            fallback_build_id: '17331299'
+          - kmi: android16-6.12
+            branch: aosp_kernel-common-android16-6.12
+            fallback_build_id: '17325054'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build optional feature LKMs ephemerally outside Git
+        run: |
+          set -euo pipefail
+          bash SCRIPTS/build-feature-lkms.sh \
+            --kmi "${{ matrix.kmi }}" \
+            --branch "${{ matrix.branch }}" \
+            --fallback-build-id "${{ matrix.fallback_build_id }}" \
+            --modules "wireguard,btrfs,ntfs3,overlay,usb_f_hid" \
+            --out-dir /tmp/aura-feature-lkms-out \
+            --workdir "/tmp/aura-feature-lkms-${{ matrix.kmi }}"
+      - name: Upload ephemeral feature LKM artifacts (${{ matrix.kmi }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: aura-feature-lkms-${{ matrix.kmi }}
+          if-no-files-found: ignore
+          path: |
+            /tmp/aura-feature-lkms-out/*.ko
+            /tmp/aura-feature-lkms-out/*.meta.json
+          retention-days: 7
+
+  feature-lkms-manifest:
+    name: Assemble Feature LKMs Manifest & SHA256SUMS
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && (inputs.build_feature_lkms == true)
+    needs: feature-lkms-gki-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download built feature LKMs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: aura-feature-lkms-*
+          path: /tmp/aura-feature-pool
+          merge-multiple: true
+        continue-on-error: true
+      - name: Generate feature-lkms-manifest.json & FEATURE_LKMS_SHA256SUMS.txt
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || 'dev' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/aura-feature-pool
+          python3 -m py_compile SCRIPTS/generate_feature_lkm_manifest.py
+          python3 SCRIPTS/generate_feature_lkm_manifest.py \
+            --pool-dir /tmp/aura-feature-pool \
+            --out-manifest /tmp/aura-feature-pool/feature-lkms-manifest.json \
+            --out-sums /tmp/aura-feature-pool/FEATURE_LKMS_SHA256SUMS.txt \
+            --tag "$RELEASE_TAG" \
+            --repo "${GITHUB_REPOSITORY}"
+      - name: Upload unified ephemeral feature LKMs artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: aura-feature-lkms-pool
+          path: |
+            /tmp/aura-feature-pool/*.ko
+            /tmp/aura-feature-pool/*.meta.json
+            /tmp/aura-feature-pool/feature-lkms-manifest.json
+            /tmp/aura-feature-pool/FEATURE_LKMS_SHA256SUMS.txt
           retention-days: 7
