@@ -501,16 +501,19 @@
       $("mirrorFps").textContent = "IDLE";
     }
 
-    $("btnConnect").onclick = async () => {
+    async function connectAdbDevice() {
       if (!manager) {
         log("[err] WebUSB is not supported in this browser. Please use Chrome or Edge.");
         setConn("err", "WebUSB Unsupported");
-        return;
+        return false;
       }
       try {
         setConn("busy", "Requesting USB...");
         const dev = await manager.requestDevice();
-        if (!dev) { setConn("idle", "Disconnected"); return; }
+        if (!dev) {
+          setConn("idle", "Disconnected");
+          return false;
+        }
         setConn("busy", "Authorizing ADB...");
         const conn = await dev.connect();
         const transport = await AdbDaemonTransport.authenticate({
@@ -522,11 +525,15 @@
         setConn("ok", "Connected: " + dev.serial);
         log("[adb] Connected cleanly to " + dev.serial);
         await probeDevice();
+        return true;
       } catch (e) {
         log("[err] " + e.message);
         setConn("err", "Connection failed");
+        return false;
       }
-    };
+    }
+
+    $("btnConnect").onclick = () => connectAdbDevice();
 
     $("btnDisconnect").onclick = async () => {
       mirrorActive = false;
@@ -988,9 +995,8 @@
     $("btnAvbAutoSync").onclick = async () => {
       try {
         if (!adb) {
-          $("btnConnect").click();
-          await new Promise((r) => setTimeout(r, 1200));
-          if (!adb) throw new Error("Connect WebUSB ADB first, then click Sync again.");
+          const ok = await connectAdbDevice();
+          if (!ok || !adb) throw new Error("WebUSB ADB connection cancelled or failed.");
         }
         avbLog("[sync] " + VAULT_I18N[avbLang].syncing);
         let raw = await shellText("/data/adb/aura/bin/aura avb handoff --json").catch(() => "");
