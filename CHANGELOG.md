@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261252] — 2026-12-27
+
+### Changes
+- feat(ota,version): unify AURA release version tags, add Pure-Rust Android DNS resolver, and enable module-free 1-tap OTA updates (`d1a89cc`)
+
+---
+
 ## [V261251] — 2026-12-27
 
 ### Changes
