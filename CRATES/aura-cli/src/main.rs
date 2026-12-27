@@ -8,6 +8,8 @@ mod avb_cmd;
 #[cfg(feature = "recovery-lite")]
 mod daemon;
 #[cfg(feature = "recovery-lite")]
+mod daemon_su_prompt;
+#[cfg(feature = "recovery-lite")]
 mod daemon_su_tune;
 #[cfg(feature = "recovery-lite")]
 mod daemon_suite;
@@ -346,6 +348,8 @@ mod live_linux {
         let mut kiosk_zip: Option<String> = None;
         let mut setup_wizard_mode = false;
         let mut setup_zip: Option<String> = None;
+        let mut prompt_only = false;
+        let mut prompt_request_id: Option<u64> = None;
 
         let mut i = 0;
         while i < args.len() {
@@ -394,6 +398,13 @@ mod live_linux {
                 "--zip" => {
                     i += 1;
                     setup_zip = Some(args.get(i).ok_or("--zip requires a ZIP path")?.clone());
+                }
+                "--prompt-only" => {
+                    prompt_only = true;
+                }
+                "--request-id" => {
+                    i += 1;
+                    prompt_request_id = args.get(i).and_then(|s| s.parse::<u64>().ok());
                 }
                 other => return Err(format!("unknown option '{other}'")),
             }
@@ -478,6 +489,37 @@ mod live_linux {
         if !is_recovery {
             sync_live_grants_into_app(&mut app);
             sync_live_tune_into_app(&mut app);
+            if let Ok(IpcResponse::Ok { data }) =
+                IpcClient::default().send(IpcRequest::GetSuPromptConfig)
+            {
+                if let Some(m) = data.get("mode").and_then(|v| v.as_str()) {
+                    app.su_prompt_ui.mode = aura_core::SuPromptModeUi::from_slug(m);
+                }
+                app.su_prompt_ui.zero_touch_count = data
+                    .get("zero_touch_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                if let Ok(missed) =
+                    serde_json::from_value(data.get("missed_prompts").cloned().unwrap_or_default())
+                {
+                    app.su_prompt_ui.missed_prompts = missed;
+                }
+            }
+        }
+        if prompt_only {
+            app.su_prompt_ui.prompt_only_mode = true;
+            if let Ok(IpcResponse::Ok { data }) =
+                IpcClient::default().send(IpcRequest::GetPendingSuPrompt)
+                && let Some(p_val) = data.get("prompt").filter(|v| !v.is_null())
+                && let Ok(pending) =
+                    serde_json::from_value::<aura_core::PendingSuPromptUi>(p_val.clone())
+                && (prompt_request_id.is_none() || prompt_request_id == Some(pending.request_id))
+            {
+                app.su_prompt_ui.active_prompt = Some(pending);
+            }
+            if app.su_prompt_ui.active_prompt.is_none() {
+                return Ok(());
+            }
         }
         app.apply_options(&persisted_opts, is_recovery);
         app.sidenav.key_nav_active = input.key_nav_active();
@@ -552,6 +594,7 @@ mod live_linux {
         let mut last_tick = Instant::now();
         let mut last_desk_sample = Instant::now();
         let mut last_term_poll = Instant::now();
+        let mut last_prompt_poll = Instant::now();
         let mut pending_post_exit_relaunch = false;
         let mut pending_post_exit_reboot: Option<String> = None;
         let mut fps_start = Instant::now();
@@ -1861,6 +1904,48 @@ mod live_linux {
                         }
                         dirty = true;
                     }
+                    FrameOutcome::SetSuPromptMode(mode) => {
+                        match IpcClient::default().send(IpcRequest::SetSuPromptConfig {
+                            mode: mode.slug().to_string(),
+                            zero_touch_packages: None,
+                            require_hw_gate: None,
+                        }) {
+                            Ok(IpcResponse::Ok { .. }) => {
+                                app.status_banner =
+                                    Some(format!("Root prompt mode: {}", mode.slug()));
+                            }
+                            Ok(IpcResponse::Err { message, .. }) => {
+                                app.status_banner = Some(format!("Prompt mode error: {message}"));
+                            }
+                            Err(e) => {
+                                app.status_banner = Some(format!("aurad offline: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::SubmitSuPromptDecision {
+                        request_id,
+                        decision,
+                    } => {
+                        let _ = IpcClient::default().send(IpcRequest::SubmitSuPromptDecision {
+                            request_id,
+                            decision: decision.slug().to_string(),
+                            ttl_secs: if matches!(
+                                decision,
+                                aura_core::SuPromptDecisionUi::AllowOneShot
+                            ) {
+                                600
+                            } else {
+                                0
+                            },
+                        });
+                        if app.su_prompt_ui.prompt_only_mode {
+                            EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        sync_live_grants_into_app(&mut app);
+                        dirty = true;
+                    }
                     FrameOutcome::Exit => {
                         EXIT_REQUESTED.store(true, Ordering::SeqCst);
                         break;
@@ -1886,6 +1971,25 @@ mod live_linux {
             }
 
             let now = Instant::now();
+            if !is_recovery && now.duration_since(last_prompt_poll) >= Duration::from_millis(250) {
+                last_prompt_poll = now;
+                if let Ok(IpcResponse::Ok { data }) =
+                    IpcClient::default().send(IpcRequest::GetPendingSuPrompt)
+                {
+                    let next_prompt = data.get("prompt").filter(|v| !v.is_null()).and_then(|v| {
+                        serde_json::from_value::<aura_core::PendingSuPromptUi>(v.clone()).ok()
+                    });
+                    if next_prompt != app.su_prompt_ui.active_prompt {
+                        app.su_prompt_ui.active_prompt = next_prompt;
+                        dirty = true;
+                    }
+                    if app.su_prompt_ui.prompt_only_mode && app.su_prompt_ui.active_prompt.is_none()
+                    {
+                        EXIT_REQUESTED.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
             if app.active_tab == aura_core::NavTab::Terminal
                 && !app.screensaver_active
                 && now.duration_since(last_term_poll) >= Duration::from_millis(80)

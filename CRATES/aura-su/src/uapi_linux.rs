@@ -253,4 +253,188 @@ impl KernelUapiTransport for NetlinkTransport {
         let _ = self.call_cmd(AuraSuCmd::SepolicyPatch, &encode_sepolicy_rule(rule))?;
         Ok(())
     }
+
+    fn set_prompt_config(&mut self, cfg: &crate::uapi::PromptConfig) -> Result<(), UapiError> {
+        let attrs = vec![
+            NlaEntry::u8_val(crate::uapi::AuraSuAttr::PromptMode as u16, cfg.mode as u8),
+            NlaEntry::u32(
+                crate::uapi::AuraSuAttr::TimeoutSecs as u16,
+                cfg.timeout_secs.clamp(5, 60),
+            ),
+            NlaEntry::u32_slice(
+                crate::uapi::AuraSuAttr::ZeroTouchUids as u16,
+                &cfg.zero_touch_uids,
+            ),
+            NlaEntry::u32_slice(crate::uapi::AuraSuAttr::DeniedUids as u16, &cfg.denied_uids),
+        ];
+        let _ = self.call_cmd(AuraSuCmd::PromptConfig, &attrs)?;
+        Ok(())
+    }
+
+    fn submit_prompt_decision(
+        &mut self,
+        dec: &crate::uapi::SuPromptDecision,
+    ) -> Result<(), UapiError> {
+        let attrs = vec![
+            NlaEntry::u64(crate::uapi::AuraSuAttr::RequestId as u16, dec.request_id),
+            NlaEntry::u8_val(
+                crate::uapi::AuraSuAttr::PromptDecision as u16,
+                dec.decision as u8,
+            ),
+            NlaEntry::u32(crate::uapi::AuraSuAttr::Roles as u16, dec.roles),
+            NlaEntry::u32(crate::uapi::AuraSuAttr::Flags as u16, dec.flags),
+            NlaEntry::u32(crate::uapi::AuraSuAttr::TtlSecs as u16, dec.ttl_secs),
+        ];
+        let _ = self.call_cmd(AuraSuCmd::PromptDecision, &attrs)?;
+        Ok(())
+    }
+}
+
+impl NetlinkTransport {
+    /// Subscribes this Netlink socket to receive unicast `AURA_SU_EVT_SU_PROMPT_REQUEST` events.
+    pub fn subscribe_prompt_events(&mut self) -> Result<(), UapiError> {
+        let _ = self.call_cmd(AuraSuCmd::PromptSubscribe, &[])?;
+        Ok(())
+    }
+
+    /// Sets socket receive timeout in seconds (e.g. `25` for `prompt_wait`, `1` for event listener).
+    pub fn set_recv_timeout_secs(&self, secs: i64) {
+        let tv = libc::timeval {
+            tv_sec: secs.max(1),
+            tv_usec: 0,
+        };
+        unsafe {
+            libc::setsockopt(
+                self.fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                (&tv as *const libc::timeval).cast(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
+        }
+    }
+
+    /// Blocks up to `SO_RCVTIMEO` waiting for one `AURA_SU_EVT_SU_PROMPT_REQUEST` event.
+    pub fn recv_prompt_event(&mut self) -> Result<Option<crate::uapi::SuPromptRequest>, UapiError> {
+        let mut buf = vec![0u8; MAX_GENL_FRAME_BYTES];
+        let mut from: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        let mut from_len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+        let recvd = unsafe {
+            libc::recvfrom(
+                self.fd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                (&mut from as *mut libc::sockaddr_nl).cast(),
+                ptr::addr_of_mut!(from_len),
+            )
+        };
+        if recvd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EAGAIN)
+                || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                || err.raw_os_error() == Some(libc::EINTR)
+            {
+                return Ok(None);
+            }
+            return Err(UapiError::Transport(format!("recv prompt event: {err}")));
+        }
+        buf.truncate(recvd as usize);
+        Ok(decode_prompt_request_frame(&buf))
+    }
+
+    /// Called by the static musl `su` gatekeeper (`ruid != 0 && euid == 0`) to pause until the
+    /// user decides in the 120-Hz IBM Carbon prompt overlay (or fail-closed timeout).
+    pub fn prompt_wait(
+        &mut self,
+        comm: &str,
+        argv_preview: &str,
+        timeout_secs: u32,
+    ) -> Result<crate::uapi::SuPromptDecision, UapiError> {
+        self.set_recv_timeout_secs((timeout_secs as i64).clamp(5, 60) + 5);
+        let attrs = vec![
+            NlaEntry::nul_str(crate::uapi::AuraSuAttr::Comm as u16, comm),
+            NlaEntry::nul_str(crate::uapi::AuraSuAttr::ArgvPreview as u16, argv_preview),
+        ];
+        let reply = self.call_cmd(AuraSuCmd::PromptWait, &attrs)?;
+        let mut request_id = 0u64;
+        let mut decision = crate::uapi::PromptDecisionKind::DenyOnce;
+        let mut roles = 0u32;
+        let mut flags = 0u32;
+        let mut ttl_secs = 0u32;
+        for nla in &reply {
+            match nla.attr_type {
+                x if x == crate::uapi::AuraSuAttr::RequestId as u16 => {
+                    request_id = nla.as_u64().unwrap_or(0);
+                }
+                x if x == crate::uapi::AuraSuAttr::PromptDecision as u16 => {
+                    decision = crate::uapi::PromptDecisionKind::from_u8(nla.as_u8().unwrap_or(0));
+                }
+                x if x == crate::uapi::AuraSuAttr::Roles as u16 => {
+                    roles = nla.as_u32().unwrap_or(0);
+                }
+                x if x == crate::uapi::AuraSuAttr::Flags as u16 => {
+                    flags = nla.as_u32().unwrap_or(0);
+                }
+                x if x == crate::uapi::AuraSuAttr::TtlSecs as u16 => {
+                    ttl_secs = nla.as_u32().unwrap_or(0);
+                }
+                _ => {}
+            }
+        }
+        Ok(crate::uapi::SuPromptDecision {
+            request_id,
+            decision,
+            roles,
+            flags,
+            ttl_secs,
+        })
+    }
+}
+
+fn decode_prompt_request_frame(buf: &[u8]) -> Option<crate::uapi::SuPromptRequest> {
+    use crate::uapi_netlink::{GENL_HDRLEN, NLMSG_HDRLEN};
+    if buf.len() < NLMSG_HDRLEN + GENL_HDRLEN {
+        return None;
+    }
+    let cmd = buf[NLMSG_HDRLEN];
+    if cmd != AuraSuCmd::EvtSuPromptRequest as u8 {
+        return None;
+    }
+    let attrs = parse_genl_reply(buf, 0).ok()?;
+    let mut request_id = 0u64;
+    let mut uid = 0u32;
+    let mut pid = 0u32;
+    let mut comm = String::new();
+    let mut argv_preview = String::new();
+    for nla in attrs {
+        match nla.attr_type {
+            x if x == crate::uapi::AuraSuAttr::RequestId as u16 => {
+                request_id = nla.as_u64().unwrap_or(0);
+            }
+            x if x == crate::uapi::AuraSuAttr::Uid as u16 => {
+                uid = nla.as_u32().unwrap_or(0);
+            }
+            x if x == crate::uapi::AuraSuAttr::Pid as u16 => {
+                pid = nla.as_u32().unwrap_or(0);
+            }
+            x if x == crate::uapi::AuraSuAttr::Comm as u16 => {
+                comm = nla.as_str().unwrap_or_default();
+            }
+            x if x == crate::uapi::AuraSuAttr::ArgvPreview as u16 => {
+                argv_preview = nla.as_str().unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
+    if request_id == 0 {
+        return None;
+    }
+    Some(crate::uapi::SuPromptRequest {
+        request_id,
+        uid,
+        pid,
+        comm,
+        argv_preview,
+    })
 }

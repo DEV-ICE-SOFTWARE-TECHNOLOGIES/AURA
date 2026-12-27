@@ -41,6 +41,7 @@ use crate::settings::{
 use crate::setup_wizard::{
     SetupInstallMode, SetupRootChoice, SetupStep, SetupWizardPlan, SetupWizardState,
 };
+use crate::su_prompt_ui::{SuPromptDecisionUi, SuPromptModeUi, SuPromptUiState};
 use crate::suite_ui::{
     AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,
 };
@@ -314,6 +315,11 @@ pub enum UiAction {
     BlackboxRefresh,
     RecoveryToolsRefresh,
     AutomationReload,
+    SetSuPromptMode(SuPromptModeUi),
+    SubmitSuPromptDecision {
+        request_id: u64,
+        decision: SuPromptDecisionUi,
+    },
 }
 
 /// Side-effect emitted to the platform runtime loop after handling input or a frame tick.
@@ -451,6 +457,11 @@ pub enum FrameOutcome {
     RecoveryToolsProbe,
     AutomationReload,
     VaultPrelockCheck,
+    SetSuPromptMode(SuPromptModeUi),
+    SubmitSuPromptDecision {
+        request_id: u64,
+        decision: SuPromptDecisionUi,
+    },
     UninstallAura,
     Exit,
 }
@@ -616,6 +627,7 @@ pub struct AuraApp {
     pub grants_ui: GrantsUiState,
     pub tune_ui: TuneUiState,
     pub vault_ui: VaultUiState,
+    pub su_prompt_ui: SuPromptUiState,
     pub terminal_ui: TerminalUiState,
     pub files_ui: FilesUiState,
     pub linux_ui: LinuxUiState,
@@ -778,6 +790,7 @@ impl AuraApp {
             grants_ui: GrantsUiState::default(),
             tune_ui: TuneUiState::default(),
             vault_ui: VaultUiState::default(),
+            su_prompt_ui: SuPromptUiState::default(),
             terminal_ui: TerminalUiState::default(),
             files_ui: FilesUiState::default(),
             linux_ui: LinuxUiState::default(),
@@ -3748,6 +3761,22 @@ impl AuraApp {
             UiAction::AutomationReload => {
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::AutomationReload
+            }
+            UiAction::SetSuPromptMode(mode) => {
+                self.su_prompt_ui.mode = mode;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::SetSuPromptMode(mode)
+            }
+            UiAction::SubmitSuPromptDecision {
+                request_id,
+                decision,
+            } => {
+                self.su_prompt_ui.active_prompt = None;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::SubmitSuPromptDecision {
+                    request_id,
+                    decision,
+                }
             }
         }
     }

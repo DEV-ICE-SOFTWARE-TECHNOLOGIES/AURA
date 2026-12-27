@@ -115,12 +115,92 @@ pub enum AuraSuCmd {
     AuthVerify = 0x03,
     GrantUid = 0x10,
     RevokeUid = 0x11,
+    PromptConfig = 0x12,
+    PromptDecision = 0x13,
+    PromptSubscribe = 0x14,
+    PromptWait = 0x15,
     VfsRuleAdd = 0x20,
     VfsRuleDel = 0x21,
     VfsCommit = 0x22,
     FrpGuardSet = 0x30,
     StealthConfig = 0x31,
     SepolicyPatch = 0x32,
+    EvtSuPromptRequest = 0x40,
+}
+
+/// Interactive root prompt operating mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptMode {
+    StrictZeroTouch = 0,
+    #[default]
+    Interactive = 1,
+}
+
+/// Interactive prompt decision code mirrored with `enum aura_su_prompt_decision`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptDecisionKind {
+    DenyOnce = 0,
+    DenyPerm = 1,
+    AllowOneShot = 2,
+    AllowScoped = 3,
+    AllowFull = 4,
+}
+
+impl PromptDecisionKind {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::DenyPerm,
+            2 => Self::AllowOneShot,
+            3 => Self::AllowScoped,
+            4 => Self::AllowFull,
+            _ => Self::DenyOnce,
+        }
+    }
+}
+
+/// Configuration pushed to `aura_su.ko` via `AURA_SU_CMD_PROMPT_CONFIG`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptConfig {
+    pub mode: PromptMode,
+    pub timeout_secs: u32,
+    #[serde(default)]
+    pub zero_touch_uids: Vec<u32>,
+    #[serde(default)]
+    pub denied_uids: Vec<u32>,
+}
+
+impl Default for PromptConfig {
+    fn default() -> Self {
+        Self {
+            mode: PromptMode::Interactive,
+            timeout_secs: 20,
+            zero_touch_uids: Vec::new(),
+            denied_uids: Vec::new(),
+        }
+    }
+}
+
+/// Unicast event emitted by `aura_su.ko` (`AURA_SU_EVT_SU_PROMPT_REQUEST`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuPromptRequest {
+    pub request_id: u64,
+    pub uid: u32,
+    pub pid: u32,
+    pub comm: String,
+    pub argv_preview: String,
+}
+
+/// Decision sent back to `aura_su.ko` via `AURA_SU_CMD_PROMPT_DECISION`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuPromptDecision {
+    pub request_id: u64,
+    pub decision: PromptDecisionKind,
+    pub roles: u32,
+    pub flags: u32,
+    pub ttl_secs: u32,
 }
 
 /// Netlink attribute IDs for `"aura_su_v1"`.
@@ -152,6 +232,14 @@ pub enum AuraSuAttr {
     FrpEnabled = 23,
     StealthFlags = 24,
     SepolicyRule = 25,
+    RequestId = 26,
+    PromptMode = 27,
+    PromptDecision = 28,
+    Comm = 29,
+    ArgvPreview = 30,
+    ZeroTouchUids = 31,
+    DeniedUids = 32,
+    TimeoutSecs = 33,
 }
 
 /// Kernel response to `CMD_AUTH_CHALLENGE`.
@@ -583,6 +671,12 @@ pub trait KernelUapiTransport {
     ) -> Result<FrpGuardState, UapiError>;
     fn set_stealth_config(&mut self, cfg: &StealthConfig) -> Result<(), UapiError>;
     fn patch_sepolicy(&mut self, rule: &SepolicyRule) -> Result<(), UapiError>;
+    fn set_prompt_config(&mut self, _cfg: &PromptConfig) -> Result<(), UapiError> {
+        Ok(())
+    }
+    fn submit_prompt_decision(&mut self, _dec: &SuPromptDecision) -> Result<(), UapiError> {
+        Ok(())
+    }
 }
 
 /// Stateful in-memory simulator for `cargo test` and `aura-wasm` (`imports === 0`).
@@ -604,6 +698,9 @@ pub struct MockKernelUapi {
     frp_guard: FrpGuardState,
     stealth: StealthConfig,
     sepolicy_rules: Vec<SepolicyRule>,
+    prompt_config: PromptConfig,
+    pending_prompts: BTreeMap<u64, SuPromptRequest>,
+    next_prompt_id: u64,
 }
 
 impl MockKernelUapi {
@@ -628,6 +725,9 @@ impl MockKernelUapi {
             },
             stealth: StealthConfig::default(),
             sepolicy_rules: Vec::new(),
+            prompt_config: PromptConfig::default(),
+            pending_prompts: BTreeMap::new(),
+            next_prompt_id: 1,
         }
     }
 
@@ -811,6 +911,111 @@ impl KernelUapiTransport for MockKernelUapi {
         self.sepolicy_rules.push(rule.clone());
         Ok(())
     }
+
+    fn set_prompt_config(&mut self, cfg: &PromptConfig) -> Result<(), UapiError> {
+        self.require_auth()?;
+        self.prompt_config = cfg.clone();
+        Ok(())
+    }
+
+    fn submit_prompt_decision(&mut self, dec: &SuPromptDecision) -> Result<(), UapiError> {
+        self.require_auth()?;
+        let req = self
+            .pending_prompts
+            .remove(&dec.request_id)
+            .ok_or(UapiError::RuleNotFound(dec.request_id as u32))?;
+        match dec.decision {
+            PromptDecisionKind::DenyOnce => {}
+            PromptDecisionKind::DenyPerm => {
+                if !self.prompt_config.denied_uids.contains(&req.uid) {
+                    self.prompt_config.denied_uids.push(req.uid);
+                }
+            }
+            PromptDecisionKind::AllowOneShot => {
+                self.grants.insert(
+                    req.uid,
+                    GrantSpec {
+                        uid: req.uid,
+                        roles: ROLE_ONE_SHOT | ROLE_FULL_ROOT,
+                        flags: FLAG_EXPOSE_LEGACY_SU_SHIM,
+                        ttl_secs: if dec.ttl_secs > 0 { dec.ttl_secs } else { 600 },
+                        hardware_gate_confirmed: true,
+                        landlock_paths: Vec::new(),
+                    },
+                );
+            }
+            PromptDecisionKind::AllowScoped => {
+                self.grants.insert(
+                    req.uid,
+                    GrantSpec {
+                        uid: req.uid,
+                        roles: dec.roles & !ROLE_FULL_ROOT,
+                        flags: dec.flags,
+                        ttl_secs: dec.ttl_secs,
+                        hardware_gate_confirmed: false,
+                        landlock_paths: Vec::new(),
+                    },
+                );
+            }
+            PromptDecisionKind::AllowFull => {
+                self.grants.insert(
+                    req.uid,
+                    GrantSpec {
+                        uid: req.uid,
+                        roles: if dec.roles != 0 {
+                            dec.roles
+                        } else {
+                            ROLE_FULL_ROOT
+                        },
+                        flags: dec.flags | FLAG_EXPOSE_LEGACY_SU_SHIM,
+                        ttl_secs: dec.ttl_secs,
+                        hardware_gate_confirmed: true,
+                        landlock_paths: Vec::new(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MockKernelUapi {
+    /// Enqueues a synthetic prompt request for tests and WASM demo (returns `None` for Zero-Touch / denied UIDs).
+    pub fn simulate_prompt_request(
+        &mut self,
+        uid: u32,
+        pid: u32,
+        comm: &str,
+        argv_preview: &str,
+    ) -> Option<SuPromptRequest> {
+        if self.prompt_config.mode != PromptMode::Interactive {
+            return None;
+        }
+        if self.prompt_config.zero_touch_uids.contains(&uid)
+            || self.prompt_config.denied_uids.contains(&uid)
+        {
+            return None;
+        }
+        let id = self.next_prompt_id;
+        self.next_prompt_id = self.next_prompt_id.saturating_add(1).max(1);
+        let req = SuPromptRequest {
+            request_id: id,
+            uid,
+            pid,
+            comm: comm.into(),
+            argv_preview: argv_preview.into(),
+        };
+        self.pending_prompts.insert(id, req.clone());
+        Some(req)
+    }
+
+    pub fn prompt_config(&self) -> &PromptConfig {
+        &self.prompt_config
+    }
+
+    pub fn has_grant_for_uid(&self, uid: u32) -> bool {
+        self.grants.contains_key(&uid)
+    }
 }
 
 #[cfg(test)]
@@ -825,6 +1030,63 @@ mod tests {
         let ch = mock.auth_challenge().unwrap();
         let req = sign_auth_challenge(key, &ch, 4242, [0xAB; 32]);
         mock.auth_verify(&req).unwrap();
+    }
+
+    #[test]
+    fn mock_uapi_interactive_prompts_enforce_zero_touch_and_decisions() {
+        let sk = test_signing_key();
+        let mut mock =
+            MockKernelUapi::new(sk.verifying_key(), "android14-6.1", TrustMode::AuraFull);
+        auth_mock(&mut mock, &sk);
+
+        mock.set_prompt_config(&PromptConfig {
+            mode: PromptMode::Interactive,
+            timeout_secs: 20,
+            zero_touch_uids: vec![10150],
+            denied_uids: vec![10299],
+        })
+        .unwrap();
+
+        // Zero-Touch protected and permanently denied UIDs produce NO prompt.
+        assert!(
+            mock.simulate_prompt_request(10150, 100, "bank", "su")
+                .is_none()
+        );
+        assert!(
+            mock.simulate_prompt_request(10299, 101, "bad", "su")
+                .is_none()
+        );
+
+        // Normal app receives prompt -> ALLOW_ONESHOT creates grant.
+        let req = mock
+            .simulate_prompt_request(10309, 200, "adaway", "su -c id")
+            .unwrap();
+        mock.submit_prompt_decision(&SuPromptDecision {
+            request_id: req.request_id,
+            decision: PromptDecisionKind::AllowOneShot,
+            roles: ROLE_FULL_ROOT,
+            flags: FLAG_EXPOSE_LEGACY_SU_SHIM,
+            ttl_secs: 600,
+        })
+        .unwrap();
+        assert!(mock.has_grant_for_uid(10309));
+
+        // DENY_PERM records UID in denied_uids and hides future prompts.
+        let req2 = mock
+            .simulate_prompt_request(10311, 201, "termux", "su")
+            .unwrap();
+        mock.submit_prompt_decision(&SuPromptDecision {
+            request_id: req2.request_id,
+            decision: PromptDecisionKind::DenyPerm,
+            roles: 0,
+            flags: 0,
+            ttl_secs: 0,
+        })
+        .unwrap();
+        assert!(
+            mock.simulate_prompt_request(10311, 202, "termux", "su")
+                .is_none()
+        );
     }
 
     #[test]

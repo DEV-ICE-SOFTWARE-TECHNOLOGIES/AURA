@@ -429,6 +429,58 @@ impl WasmState {
             | FrameOutcome::RecoveryToolsProbe
             | FrameOutcome::AutomationReload
             | FrameOutcome::VaultPrelockCheck => Some(serde_json::json!({ "kind": "suite_op" })),
+            FrameOutcome::SetSuPromptMode(mode) => {
+                self.app.su_prompt_ui.mode = *mode;
+                let _ = self.mock_uapi.set_prompt_config(&aura_su::PromptConfig {
+                    mode: match mode {
+                        aura_core::SuPromptModeUi::Interactive => aura_su::PromptMode::Interactive,
+                        aura_core::SuPromptModeUi::StrictZeroTouch => {
+                            aura_su::PromptMode::StrictZeroTouch
+                        }
+                    },
+                    timeout_secs: 20,
+                    zero_touch_uids: vec![10150],
+                    denied_uids: self.app.su_prompt_ui.denied_uids.clone(),
+                });
+                Some(serde_json::json!({ "kind": "set_su_prompt_mode", "mode": mode.slug() }))
+            }
+            FrameOutcome::SubmitSuPromptDecision {
+                request_id,
+                decision,
+            } => {
+                let dec_kind = match decision {
+                    aura_core::SuPromptDecisionUi::DenyOnce => {
+                        aura_su::PromptDecisionKind::DenyOnce
+                    }
+                    aura_core::SuPromptDecisionUi::DenyPerm => {
+                        aura_su::PromptDecisionKind::DenyPerm
+                    }
+                    aura_core::SuPromptDecisionUi::AllowOneShot => {
+                        aura_su::PromptDecisionKind::AllowOneShot
+                    }
+                    aura_core::SuPromptDecisionUi::AllowScopedSysfs
+                    | aura_core::SuPromptDecisionUi::AllowScopedNet => {
+                        aura_su::PromptDecisionKind::AllowScoped
+                    }
+                    aura_core::SuPromptDecisionUi::AllowFull => {
+                        aura_su::PromptDecisionKind::AllowFull
+                    }
+                };
+                let _ = self
+                    .mock_uapi
+                    .submit_prompt_decision(&aura_su::SuPromptDecision {
+                        request_id: *request_id,
+                        decision: dec_kind,
+                        roles: GRANT_ROLE_FULL_ROOT,
+                        flags: GRANT_FLAG_LEGACY_SU_SHIM,
+                        ttl_secs: 600,
+                    });
+                Some(serde_json::json!({
+                    "kind": "submit_su_prompt_decision",
+                    "request_id": request_id,
+                    "decision": decision.slug(),
+                }))
+            }
             FrameOutcome::UninstallAura => Some(serde_json::json!({
                 "kind": "uninstall_aura",
             })),
@@ -2126,6 +2178,39 @@ pub unsafe extern "C" fn aura_wasm_avb_inspect_vbmeta(ptr: *const u8, len: usize
         }
         Err(e) => {
             st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
+/// Zero-import WASM demo trigger opening the 120-Hz IBM Carbon Root Prompt modal.
+#[unsafe(no_mangle)]
+pub extern "C" fn aura_wasm_trigger_su_prompt_demo() -> u32 {
+    with_state(|st| {
+        let _ = st.mock_uapi.set_prompt_config(&aura_su::PromptConfig {
+            mode: aura_su::PromptMode::Interactive,
+            timeout_secs: 20,
+            zero_touch_uids: vec![10150],
+            denied_uids: Vec::new(),
+        });
+        let req = st
+            .mock_uapi
+            .simulate_prompt_request(10309, 5150, "org.adaway", "su -c id");
+        if let Some(r) = req {
+            st.app.su_prompt_ui.active_prompt = Some(aura_core::PendingSuPromptUi {
+                request_id: r.request_id,
+                uid: r.uid,
+                pid: r.pid,
+                package_name: "org.adaway".into(),
+                app_label: "AdAway".into(),
+                comm: r.comm,
+                argv_preview: r.argv_preview,
+                timeout_secs: 20,
+                remaining_secs: 20,
+            });
+            st.redraw();
+            1
+        } else {
             0
         }
     })

@@ -229,15 +229,20 @@ pub fn encode_genl_msg(family_id: u16, seq: u32, cmd: AuraSuCmd, attrs: &[NlaEnt
     let flags = match cmd {
         AuraSuCmd::GetInfo
         | AuraSuCmd::AuthChallenge
+        | AuraSuCmd::PromptWait
         | AuraSuCmd::VfsCommit
         | AuraSuCmd::FrpGuardSet => NLM_F_REQUEST,
         AuraSuCmd::AuthVerify
         | AuraSuCmd::GrantUid
         | AuraSuCmd::RevokeUid
+        | AuraSuCmd::PromptConfig
+        | AuraSuCmd::PromptDecision
+        | AuraSuCmd::PromptSubscribe
         | AuraSuCmd::VfsRuleAdd
         | AuraSuCmd::VfsRuleDel
         | AuraSuCmd::StealthConfig
-        | AuraSuCmd::SepolicyPatch => NLM_F_REQUEST | NLM_F_ACK,
+        | AuraSuCmd::SepolicyPatch
+        | AuraSuCmd::EvtSuPromptRequest => NLM_F_REQUEST | NLM_F_ACK,
     };
     encode_raw_genl(
         family_id,

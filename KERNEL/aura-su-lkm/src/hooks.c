@@ -10,6 +10,7 @@
  */
 #include "hooks.h"
 #include "grants.h"
+#include "prompts.h"
 #include "vfs_rcu.h"
 
 #ifdef __KERNEL__
@@ -120,10 +121,25 @@ int aura_su_hooks_should_expose_su_path(u32 uid, const char *path, u64 now_sec)
 
 	if (!aura_su_is_legacy_su_path(path))
 		return 0;
-	if (!aura_su_grant_lookup(uid, now_sec, &g))
+	if (aura_su_grant_lookup(uid, now_sec, &g)) {
+		return (g.roles & AURA_SU_ROLE_FULL_ROOT) != 0 &&
+		       (g.flags & AURA_SU_FLAG_EXPOSE_LEGACY_SU_SHIM) != 0;
+	}
+	return aura_su_prompt_uid_eligible(uid);
+}
+
+int aura_su_hooks_should_prompt_exec(u32 uid, const char *exec_path,
+				     u64 now_sec, int daemon_authed)
+{
+	struct aura_su_grant g;
+
+	if (!daemon_authed || !exec_path)
 		return 0;
-	return (g.roles & AURA_SU_ROLE_FULL_ROOT) != 0 &&
-	       (g.flags & AURA_SU_FLAG_EXPOSE_LEGACY_SU_SHIM) != 0;
+	if (!aura_su_is_legacy_su_path(exec_path) && !aura_su_ends_with(exec_path, "/su"))
+		return 0;
+	if (aura_su_grant_lookup(uid, now_sec, &g))
+		return 0;
+	return aura_su_prompt_uid_eligible(uid);
 }
 
 int aura_su_hooks_path_is_system_target(const char *path)
@@ -195,6 +211,7 @@ static int kp_selinux_commit_registered;
 
 static char g_daemon_path[AURA_SU_MAX_PATH_LEN] = "/data/adb/aura/bin/aura";
 static atomic_t g_active_slot_id = ATOMIC_INIT(0);
+static atomic_t g_daemon_authed = ATOMIC_INIT(0);
 static atomic_t g_daemon_spawned = ATOMIC_INIT(0);
 static atomic_t g_daemon_spawning = ATOMIC_INIT(0);
 static atomic_t g_daemon_attempts = ATOMIC_INIT(0);
@@ -635,15 +652,13 @@ static int kp_do_execveat_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	now = hooks_now_sec();
-	if (aura_su_grant_active_count(now) == 0)
-		return 0;
-
 	uid = from_kuid_munged(&init_user_ns, current_uid());
 	if (uid == 0)
 		return 0;
 
 	path = fname->name;
-	if (aura_su_hooks_should_elevate_exec(uid, path, g_daemon_path, now) &&
+	if (aura_su_grant_active_count(now) > 0 &&
+	    aura_su_hooks_should_elevate_exec(uid, path, g_daemon_path, now) &&
 	    fn_commit_creds) {
 		struct cred *root_cred = aura_prepare_root_cred();
 
@@ -658,6 +673,26 @@ static int kp_do_execveat_pre(struct kprobe *p, struct pt_regs *regs)
 			}
 			pr_info_ratelimited("aura_su: pre-exec elevated uid=%u exec=%s\n",
 					    uid, orig_path);
+		}
+		return 0;
+	}
+
+	/* Interactive mode gatekeeper: preserve real uid=app_uid, set euid=0, redirect to static su shim. */
+	if (aura_su_hooks_should_prompt_exec(uid, path, now,
+					     atomic_read(&g_daemon_authed)) &&
+	    fname->name == fname->iname && fn_commit_creds) {
+		struct cred *gate_cred = aura_prepare_root_cred();
+
+		if (gate_cred) {
+			gate_cred->uid = make_kuid(&init_user_ns, uid);
+			gate_cred->euid = GLOBAL_ROOT_UID;
+			gate_cred->suid = GLOBAL_ROOT_UID;
+			gate_cred->fsuid = GLOBAL_ROOT_UID;
+			aura_su_apply_su_sid_to_cred(gate_cred);
+			fn_commit_creds(gate_cred);
+			strscpy((char *)fname->name, "/data/adb/aura/bin/su",
+				sizeof("/data/adb/aura/bin/su"));
+			pr_info_ratelimited("aura_su: prompt gatekeeper uid=%u\n", uid);
 		}
 	}
 	return 0;
@@ -786,6 +821,11 @@ void aura_su_hooks_set_daemon_path(const char *daemon_path)
 {
 	if (daemon_path && daemon_path[0] == '/')
 		strscpy(g_daemon_path, daemon_path, sizeof(g_daemon_path));
+}
+
+void aura_su_hooks_set_daemon_authed(int authed)
+{
+	atomic_set(&g_daemon_authed, authed ? 1 : 0);
 }
 
 void aura_su_hooks_sync_vfs(u32 active_count)

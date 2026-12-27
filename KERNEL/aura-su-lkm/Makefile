@@ -19,6 +19,7 @@ test:
 		src/ed25519.c \
 		src/vfs_rcu.c \
 		src/grants.c \
+		src/prompts.c \
 		src/hooks.c \
 		-o tests/test_lkm_core
 	./tests/test_lkm_core

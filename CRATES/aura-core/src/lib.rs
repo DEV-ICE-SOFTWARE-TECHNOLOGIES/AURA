@@ -31,12 +31,14 @@ pub mod options;
 pub mod registry;
 pub mod renderer;
 pub mod renderer_root_su;
+pub mod renderer_su_prompt;
 pub mod resolver;
 pub mod schema;
 pub mod seamless;
 pub mod sentinel;
 pub mod settings;
 pub mod setup_wizard;
+pub mod su_prompt_ui;
 pub mod suite_ui;
 pub mod telemetry;
 pub mod terminal_ui;
@@ -133,6 +135,9 @@ pub use settings::{
 pub use setup_wizard::{
     SETUP_TRIGGER_LABELS, SetupGateStatus, SetupInstallMode, SetupPayloadSource, SetupRootChoice,
     SetupStep, SetupWizardPlan, SetupWizardState,
+};
+pub use su_prompt_ui::{
+    MissedSuPromptUi, PendingSuPromptUi, SuPromptDecisionUi, SuPromptModeUi, SuPromptUiState,
 };
 pub use suite_ui::{
     AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,

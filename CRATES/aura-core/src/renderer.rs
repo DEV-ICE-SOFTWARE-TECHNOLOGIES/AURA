@@ -462,6 +462,9 @@ pub fn render_shell_to_display_list(
     if app.grants_ui.pending_hw_gate.is_some() {
         crate::renderer_root_su::render_hw_gate_modal(dl, app, pal, &mut hits);
     }
+    if app.su_prompt_ui.active_prompt.is_some() {
+        crate::renderer_su_prompt::render_su_prompt_modal(dl, app, pal, &mut hits);
+    }
 
     // 7c. Cancelable 3-Step First-Run Onboarding Overlay
     if app.onboarding.anim.value() > 0.01 {

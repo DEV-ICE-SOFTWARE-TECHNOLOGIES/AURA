@@ -16,6 +16,7 @@
 #include "ed25519.h"
 #include "grants.h"
 #include "hooks.h"
+#include "prompts.h"
 #include "vfs_rcu.h"
 
 static void hex_to_bytes(const char *hex, u8 *out, size_t n)
@@ -207,6 +208,56 @@ static void test_hooks_decisions(void)
 	assert(aura_su_hooks_should_expose_su_path(10251U, "/system/bin/sh", 200) == 0);
 }
 
+static void test_interactive_prompts(void)
+{
+	u32 zt_uids[2] = { 10150U, 10151U }; /* banking & wallet */
+	u32 den_uids[1] = { 10299U };
+	u64 rid = 0;
+	int slot = -1;
+	struct aura_su_prompt_slot res;
+	struct aura_su_grant g;
+
+	aura_su_grants_init();
+	aura_su_prompts_init();
+
+	/* Strict mode hides su from ungranted UIDs */
+	assert(aura_su_hooks_should_expose_su_path(10309U, "/system/bin/su", 100) == 0);
+	assert(aura_su_hooks_should_prompt_exec(10309U, "/system/bin/su", 100, 1) == 0);
+
+	/* Switch to Interactive mode with Zero-Touch protection & permanent deny list */
+	aura_su_prompt_config_set(AURA_SU_PROMPT_MODE_INTERACTIVE, 20,
+				  zt_uids, 2, den_uids, 1);
+	assert(aura_su_hooks_should_expose_su_path(10309U, "/system/bin/su", 100) == 1);
+	assert(aura_su_hooks_should_prompt_exec(10309U, "/system/bin/su", 100, 1) == 1);
+	/* Banking/Wallet/GMS UIDs stay 100% Zero-Touch (0% su visibility) */
+	assert(aura_su_hooks_should_expose_su_path(10150U, "/system/bin/su", 100) == 0);
+	assert(aura_su_hooks_should_prompt_exec(10150U, "/system/bin/su", 100, 1) == 0);
+	/* Permanent deny list stays hidden */
+	assert(aura_su_hooks_should_expose_su_path(10299U, "/system/bin/su", 100) == 0);
+
+	/* Enqueue -> ALLOW_ONESHOT roundtrip */
+	assert(aura_su_prompt_enqueue(10309U, 5555U, "org.adaway", "su -c id", &rid, &slot) == 0);
+	assert(aura_su_prompt_is_pending(rid) == 1);
+	assert(aura_su_prompt_decide(rid, AURA_SU_DECISION_ALLOW_ONESHOT,
+				     AURA_SU_ROLE_FULL_ROOT, 0, 600, 100, &slot) == 0);
+	assert(aura_su_prompt_take_result(rid, &res) == 1);
+	assert(res.decision == AURA_SU_DECISION_ALLOW_ONESHOT);
+	assert(aura_su_grant_lookup(10309U, 200, &g) == 1);
+	assert(aura_su_grant_lookup(10309U, 700, &g) == 0);
+
+	/* Timeout fails closed (DENY_ONCE) without permanently denying */
+	assert(aura_su_prompt_enqueue(10310U, 5556U, "com.termux", "su", &rid, &slot) == 0);
+	aura_su_prompt_timeout_slot(rid, &res);
+	assert(res.decision == AURA_SU_DECISION_DENY_ONCE);
+	assert(aura_su_prompt_is_denied(10310U) == 0);
+
+	/* DENY_PERM adds UID to permanent deny list */
+	assert(aura_su_prompt_enqueue(10311U, 5557U, "com.bad", "su", &rid, &slot) == 0);
+	assert(aura_su_prompt_decide(rid, AURA_SU_DECISION_DENY_PERM, 0, 0, 0, 100, &slot) == 0);
+	assert(aura_su_prompt_is_denied(10311U) == 1);
+	assert(aura_su_hooks_should_expose_su_path(10311U, "/system/bin/su", 100) == 0);
+}
+
 int main(void)
 {
 	test_ed25519_rfc8032();
@@ -214,6 +265,7 @@ int main(void)
 	test_vfs_rcu_and_stealth();
 	test_grants_and_frp_guard();
 	test_hooks_decisions();
+	test_interactive_prompts();
 	printf("[OK] aura_su LKM core tests passed\n");
 	return 0;
 }

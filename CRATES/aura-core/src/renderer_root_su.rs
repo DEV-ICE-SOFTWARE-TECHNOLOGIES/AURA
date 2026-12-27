@@ -216,6 +216,10 @@ pub(crate) fn render_root_grants(
         y += 10.0 * dp;
     }
 
+    y = crate::renderer_su_prompt::render_su_prompt_mode_card(
+        dl, app, pal, x0, y, cw, card_bg, dp, clip, ss_alpha, hits,
+    );
+
     // Filter chip bar + Refresh button
     let row_h = (32.0 * dp).round();
     let refresh_w = (88.0 * dp).round();

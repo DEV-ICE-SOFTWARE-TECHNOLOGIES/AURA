@@ -6,6 +6,7 @@ aura_su-y := \
 	src/ed25519.o \
 	src/vfs_rcu.o \
 	src/grants.o \
+	src/prompts.o \
 	src/hooks.o
 
 ccflags-y := -I$(src)/include -I$(src)/src -Wall -Wextra -Wno-unused-parameter

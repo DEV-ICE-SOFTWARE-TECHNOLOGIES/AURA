@@ -350,6 +350,29 @@ pub enum IpcRequest {
     RecoveryToolsProbe,
     /// Run AURA Vault pre-lock chain & key readiness check (`uid == 0` only).
     VaultPrelockCheck,
+    /// Query interactive AURA-SU prompt policy config (`uid == 0` only).
+    GetSuPromptConfig,
+    /// Update interactive AURA-SU prompt policy config (`uid == 0` only).
+    SetSuPromptConfig {
+        mode: String,
+        #[serde(default)]
+        zero_touch_packages: Option<Vec<String>>,
+        #[serde(default)]
+        require_hw_gate: Option<bool>,
+    },
+    /// Remove a UID from the permanent deny list (`uid == 0` only).
+    ClearDeniedUid {
+        uid: u32,
+    },
+    /// Poll currently pending interactive root prompt request (if any) (`uid == 0` only).
+    GetPendingSuPrompt,
+    /// Submit user decision for an active interactive root prompt (`uid == 0` only).
+    SubmitSuPromptDecision {
+        request_id: u64,
+        decision: String,
+        #[serde(default)]
+        ttl_secs: u32,
+    },
 }
 
 fn default_true() -> bool {

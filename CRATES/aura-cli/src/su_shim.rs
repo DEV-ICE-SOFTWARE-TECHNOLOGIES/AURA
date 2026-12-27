@@ -19,6 +19,77 @@ pub fn maybe_exec_su_shim() -> Option<ExitCode> {
 }
 
 fn run_su_shim(args: &[String]) -> ExitCode {
+    #[cfg(all(target_os = "linux", feature = "full"))]
+    {
+        let ruid = unsafe { libc::getuid() };
+        let euid = unsafe { libc::geteuid() };
+        if ruid != 0 && euid != 0 {
+            eprintln!("su: permission denied");
+            return ExitCode::from(126);
+        }
+        if ruid != 0 && euid == 0 {
+            unsafe {
+                libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+            }
+            let argv_preview = if args.is_empty() {
+                "su".to_string()
+            } else {
+                let mut s = format!("su {}", args.join(" "));
+                s.truncate(120);
+                s
+            };
+            let comm = std::fs::read_to_string("/proc/self/comm")
+                .map(|s| s.trim().chars().take(15).collect::<String>())
+                .unwrap_or_else(|_| "su".into());
+            let mut transport =
+                match aura_su::NetlinkTransport::connect(aura_su::TrustMode::AuraFull, None) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        unsafe {
+                            let _ = libc::setresuid(ruid, ruid, ruid);
+                        }
+                        eprintln!("su: permission denied ({e})");
+                        return ExitCode::from(126);
+                    }
+                };
+            let dec = match transport.prompt_wait(&comm, &argv_preview, 20) {
+                Ok(d) => d,
+                Err(_) => {
+                    unsafe {
+                        let _ = libc::setresuid(ruid, ruid, ruid);
+                    }
+                    eprintln!("su: permission denied (timeout)");
+                    return ExitCode::from(126);
+                }
+            };
+            match dec.decision {
+                aura_su::PromptDecisionKind::AllowFull
+                | aura_su::PromptDecisionKind::AllowOneShot => {
+                    let g_rc = unsafe { libc::setresgid(0, 0, 0) };
+                    let u_rc = unsafe { libc::setresuid(0, 0, 0) };
+                    if g_rc != 0 || u_rc != 0 {
+                        eprintln!("su: failed to commit root credentials");
+                        return ExitCode::from(126);
+                    }
+                }
+                aura_su::PromptDecisionKind::AllowScoped => {
+                    unsafe {
+                        let _ = libc::setresuid(ruid, ruid, ruid);
+                    }
+                    eprintln!("su: granted scoped role (not full root shell)");
+                    return ExitCode::from(126);
+                }
+                aura_su::PromptDecisionKind::DenyOnce | aura_su::PromptDecisionKind::DenyPerm => {
+                    unsafe {
+                        let _ = libc::setresuid(ruid, ruid, ruid);
+                    }
+                    eprintln!("su: permission denied");
+                    return ExitCode::from(126);
+                }
+            }
+        }
+    }
+
     let mut shell = String::from("/system/bin/sh");
     let mut command: Option<String> = None;
     let mut i = 0usize;

@@ -210,9 +210,10 @@ pub use uapi::{
     AURA_SU_NONCE_TTL_SECS, AURA_SU_PUBKEY_PATH, AURA_SU_UAPI_VERSION, AuraSuAttr, AuraSuBootMode,
     AuraSuCmd, AuthChallengeResponse, AuthVerifyRequest, FLAG_ALL_MASK, FLAG_EXPOSE_LEGACY_SU_SHIM,
     FLAG_LANDLOCK_ENFORCE, FrpGuardState, GrantSpec, KernelInfo, KernelUapiTransport,
-    MockKernelUapi, ROLE_ALL_MASK, ROLE_FULL_ROOT, ROLE_NETWORK_GUARD, ROLE_ONE_SHOT,
-    ROLE_SYSFS_HARDWARE, SepolicyRule, StealthConfig, TrustMode, UapiError, VfsOp, VfsRuleSpec,
-    VfsScope, build_auth_signing_message, canonicalize_abs_path, sign_auth_challenge,
+    MockKernelUapi, PromptConfig, PromptDecisionKind, PromptMode, ROLE_ALL_MASK, ROLE_FULL_ROOT,
+    ROLE_NETWORK_GUARD, ROLE_ONE_SHOT, ROLE_SYSFS_HARDWARE, SepolicyRule, StealthConfig,
+    SuPromptDecision, SuPromptRequest, TrustMode, UapiError, VfsOp, VfsRuleSpec, VfsScope,
+    build_auth_signing_message, canonicalize_abs_path, sign_auth_challenge,
     validate_frp_guard_change, validate_grant_spec, validate_sepolicy_rule, validate_vfs_rule,
     verify_auth_signature,
 };

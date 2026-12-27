@@ -527,6 +527,8 @@ pub struct DaemonState {
     tune_state: Mutex<crate::daemon_su_tune::TuneDaemonState>,
     #[cfg(feature = "recovery-lite")]
     suite_state: crate::daemon_suite::SuiteDaemonState,
+    #[cfg(feature = "recovery-lite")]
+    prompt_state: Arc<crate::daemon_su_prompt::SuPromptDaemonState>,
     #[cfg(test)]
     uapi_binary_sha_override: Mutex<Option<[u8; 32]>>,
 }
@@ -578,6 +580,8 @@ impl DaemonState {
             tune_state: Mutex::new(crate::daemon_su_tune::TuneDaemonState::default()),
             #[cfg(feature = "recovery-lite")]
             suite_state: crate::daemon_suite::SuiteDaemonState::default(),
+            #[cfg(feature = "recovery-lite")]
+            prompt_state: Arc::new(crate::daemon_su_prompt::SuPromptDaemonState::default()),
             #[cfg(test)]
             uapi_binary_sha_override: Mutex::new(None),
         }
@@ -1889,6 +1893,172 @@ impl DaemonState {
                     IpcResponse::err("UNAVAILABLE", "AURA Tune requires full build", true)
                 }
             }
+            IpcRequest::GetSuPromptConfig => {
+                let pol = self.prompt_state.policy.lock().expect("prompt policy lock");
+                let pkg_list = sys
+                    .read_to_string(Path::new("/data/system/packages.list"))
+                    .unwrap_or_default();
+                let zt_uids = pol.resolve_zero_touch_uids(&pkg_list);
+                let missed = self
+                    .prompt_state
+                    .missed_prompts
+                    .lock()
+                    .expect("missed lock")
+                    .clone();
+                IpcResponse::ok(serde_json::json!({
+                    "mode": match pol.mode {
+                        aura_su::PromptMode::Interactive => "interactive",
+                        aura_su::PromptMode::StrictZeroTouch => "strict_zero_touch",
+                    },
+                    "timeout_secs": pol.timeout_secs,
+                    "require_hw_gate": pol.require_hw_gate,
+                    "zero_touch_count": zt_uids.len(),
+                    "denied_uids": pol.denied_uids,
+                    "missed_prompts": missed,
+                }))
+            }
+            IpcRequest::SetSuPromptConfig {
+                mode,
+                zero_touch_packages,
+                require_hw_gate,
+            } => {
+                let pkg_list = sys
+                    .read_to_string(Path::new("/data/system/packages.list"))
+                    .unwrap_or_default();
+                let kcfg = {
+                    let mut pol = self.prompt_state.policy.lock().expect("prompt policy lock");
+                    pol.mode = if mode == "strict_zero_touch" || mode == "strict" {
+                        aura_su::PromptMode::StrictZeroTouch
+                    } else {
+                        aura_su::PromptMode::Interactive
+                    };
+                    if let Some(pkgs) = zero_touch_packages {
+                        pol.zero_touch_packages = pkgs;
+                    }
+                    if let Some(hw) = require_hw_gate {
+                        pol.require_hw_gate = hw;
+                    }
+                    let path = self
+                        .prompt_state
+                        .policy_path
+                        .lock()
+                        .expect("policy path lock")
+                        .clone();
+                    let _ = pol.save_atomic(sys, &path);
+                    pol.to_kernel_config(&pkg_list)
+                };
+                let _ = self.with_uapi(sys, |t| t.set_prompt_config(&kcfg));
+                IpcResponse::ok(serde_json::json!({ "updated": true }))
+            }
+            IpcRequest::ClearDeniedUid { uid } => {
+                let pkg_list = sys
+                    .read_to_string(Path::new("/data/system/packages.list"))
+                    .unwrap_or_default();
+                let kcfg = {
+                    let mut pol = self.prompt_state.policy.lock().expect("prompt policy lock");
+                    pol.denied_uids.retain(|&u| u != uid);
+                    let path = self
+                        .prompt_state
+                        .policy_path
+                        .lock()
+                        .expect("policy path lock")
+                        .clone();
+                    let _ = pol.save_atomic(sys, &path);
+                    pol.to_kernel_config(&pkg_list)
+                };
+                let _ = self.with_uapi(sys, |t| t.set_prompt_config(&kcfg));
+                IpcResponse::ok(serde_json::json!({ "cleared_uid": uid }))
+            }
+            IpcRequest::GetPendingSuPrompt => {
+                let prompt = self
+                    .prompt_state
+                    .active_prompt
+                    .lock()
+                    .expect("active prompt lock")
+                    .clone();
+                IpcResponse::ok(serde_json::json!({ "prompt": prompt }))
+            }
+            IpcRequest::SubmitSuPromptDecision {
+                request_id,
+                decision,
+                ttl_secs,
+            } => {
+                let Some(dec) =
+                    crate::daemon_su_prompt::parse_decision_slug(request_id, &decision, ttl_secs)
+                else {
+                    return IpcResponse::err(
+                        "INVALID_DECISION",
+                        format!("unknown decision '{decision}'"),
+                        true,
+                    );
+                };
+                let cleared_uid = {
+                    let mut active = self
+                        .prompt_state
+                        .active_prompt
+                        .lock()
+                        .expect("active prompt lock");
+                    let uid = active
+                        .as_ref()
+                        .filter(|p| p.request_id == request_id)
+                        .map(|p| p.uid);
+                    if uid.is_some() {
+                        *active = None;
+                    }
+                    uid
+                };
+                match self.with_uapi(sys, |t| t.submit_prompt_decision(&dec)) {
+                    Ok(()) => {
+                        if let Some(uid) = cleared_uid {
+                            if dec.decision == aura_su::PromptDecisionKind::DenyPerm {
+                                let mut pol =
+                                    self.prompt_state.policy.lock().expect("prompt policy lock");
+                                if !pol.denied_uids.contains(&uid) {
+                                    pol.denied_uids.push(uid);
+                                }
+                                let path = self
+                                    .prompt_state
+                                    .policy_path
+                                    .lock()
+                                    .expect("policy path lock")
+                                    .clone();
+                                let _ = pol.save_atomic(sys, &path);
+                            } else if matches!(
+                                dec.decision,
+                                aura_su::PromptDecisionKind::AllowFull
+                                    | aura_su::PromptDecisionKind::AllowOneShot
+                                    | aura_su::PromptDecisionKind::AllowScoped
+                            ) {
+                                let mut cache = self
+                                    .uapi_grants_cache
+                                    .lock()
+                                    .expect("uapi_grants_cache lock");
+                                cache.insert(
+                                    uid,
+                                    aura_su::GrantSpec {
+                                        uid,
+                                        roles: dec.roles,
+                                        flags: dec.flags,
+                                        ttl_secs: dec.ttl_secs,
+                                        hardware_gate_confirmed: true,
+                                        landlock_paths: Vec::new(),
+                                    },
+                                );
+                                let key_path =
+                                    self.uapi_key_path.lock().expect("key path lock").clone();
+                                let _ = crate::daemon_su_tune::persist_grants_atomic(
+                                    sys, &key_path, &cache,
+                                );
+                            }
+                        }
+                        IpcResponse::ok(serde_json::json!({
+                            "request_id": request_id,
+                            "decision": decision,
+                        }))
+                    }
+                    Err(e) => map_uapi_ipc_err(e),
+                }
+            }
             other => self
                 .suite_state
                 .handle_suite_request(other)
@@ -2828,6 +2998,95 @@ mod unix_server {
             patch_live_selinux_trigger_policy();
             if state.euid == 0 {
                 bootstrap_and_verify_uapi(&state, &sys);
+                {
+                    let pol = crate::daemon_su_prompt::SuPromptPolicyFile::load_or_default(
+                        &sys,
+                        Path::new(crate::daemon_su_prompt::SU_PROMPT_CONFIG_PATH),
+                    );
+                    let pkg_list = sys
+                        .read_to_string(Path::new("/data/system/packages.list"))
+                        .unwrap_or_default();
+                    let kcfg = pol.to_kernel_config(&pkg_list);
+                    *state
+                        .prompt_state
+                        .policy
+                        .lock()
+                        .expect("prompt policy lock") = pol;
+                    let _ = state.with_uapi(&sys, |t| t.set_prompt_config(&kcfg));
+                }
+                {
+                    let st_ev = Arc::clone(&state);
+                    std::thread::spawn(move || {
+                        let trust = st_ev.current_uapi_trust_mode();
+                        let Ok(mut ev_sock) = aura_su::NetlinkTransport::connect(trust, None)
+                        else {
+                            return;
+                        };
+                        if ev_sock.subscribe_prompt_events().is_err() {
+                            return;
+                        }
+                        ev_sock.set_recv_timeout_secs(1);
+                        while !STOP_DAEMON.load(Ordering::Relaxed) {
+                            let Ok(Some(req)) = ev_sock.recv_prompt_event() else {
+                                continue;
+                            };
+                            let ev_sys = RealSys;
+                            let pkg_list = ev_sys
+                                .read_to_string(Path::new("/data/system/packages.list"))
+                                .unwrap_or_default();
+                            let (pkg, label) = crate::daemon_su_prompt::resolve_package_and_label(
+                                &pkg_list, req.uid,
+                            );
+                            if !crate::daemon_su_prompt::is_screen_unlocked_and_awake() {
+                                let deny = aura_su::SuPromptDecision {
+                                    request_id: req.request_id,
+                                    decision: aura_su::PromptDecisionKind::DenyOnce,
+                                    roles: 0,
+                                    flags: 0,
+                                    ttl_secs: 0,
+                                };
+                                let _ =
+                                    st_ev.with_uapi(&ev_sys, |t| t.submit_prompt_decision(&deny));
+                                st_ev
+                                    .prompt_state
+                                    .record_missed(&req, pkg, "screen locked/asleep");
+                                continue;
+                            }
+                            let timeout_secs = st_ev
+                                .prompt_state
+                                .policy
+                                .lock()
+                                .expect("prompt policy lock")
+                                .timeout_secs;
+                            *st_ev
+                                .prompt_state
+                                .active_prompt
+                                .lock()
+                                .expect("active prompt lock") =
+                                Some(aura_core::PendingSuPromptUi {
+                                    request_id: req.request_id,
+                                    uid: req.uid,
+                                    pid: req.pid,
+                                    package_name: pkg,
+                                    app_label: label,
+                                    comm: req.comm,
+                                    argv_preview: req.argv_preview,
+                                    timeout_secs,
+                                    remaining_secs: timeout_secs,
+                                });
+                            if let Ok(exe) = std::env::current_exe() {
+                                let _ = std::process::Command::new(exe)
+                                    .args([
+                                        "ui",
+                                        "--prompt-only",
+                                        "--request-id",
+                                        &req.request_id.to_string(),
+                                    ])
+                                    .spawn();
+                            }
+                        }
+                    });
+                }
                 #[cfg(feature = "full")]
                 {
                     let tune_state_arc = Arc::clone(&state);
