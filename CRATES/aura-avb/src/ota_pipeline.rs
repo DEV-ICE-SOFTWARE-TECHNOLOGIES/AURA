@@ -142,10 +142,17 @@ pub fn resign_inactive_slot_images(
 ) -> AvbResult<(Vec<u8>, Vec<u8>, ChainVerificationReport)> {
     let algo = key.default_algorithm();
     let pkmd = encode_pkmd(&key.public_key())?;
+    let vb_rb = crate::vbmeta::parse_vbmeta(stock_vbmeta)?
+        .header
+        .rollback_index;
+    let ib_rb = crate::footer::parse_avb_footer(stock_init_boot)
+        .ok()
+        .map(|f| f.vbmeta.header.rollback_index)
+        .unwrap_or(0);
     let hook = SignedAvbFooterHook {
         key,
         algo,
-        rollback_index: 0,
+        rollback_index: ib_rb.max(vb_rb),
         salt_override: None,
     };
     let effective_req = AuraSuInitBootRequest {
@@ -500,7 +507,10 @@ mod tests {
             })],
             &stock_key,
             algo,
-            &VbMetaBuildOptions::default(),
+            &VbMetaBuildOptions {
+                rollback_index: 1_796_428_800,
+                ..Default::default()
+            },
         )
         .unwrap();
 
@@ -602,6 +612,14 @@ mod tests {
         let new_vb = sys.read_bytes(vb_path).unwrap();
         let pkmd = encode_pkmd(&vault_key.public_key()).unwrap();
         assert!(verify_lock_set(&pkmd, &new_vb, &new_ib).passed);
+        assert_eq!(
+            crate::footer::parse_avb_footer(&new_ib)
+                .unwrap()
+                .vbmeta
+                .header
+                .rollback_index,
+            1_796_428_800
+        );
 
         // Tampered vbmeta (missing init_boot descriptor) aborts with zero writes.
         let bad_vb =

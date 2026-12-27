@@ -344,6 +344,13 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
     let pkmd = encode_pkmd(&key.public_key()).map_err(|e| e.to_string())?;
     let ib_in = std::fs::read(&ib_path).map_err(|e| format!("read {ib_path}: {e}"))?;
     let vb_in = std::fs::read(&vb_path).map_err(|e| format!("read {vb_path}: {e}"))?;
+    let vb_rb = aura_avb::parse_vbmeta(&vb_in)
+        .map(|v| v.header.rollback_index)
+        .unwrap_or(0);
+    let ib_rb = parse_avb_footer(&ib_in)
+        .map(|f| f.vbmeta.header.rollback_index)
+        .unwrap_or(0);
+    let effective_rb = ib_rb.max(vb_rb);
 
     let part_size = match flag_value(args, "--partition-size") {
         Some(raw) => raw
@@ -365,7 +372,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         let hook = SignedAvbFooterHook {
             key: &key,
             algo,
-            rollback_index: 0,
+            rollback_index: effective_rb,
             salt_override: None,
         };
         let sc = self_contained.then_some(SelfContainedPayload {
@@ -394,8 +401,17 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         patched.image_bytes
     } else {
-        sign_partition_hash(&ib_in, part_size, "init_boot", &[], &key, algo, 0, None)
-            .map_err(|e| e.to_string())?
+        sign_partition_hash(
+            &ib_in,
+            part_size,
+            "init_boot",
+            &[],
+            &key,
+            algo,
+            effective_rb,
+            None,
+        )
+        .map_err(|e| e.to_string())?
     };
 
     let signed_vb =
@@ -610,10 +626,16 @@ fn cmd_patch_lock_set(args: &[String]) -> Result<(), String> {
     let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
     let lkm_bin = std::fs::read(&lkm_path).map_err(|e| format!("read {lkm_path}: {e}"))?;
 
+    let vb_rb = aura_avb::parse_vbmeta(&vb_in)
+        .map(|v| v.header.rollback_index)
+        .unwrap_or(0);
+    let ib_rb = parse_avb_footer(&ib_in)
+        .map(|f| f.vbmeta.header.rollback_index)
+        .unwrap_or(0);
     let hook = SignedAvbFooterHook {
         key: &key,
         algo,
-        rollback_index: 0,
+        rollback_index: ib_rb.max(vb_rb),
         salt_override: None,
     };
     let sc = self_contained.then_some(SelfContainedPayload {
@@ -718,11 +740,7 @@ fn cmd_prelock_check(args: &[String]) -> Result<(), String> {
         let selinux_enforcing = std::fs::read_to_string("/sys/fs/selinux/enforce")
             .map(|s| s.trim() == "1")
             .unwrap_or(false);
-        let oem_unlock_allowed = std::process::Command::new("getprop")
-            .arg("sys.oem_unlock_allowed")
-            .output()
-            .ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+        let oem_unlock_allowed = crate::daemon_suite::probe_oem_unlock_allowed();
         let aura_su_live = Path::new("/sys/module/aura_su").is_dir();
         #[cfg(target_os = "linux")]
         let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
@@ -805,9 +823,25 @@ fn cmd_dry_run_flash(args: &[String]) -> Result<(), String> {
     let slot = flag_value(args, "--slot").unwrap_or_else(|| aura_su::detect_active_slot(&RealSys));
     let init_path =
         flag_value(args, "--init").unwrap_or_else(|| "/data/adb/aura/bin/aura-init".into());
-    let lkm_path = flag_value(args, "--lkm").unwrap_or_else(|| "/data/adb/aura/aura_su.ko".into());
-    let pubkey_hex = flag_value(args, "--pubkey").unwrap_or_else(|| "cold_bootstrap".into());
-    let kmi = flag_value(args, "--kmi").unwrap_or_else(|| "android14-6.1".into());
+    let kmi = flag_value(args, "--kmi").unwrap_or_else(|| {
+        std::process::Command::new("uname")
+            .arg("-r")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let rel = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                aura_su::parse_kmi_from_uname(&rel).ok().map(|k| k.kmi)
+            })
+            .unwrap_or_else(|| "android14-6.1".into())
+    });
+    let lkm_path = match flag_value(args, "--lkm") {
+        Some(p) => PathBuf::from(p),
+        None => crate::daemon_suite::resolve_aura_su_lkm_path(&kmi).ok_or_else(|| {
+            format!("missing aura_su.ko for {kmi} under /data/adb/aura/assets/ or /data/adb/aura/")
+        })?,
+    };
+    let pubkey_hex = flag_value(args, "--pubkey")
+        .unwrap_or_else(crate::daemon_suite::resolve_existing_su_pubkey_hex);
     let block_dir = flag_value(args, "--block-dir").unwrap_or_else(|| "/dev/block/by-name".into());
     let backup_dir = flag_value(args, "--backup-dir").unwrap_or_else(|| VAULT_BACKUP_DIR.into());
     let state_path = flag_value(args, "--state")
@@ -820,7 +854,8 @@ fn cmd_dry_run_flash(args: &[String]) -> Result<(), String> {
         || pubkey_hex.eq_ignore_ascii_case("cold_bootstrap");
 
     let init_bin = std::fs::read(&init_path).map_err(|e| format!("read {init_path}: {e}"))?;
-    let lkm_bin = std::fs::read(&lkm_path).map_err(|e| format!("read {lkm_path}: {e}"))?;
+    let lkm_bin =
+        std::fs::read(&lkm_path).map_err(|e| format!("read {}: {e}", lkm_path.display()))?;
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".into());
@@ -918,11 +953,7 @@ fn cmd_handoff(args: &[String]) -> Result<(), String> {
         } => verified_boot_state.to_ascii_lowercase(),
         aura_su::BootloaderState::UnknownFailClosed { .. } => "unknown".to_string(),
     };
-    let oem_unlock_allowed = std::process::Command::new("getprop")
-        .arg("sys.oem_unlock_allowed")
-        .output()
-        .ok()
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+    let oem_unlock_allowed = crate::daemon_suite::probe_oem_unlock_allowed();
     let dry_run_verified = st.stage == VaultSetupStage::DryRunVerified;
     let chain_verified = st.last_prelock.as_ref().is_some_and(|p| p.all_passed);
 

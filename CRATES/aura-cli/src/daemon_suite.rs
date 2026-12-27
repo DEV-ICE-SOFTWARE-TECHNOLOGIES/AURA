@@ -1046,11 +1046,7 @@ impl SuiteDaemonState {
         let selinux_enforcing = std::fs::read_to_string("/sys/fs/selinux/enforce")
             .map(|s| s.trim() == "1")
             .unwrap_or(false);
-        let oem_unlock_allowed = std::process::Command::new("getprop")
-            .arg("sys.oem_unlock_allowed")
-            .output()
-            .ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1");
+        let oem_unlock_allowed = probe_oem_unlock_allowed();
         let aura_su_live = Path::new("/sys/module/aura_su").is_dir();
         (
             bootloader_locked,
@@ -1224,16 +1220,6 @@ impl SuiteDaemonState {
                 );
             }
         };
-        let lkm_bin = match std::fs::read("/data/adb/aura/aura_su.ko") {
-            Ok(b) => b,
-            Err(e) => {
-                return IpcResponse::err(
-                    "MISSING_ASSET",
-                    format!("missing /data/adb/aura/aura_su.ko: {e}"),
-                    false,
-                );
-            }
-        };
         let (_, _, slot, _, boot_id, _, _, _) = self.probe_vault_live_env();
         let kmi = std::process::Command::new("uname")
             .arg("-r")
@@ -1244,6 +1230,29 @@ impl SuiteDaemonState {
                 aura_su::parse_kmi_from_uname(&rel).ok().map(|k| k.kmi)
             })
             .unwrap_or_else(|| "android14-6.1".to_string());
+        let lkm_path = match resolve_aura_su_lkm_path(&kmi) {
+            Some(p) => p,
+            None => {
+                return IpcResponse::err(
+                    "MISSING_ASSET",
+                    format!(
+                        "missing aura_su.ko for {kmi} under /data/adb/aura/assets/ or /data/adb/aura/"
+                    ),
+                    false,
+                );
+            }
+        };
+        let lkm_bin = match std::fs::read(&lkm_path) {
+            Ok(b) => b,
+            Err(e) => {
+                return IpcResponse::err(
+                    "MISSING_ASSET",
+                    format!("missing {}: {e}", lkm_path.display()),
+                    false,
+                );
+            }
+        };
+        let pubkey_hex = resolve_existing_su_pubkey_hex();
         #[cfg(target_os = "linux")]
         let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
         #[cfg(not(target_os = "linux"))]
@@ -1256,7 +1265,7 @@ impl SuiteDaemonState {
             pkmd_path: Path::new(aura_avb::VAULT_PKMD_PATH),
             aura_init_bin: &init_bin,
             aura_su_ko: &lkm_bin,
-            pubkey_hex: "cold_bootstrap",
+            pubkey_hex: &pubkey_hex,
             kmi: &kmi,
             self_contained: Some(aura_su::SelfContainedPayload {
                 aura_daemon_bin: None,
@@ -1436,6 +1445,58 @@ impl SuiteDaemonState {
             "detail": detail,
         }))
     }
+}
+
+/// Probes whether OEM Unlocking is enabled on Android 10–17:
+/// checks `getprop sys.oem_unlock_allowed` first, then falls back to
+/// `dumpsys persistent_data_block` (authoritative on Pixel Android 17).
+#[cfg(feature = "recovery-lite")]
+pub(crate) fn probe_oem_unlock_allowed() -> bool {
+    if std::process::Command::new("getprop")
+        .arg("sys.oem_unlock_allowed")
+        .output()
+        .ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+    {
+        return true;
+    }
+    std::process::Command::new("dumpsys")
+        .arg("persistent_data_block")
+        .output()
+        .ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("OEM unlock state: true"))
+}
+
+/// Resolves the on-device `aura_su.ko` path preferring KMI-versioned assets.
+#[cfg(feature = "recovery-lite")]
+pub(crate) fn resolve_aura_su_lkm_path(kmi: &str) -> Option<std::path::PathBuf> {
+    let candidates = [
+        format!("/data/adb/aura/assets/{kmi}_aura_su.ko"),
+        "/data/adb/aura/assets/aura_su.ko".to_string(),
+        "/data/adb/aura/aura_su.ko".to_string(),
+    ];
+    candidates
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
+}
+
+/// Reuses the existing `/data/adb/aura/su.pub` Ed25519 key during unlocked dry-run
+/// reboots so `aurad` remains authenticated immediately; falls back to `"cold_bootstrap"`.
+#[cfg(feature = "recovery-lite")]
+pub(crate) fn resolve_existing_su_pubkey_hex() -> String {
+    if let Ok(raw) = std::fs::read("/data/adb/aura/su.pub") {
+        if raw.len() == 32 {
+            return raw.iter().map(|b| format!("{b:02x}")).collect();
+        }
+        if let Ok(text) = std::str::from_utf8(&raw) {
+            let trimmed = text.trim();
+            if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+    }
+    "cold_bootstrap".to_string()
 }
 
 #[cfg(all(feature = "recovery-lite", target_os = "linux"))]
