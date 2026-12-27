@@ -4794,15 +4794,19 @@ mod suite_cmds {
 
     pub(crate) fn cmd_doctor(args: &[String]) -> Result<(), String> {
         let as_json = args.iter().any(|a| a == "--json");
+        let as_report = args.iter().any(|a| a == "--report");
         let report = aura_platform::doctor::collect_doctor_report();
         if as_json {
             let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
             println!("{}", aura_core::scrub_privacy(&json));
         } else {
-            println!(
-                "{}",
-                aura_platform::doctor::format_doctor_report_markdown(&report)
-            );
+            let md = aura_platform::doctor::format_doctor_report_markdown(&report);
+            let out = if as_report {
+                aura_core::scrub_privacy(&md)
+            } else {
+                md
+            };
+            println!("{out}");
         }
         Ok(())
     }

@@ -4,7 +4,7 @@
   "height": 960,
   "entries": {
     "command_palette_g100_de": {
-      "sha256": "f70a0ad337096530d9a35d5d048a72b147793d2e8eeabe6016006dcd9c674ebe",
+      "sha256": "27d00efa336fb05db8a08c3a0c3870aede2e520a232166ac1f0e7733eb4cd686",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -15,7 +15,7 @@
       ]
     },
     "command_palette_g100_en": {
-      "sha256": "52c5fa27c9d7e858a1ccc6a1fedbef9b9307e7946f3704134b5769cf877a9a07",
+      "sha256": "750e7558ddcb7ed50c2cf3c866b8d4d9d5b05f710748a2b22f93e2516b5c230c",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -26,7 +26,7 @@
       ]
     },
     "command_palette_white_de": {
-      "sha256": "3c3be8a16c7f034b792fd143029868b8c9fc4e0b5c9ce151a18314347c303180",
+      "sha256": "d751e84581a603954b868543fd1f00d3381942139e740b89042ccc9fab122a4a",
       "width": 540,
       "height": 960,
       "mean_rgba": [
@@ -37,7 +37,7 @@
       ]
     },
     "command_palette_white_en": {
-      "sha256": "9c3ba8c7e35a1891cc08842435c551ea0e7af2bf89166ae2d96dfdd8bd295723",
+      "sha256": "c86ad24b821a9471515f769b4d41aed18505ef7f56ae47bb75ae9c1a050c5e14",
       "width": 540,
       "height": 960,
       "mean_rgba": [

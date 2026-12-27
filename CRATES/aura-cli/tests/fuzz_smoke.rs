@@ -123,3 +123,13 @@ version = "1.0.0"
         }
     });
 }
+
+#[test]
+fn fuzz_smoke_avb_vbmeta() {
+    let seed = b"AVB0\x00\x00\x00\x01\x00\x00\x00\x00".to_vec();
+    run_corpus(&seed, |data| {
+        let _ = aura_avb::parse_vbmeta(data);
+        let _ = aura_avb::parse_avb_footer(data);
+        let _ = aura_avb::decode_pkmd(data);
+    });
+}

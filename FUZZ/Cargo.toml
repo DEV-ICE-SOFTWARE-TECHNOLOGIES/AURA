@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 aura-core = { path = "../CRATES/aura-core" }
+aura-avb = { path = "../CRATES/aura-avb", default-features = false }
 aura-pkg = { path = "../CRATES/aura-pkg" }
 aura-su = { path = "../CRATES/aura-su" }
 aura-super = { path = "../CRATES/aura-super" }
@@ -55,6 +56,13 @@ bench = false
 [[bin]]
 name = "fuzz_pkg_manifest"
 path = "fuzz_targets/fuzz_pkg_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_avb_vbmeta"
+path = "fuzz_targets/fuzz_avb_vbmeta.rs"
 test = false
 doc = false
 bench = false

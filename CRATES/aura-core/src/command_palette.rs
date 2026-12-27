@@ -315,6 +315,75 @@ pub fn build_command_catalog(app: &AuraApp) -> Vec<PaletteItem> {
         keywords: "onboarding setup wizard profile first run".into(),
         action: PaletteAction::OpenOnboarding,
     });
+    items.push(PaletteItem {
+        id: "action.vault".into(),
+        title: if de {
+            "AURA Vault (AVB Yellow Sperre)"
+        } else {
+            "AURA Vault (AVB Yellow Relock)"
+        }
+        .into(),
+        subtitle: "pkmd.bin · flags=0 · FRP-Write-Guard · Auto-OTA".into(),
+        category: "TRUST",
+        keywords: "vault avb yellow relock pkmd vbmeta ota frp".into(),
+        action: PaletteAction::OpenTab(NavTab::Root),
+    });
+    items.push(PaletteItem {
+        id: "action.ghost_session".into(),
+        title: if de {
+            "Ghost-Session-Übergabe (Sesame)"
+        } else {
+            "Ghost-Session Handoff (Sesame)"
+        }
+        .into(),
+        subtitle: "Locked BL GREEN · Temp-Root RAM · Write-Guard".into(),
+        category: "TRUST",
+        keywords: "ghost session sesame handoff temp root locked".into(),
+        action: PaletteAction::OpenTab(NavTab::Root),
+    });
+    items.push(PaletteItem {
+        id: "action.tune_stage2".into(),
+        title: if de {
+            "AURA Tune Stufe 2 (Adreno DTBO)"
+        } else {
+            "AURA Tune Stage 2 (Adreno DTBO)"
+        }
+        .into(),
+        subtitle: "Pure-Rust FDT OPP Rewriter · WritePermit · Try-Once".into(),
+        category: "TUNE",
+        keywords: "tune stage 2 dtbo adreno fdt opp gpu".into(),
+        action: PaletteAction::OpenTab(NavTab::Root),
+    });
+    if NavTab::ENABLED.contains(&NavTab::RecoveryAndSeamless) {
+        items.push(PaletteItem {
+            id: "action.blackbox".into(),
+            title: if de {
+                "Blackbox Crash-Timeline (pstore)"
+            } else {
+                "Blackbox Crash Timeline (pstore)"
+            }
+            .into(),
+            subtitle: "ramoops · dmesg · Privacy-Scrubbed Report".into(),
+            category: "RECOVERY",
+            keywords: "blackbox crash pstore ramoops dmesg report".into(),
+            action: PaletteAction::OpenTab(NavTab::RecoveryAndSeamless),
+        });
+    }
+    if NavTab::ENABLED.contains(&NavTab::System) {
+        items.push(PaletteItem {
+            id: "action.webui".into(),
+            title: if de {
+                "Lokale WebUI (127.0.0.1)"
+            } else {
+                "Localhost WebUI (127.0.0.1)"
+            }
+            .into(),
+            subtitle: "Default OFF · 0600 Bearer Token · Loopback Only".into(),
+            category: "SYSTEM",
+            keywords: "webui localhost loopback token browser rpc".into(),
+            action: PaletteAction::OpenTab(NavTab::System),
+        });
+    }
 
     for tab in NavTab::ENABLED {
         let (title, kw) = match tab {
@@ -487,5 +556,14 @@ mod tests {
         assert_eq!(st.selected_index, 0);
         st.close_palette();
         assert!(!st.open);
+    }
+
+    #[test]
+    fn palette_finds_wave_a_and_b_commands() {
+        let app = AuraApp::new(WizardManifest::builtin_demo(), 720, 1560);
+        for q in ["vault", "sesame", "dtbo"] {
+            let hits = search_commands(&app, q);
+            assert!(!hits.is_empty(), "expected command palette hit for '{q}'");
+        }
     }
 }

@@ -118,7 +118,8 @@ jobs:
             fuzz_ota_payload_range \
             fuzz_ipc_frame \
             fuzz_vt_terminal \
-            fuzz_pkg_manifest
+            fuzz_pkg_manifest \
+            fuzz_avb_vbmeta
           do
             echo "=== Fuzzing ${target} (30s) ==="
             cargo +nightly fuzz run --fuzz-dir FUZZ "${target}" -- -max_total_time=30

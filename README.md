@@ -14,7 +14,7 @@
 
 > **AURA-SU** replaces fragile root-hiding stacks and custom kernel forks with a clean-room **Pure-Rust** daemon (`aurad`) and one minimal GKI 2.0 kernel module (**`aura_su.ko`**) over Generic Netlink **`"aura_su_v1"`**. Your stock GKI kernel stays untouched, global SELinux stays **`Enforcing`**, there is **no global `/system/bin/su` on disk**, and AURA opens from a randomized **Zero-UI Launcher Icon** into a 120 Hz IBM Carbon v11 UI.
 >
-> *Supersedes the archived separate `AURA-SU` repository · `CRATES/*` dual-licensed **MIT OR Apache-2.0** · `KERNEL/aura-su-lkm/` strictly **GPLv2-only** behind the Linux Netlink UAPI.*
+> *14 Pure-Rust crates (`CRATES/*`, **MIT OR Apache-2.0**) + isolated `KERNEL/aura-su-lkm/` (**GPLv2-only**) · Supersedes the archived separate `AURA-SU` repository · Includes `AURA Vault` (`CRATES/aura-avb`, AVB Yellow), `Ghost-Session`, `AURA Tune` Stages 1 & 2, 120-FPS triple-buffered DRM Recovery, live `/dev/ptmx` Terminal / Linux / VFS / Desk / Ghost / Sentinel / Blackbox backends, and zero-blob `AURA GApps` anti-bootloop gates.*
 
 ---
 
