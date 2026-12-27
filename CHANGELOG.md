@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261269] — 2026-12-27
+
+### Changes
+- feat(aura-core): add built-in IBM Carbon on-screen keyboard for Vault, Palette, and Terminal (`f6d69c9`)
+
+---
+
 ## [V261268] — 2026-12-27
 
 ### Changes
