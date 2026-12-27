@@ -48,46 +48,46 @@
       ]
     },
     "desk_instrument_g100_de": {
-      "sha256": "e5a430aec0a559f38d819d9639a8030349fd500c2e16d1a803624e453479180d",
+      "sha256": "cb0ae9f4fc8ab6550e2c2055b8df0b5f3edbc9e5a532384fc0c6a3d5d2d00914",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        38.859104,
-        39.760414,
-        40.47241,
+        38.35392,
+        39.000835,
+        39.406307,
         255.0
       ]
     },
     "desk_instrument_g100_en": {
-      "sha256": "e5a430aec0a559f38d819d9639a8030349fd500c2e16d1a803624e453479180d",
+      "sha256": "cb0ae9f4fc8ab6550e2c2055b8df0b5f3edbc9e5a532384fc0c6a3d5d2d00914",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        38.859104,
-        39.760414,
-        40.47241,
+        38.35392,
+        39.000835,
+        39.406307,
         255.0
       ]
     },
     "desk_instrument_white_de": {
-      "sha256": "c3bd7ae51d24e562cd40a2c2768389c7cc5af03ad5670bb9aaec13cd0cf51eff",
+      "sha256": "071d2e3bb1c524f3ecadb6997f57d43448d9123979d9d590d1c34d389e2131b0",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        219.7967,
-        220.74002,
-        221.71935,
+        221.08484,
+        221.7769,
+        222.42262,
         255.0
       ]
     },
     "desk_instrument_white_en": {
-      "sha256": "c3bd7ae51d24e562cd40a2c2768389c7cc5af03ad5670bb9aaec13cd0cf51eff",
+      "sha256": "071d2e3bb1c524f3ecadb6997f57d43448d9123979d9d590d1c34d389e2131b0",
       "width": 540,
       "height": 960,
       "mean_rgba": [
-        219.7967,
-        220.74002,
-        221.71935,
+        221.08484,
+        221.7769,
+        222.42262,
         255.0
       ]
     },

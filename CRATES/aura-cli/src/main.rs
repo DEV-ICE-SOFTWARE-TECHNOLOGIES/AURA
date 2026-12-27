@@ -592,7 +592,29 @@ mod live_linux {
 
         let mut dirty = true;
         let mut last_tick = Instant::now();
-        let mut last_desk_sample = Instant::now();
+        let mut last_desk_sample = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or_else(Instant::now);
+        let mut last_wake_poke = Instant::now();
+        let mut desk_sampler = aura_platform::desk_daemon::LiveDeskSampler::new();
+        let mut dream_guard = aura_platform::desk_daemon::DreamServiceGuard::default();
+        let (init_hhmm, init_date) = aura_platform::desk_daemon::read_local_clock_snapshot();
+        app.desk.clock_hhmm = init_hhmm;
+        app.desk.clock_date = init_date;
+        app.desk.buffer.push(desk_sampler.sample());
+        if !is_recovery {
+            let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+            if app.desk.dream_service_bypass && !prompt_only {
+                match dream_guard.enable_bypass(&mut kv) {
+                    Ok(()) => app.desk.dream_status_note = dream_guard.status_summary(&kv),
+                    Err(e) => app.desk.dream_status_note = format!("BYPASS ERROR ({e})"),
+                }
+            } else {
+                app.desk.dream_status_note = dream_guard.status_summary(&kv);
+            }
+        } else {
+            app.desk.dream_status_note = "N/A in Recovery".into();
+        }
         let mut last_term_poll = Instant::now();
         let mut last_prompt_poll = Instant::now();
         let mut pending_post_exit_relaunch = false;
@@ -689,6 +711,10 @@ mod live_linux {
                 eprintln!(
                     "[aura] display bridge exited — releasing EVIOCGRAB and exiting cleanly."
                 );
+                if !is_recovery {
+                    let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+                    let _ = dream_guard.restore(&mut kv);
+                }
                 input.release_grabs();
                 EXIT_REQUESTED.store(true, Ordering::SeqCst);
                 break;
@@ -1089,6 +1115,10 @@ mod live_linux {
                         reason,
                         require_preserve_root,
                     } => {
+                        if !is_recovery {
+                            let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+                            let _ = dream_guard.restore(&mut kv);
+                        }
                         input.release_grabs();
                         match IpcClient::default()
                             .trigger_soft_reboot(&reason, require_preserve_root)
@@ -1887,6 +1917,32 @@ mod live_linux {
                         }
                         dirty = true;
                     }
+                    FrameOutcome::SetDreamServiceBypass(enable) => {
+                        if is_recovery {
+                            app.desk.dream_status_note = "N/A in Recovery".into();
+                            app.status_banner = Some("DreamService Bypass is Android-only.".into());
+                        } else {
+                            let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+                            let res = if enable {
+                                dream_guard.enable_bypass(&mut kv)
+                            } else {
+                                dream_guard.restore(&mut kv)
+                            };
+                            match res {
+                                Ok(()) => {
+                                    let summary = dream_guard.status_summary(&kv);
+                                    app.desk.dream_status_note = summary.clone();
+                                    app.status_banner = Some(summary);
+                                }
+                                Err(e) => {
+                                    app.desk.dream_service_bypass = dream_guard.is_active();
+                                    app.desk.dream_status_note = format!("BYPASS ERROR ({e})");
+                                    app.status_banner = Some(format!("DreamService error: {e}"));
+                                }
+                            }
+                        }
+                        dirty = true;
+                    }
                     FrameOutcome::VaultPrelockCheck => {
                         match IpcClient::default().send(IpcRequest::VaultPrelockCheck) {
                             Ok(IpcResponse::Ok { data }) => {
@@ -2028,14 +2084,21 @@ mod live_linux {
                     }
                 }
             }
-            if app.active_tab == aura_core::NavTab::DeskInstrument
-                && !app.screensaver_active
-                && now.duration_since(last_desk_sample) >= Duration::from_millis(500)
+            if (app.active_tab == aura_core::NavTab::DeskInstrument || app.screensaver_active)
+                && now.duration_since(last_desk_sample) >= Duration::from_millis(1000)
             {
                 last_desk_sample = now;
-                let sample = aura_platform::desk_daemon::sample_live_desk_telemetry();
+                let sample = desk_sampler.sample();
                 app.desk.buffer.push(sample);
+                let (hhmm, date) = aura_platform::desk_daemon::read_local_clock_snapshot();
+                app.desk.clock_hhmm = hhmm;
+                app.desk.clock_date = date;
+                app.desk.active_pty_sessions = u32::from(app.terminal_ui.alive);
                 app.desk.elapsed_secs = app.desk.elapsed_secs.saturating_add(1);
+                if now.duration_since(last_wake_poke) >= Duration::from_secs(10) {
+                    last_wake_poke = now;
+                    display.poke_wake();
+                }
                 dirty = true;
             }
             let elapsed = now.duration_since(last_tick);
@@ -2077,6 +2140,10 @@ mod live_linux {
                 let frame_bytes = match display.present_app(&mut app) {
                     Ok(n) => n,
                     Err(e) => {
+                        if !is_recovery {
+                            let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+                            let _ = dream_guard.restore(&mut kv);
+                        }
                         input.release_grabs();
                         return Err(e.to_string());
                     }
@@ -2115,6 +2182,10 @@ mod live_linux {
             }
         }
 
+        if !is_recovery {
+            let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
+            let _ = dream_guard.restore(&mut kv);
+        }
         input.release_grabs();
         drop(input);
         drop(display);

@@ -77,7 +77,8 @@ pub use damage::{
 };
 pub use desk_instrument::{
     DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_RING_CAPACITY, DeskInstrumentState, DeskLayout, DeskSample,
-    DeskTriggerMode, TelemetryRingBuffer, compute_night_dim_factor, compute_pixel_shift,
+    DeskTriggerMode, ScreensaverStyle, TelemetryRingBuffer, compute_night_dim_factor,
+    compute_pixel_shift, compute_watt_scale_max, format_net_rate, format_watt_status,
 };
 pub use display_list::{DisplayList, TerminalGridSpan, encode_terminal_grid_rows};
 pub use dna::{

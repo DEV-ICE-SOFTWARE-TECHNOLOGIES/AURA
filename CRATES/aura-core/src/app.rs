@@ -168,6 +168,7 @@ pub enum UiAction {
     NextKineticChapter,
     SetScreensaverEnabled(bool),
     SetScreensaverTimeout(f32),
+    SetScreensaverStyle(crate::desk_instrument::ScreensaverStyle),
     PreviewScreensaver,
     ToggleSoundCategory(SoundCategory),
     ToggleHapticCategory(HapticCategory),
@@ -465,6 +466,7 @@ pub enum FrameOutcome {
     RecoveryToolsProbe,
     AutomationReload,
     VaultPrelockCheck,
+    SetDreamServiceBypass(bool),
     SetSuPromptMode(SuPromptModeUi),
     SubmitSuPromptDecision {
         request_id: u64,
@@ -504,6 +506,7 @@ pub struct AuraApp {
     /// Automatic playful IBM Kinetic Screensaver settings (default: ON, 30s timeout).
     pub screensaver_enabled: bool,
     pub screensaver_timeout_sec: f32,
+    pub screensaver_style: crate::desk_instrument::ScreensaverStyle,
     pub idle_seconds: f32,
     pub screensaver_active: bool,
     /// Playful UI parting choreography (`0.0` = UI assembled, `1.0` = UI parted off-screen).
@@ -726,6 +729,7 @@ impl AuraApp {
             kinetic: KineticCanvas::default(),
             screensaver_enabled: true,
             screensaver_timeout_sec: 30.0,
+            screensaver_style: crate::desk_instrument::ScreensaverStyle::DeskTelemetryHud,
             idle_seconds: 0.0,
             screensaver_active: false,
             screensaver_choreo: Tween::settled(0.0),
@@ -842,6 +846,8 @@ impl AuraApp {
         self.kinetic.enabled = clean.kinetic_bg_enabled;
         self.screensaver_enabled = clean.screensaver_enabled;
         self.screensaver_timeout_sec = clean.screensaver_timeout_sec;
+        self.screensaver_style = clean.screensaver_style;
+        self.desk.idle_timeout_secs = clean.screensaver_timeout_sec.round() as u32;
         self.audio = clean.audio;
         self.haptics = clean.haptics;
         self.desk.layout = clean.desk_layout;
@@ -886,6 +892,7 @@ impl AuraApp {
             kinetic_bg_enabled: self.kinetic.enabled,
             screensaver_enabled: self.screensaver_enabled,
             screensaver_timeout_sec: self.screensaver_timeout_sec,
+            screensaver_style: self.screensaver_style,
             audio: self.audio,
             haptics: self.haptics,
             desk_layout: self.desk.layout,
@@ -1548,6 +1555,7 @@ impl AuraApp {
                         soc_temp_c: 38.8 + (t * 0.45).sin() * 2.8,
                         net_down_kbps: (420.0 + (t * 1.7).sin() * 260.0).max(12.0),
                         net_up_kbps: (84.0 + (t * 1.1).cos() * 48.0).max(4.0),
+                        ..Default::default()
                     });
                     self.desk.elapsed_secs = self.desk_anim_phase as u64;
                     changed = true;
@@ -2361,13 +2369,22 @@ impl AuraApp {
             }
             UiAction::SetScreensaverTimeout(secs) => {
                 self.screensaver_timeout_sec = secs.clamp(5.0, 600.0);
+                self.desk.idle_timeout_secs = self.screensaver_timeout_sec.round() as u32;
                 self.idle_seconds = 0.0;
                 self.options_dirty = true;
                 self.emit_sound(SoundCue::TouchPluck);
                 self.status_banner = Some(format!(
-                    "Screensaver timeout: {:.0}s",
+                    "Screensaver / Desk timeout: {:.0}s",
                     self.screensaver_timeout_sec
                 ));
+                FrameOutcome::Redraw
+            }
+            UiAction::SetScreensaverStyle(style) => {
+                self.screensaver_style = style;
+                self.desk.layout = style.to_desk_layout();
+                self.options_dirty = true;
+                self.emit_sound(SoundCue::TouchPluck);
+                self.status_banner = Some(format!("Screensaver style: {}", style.label()));
                 FrameOutcome::Redraw
             }
             UiAction::PreviewScreensaver => {
@@ -2917,6 +2934,8 @@ impl AuraApp {
                 let all = crate::desk_instrument::DeskLayout::ALL;
                 let idx = all.iter().position(|l| *l == self.desk.layout).unwrap_or(0);
                 self.desk.layout = all[(idx + 1) % all.len()];
+                self.screensaver_style =
+                    crate::desk_instrument::ScreensaverStyle::from_desk_layout(self.desk.layout);
                 self.options_dirty = true;
                 self.trigger_feature_transition(1.0, 0.35);
                 self.status_banner = Some(format!("Desk Layout: {}", self.desk.layout.label()));
@@ -2935,7 +2954,7 @@ impl AuraApp {
                     }
                 ));
                 self.emit_sound(SoundCue::ActionConfirm);
-                FrameOutcome::Redraw
+                FrameOutcome::SetDreamServiceBypass(self.desk.dream_service_bypass)
             }
             UiAction::SetSlotsSubtab(idx) => {
                 let next = idx.min(2);

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioSettings;
-use crate::desk_instrument::{DeskLayout, DeskTriggerMode};
+use crate::desk_instrument::{DeskLayout, DeskTriggerMode, ScreensaverStyle};
 use crate::haptics::{HapticSettings, HapticStrength};
 use crate::i18n::Language;
 use crate::layout::Rotation;
@@ -80,6 +80,8 @@ pub struct AuraOptions {
     #[serde(default = "default_screensaver_timeout")]
     pub screensaver_timeout_sec: f32,
     #[serde(default)]
+    pub screensaver_style: ScreensaverStyle,
+    #[serde(default)]
     pub audio: AudioSettings,
     #[serde(default)]
     pub haptics: HapticSettings,
@@ -124,6 +126,7 @@ impl Default for AuraOptions {
             kinetic_bg_enabled: true,
             screensaver_enabled: true,
             screensaver_timeout_sec: 30.0,
+            screensaver_style: ScreensaverStyle::DeskTelemetryHud,
             audio: AudioSettings::default(),
             haptics: HapticSettings::default(),
             desk_layout: DeskLayout::TelemetryDeck,

@@ -1030,7 +1030,8 @@ fn render_volume_hud(dl: &mut DisplayList, app: &AuraApp, pal: Palette) {
     }
 }
 
-/// Strictly monochrome (Black/White) OLED burn-in-safe caption for the automatic Screensaver.
+/// Strictly monochrome (Black/White) OLED burn-in-safe caption + optional unified Desk HUD
+/// rendered over the IBM Kinetic Screensaver canvas.
 fn render_screensaver_signature(dl: &mut DisplayList, app: &AuraApp, _pal: Palette, hud_k: f32) {
     let m = app.metrics;
     let w = m.width as f32;
@@ -1041,8 +1042,10 @@ fn render_screensaver_signature(dl: &mut DisplayList, app: &AuraApp, _pal: Palet
     let breathe = 0.42 + 0.24 * (t * 0.9).sin().abs();
 
     // Gentle OLED burn-in protection: 60s pixel shift + very slow low-amplitude horizontal drift
-    let (px, py) = crate::desk_instrument::compute_pixel_shift(app.kinetic.time as u64);
-    let shift_x = px as f32 * dp + (t * 0.08).sin() * (14.0 * dp);
+    let (px, py) = crate::desk_instrument::compute_pixel_shift(
+        app.desk.elapsed_secs.max(app.kinetic.time as u64),
+    );
+    let shift_x = px as f32 * dp + (t * 0.08).sin() * (8.0 * dp);
     let shift_y = py as f32 * dp;
 
     let fg = if app.theme.is_dark() {
@@ -1050,11 +1053,233 @@ fn render_screensaver_signature(dl: &mut DisplayList, app: &AuraApp, _pal: Palet
     } else {
         ibm::GRAY_100
     };
-    let rule_fg = if app.theme.is_dark() {
+    let fg_dim = if app.theme.is_dark() {
         ibm::GRAY_30
     } else {
         ibm::GRAY_70
     };
+    let card_bg = if app.theme.is_dark() {
+        Rgba::from_rgba(12, 12, 12, 184)
+    } else {
+        Rgba::from_rgba(244, 244, 244, 200)
+    };
+    let border = if app.theme.is_dark() {
+        ibm::GRAY_70
+    } else {
+        ibm::GRAY_30
+    };
+
+    // Unified Desk Instrument HUD overlaid cleanly when enabled in Screensaver style
+    let state = &app.desk;
+    let latest = state.buffer.latest();
+    match app.screensaver_style {
+        crate::desk_instrument::ScreensaverStyle::MinimalClockWatt => {
+            let cy = (h * 0.36).round() + shift_y;
+            let csz = (78.0 * dp).round();
+            let cw = measure_text(&state.clock_hhmm, FontFace::PlexMonoRegular, csz);
+            dl.draw_text(
+                &state.clock_hhmm,
+                (w - cw) * 0.5 + shift_x * 0.5,
+                cy,
+                FontFace::PlexMonoRegular,
+                csz,
+                alpha_scale(fg, hud_k * 0.94),
+            );
+            if !state.clock_date.is_empty() {
+                let dsz = (14.0 * dp).round();
+                let dw = measure_text(&state.clock_date, FontFace::PlexSansRegular, dsz);
+                dl.draw_text(
+                    &state.clock_date,
+                    (w - dw) * 0.5 + shift_x * 0.5,
+                    cy + 88.0 * dp,
+                    FontFace::PlexSansRegular,
+                    dsz,
+                    alpha_scale(fg_dim, hud_k * 0.85),
+                );
+            }
+            let watt_line = format!(
+                "{}  ·  {}%  ·  {:.1}°C / {:.1}°C",
+                crate::desk_instrument::format_watt_status(&latest),
+                latest.battery_pct,
+                latest.batt_temp_c,
+                latest.soc_temp_c
+            );
+            let wsz = (12.5 * dp).round();
+            let ww = measure_text(&watt_line, FontFace::PlexMonoRegular, wsz);
+            dl.draw_text(
+                &truncate_to_width(&watt_line, FontFace::PlexMonoRegular, wsz, w - 40.0 * dp),
+                (w - ww.min(w - 40.0 * dp)) * 0.5 + shift_x * 0.5,
+                cy + 118.0 * dp,
+                FontFace::PlexMonoRegular,
+                wsz,
+                alpha_scale(fg, hud_k * 0.82),
+            );
+        }
+        crate::desk_instrument::ScreensaverStyle::DeskTelemetryHud => {
+            let hw = (w - 36.0 * dp).clamp(240.0, 420.0 * dp);
+            let hx = ((w - hw) * 0.5).round() + shift_x * 0.45;
+            let hy = (h * 0.14).round() + shift_y;
+            let hero_h = (118.0 * dp).round();
+            let hero = Rect::new(hx, hy, hw, hero_h);
+            dl.fill_rect(hero, alpha_scale(card_bg, hud_k));
+            dl.stroke_rect(hero, 1.0, alpha_scale(border, hud_k * 0.75));
+            dl.fill_rect(
+                Rect::new(hero.x, hero.y, (3.0 * dp).round(), hero.h),
+                alpha_scale(ibm::BLUE_50, hud_k),
+            );
+            dl.draw_text(
+                &state.clock_hhmm,
+                hero.x + 18.0 * dp,
+                hero.y + 14.0 * dp,
+                FontFace::PlexMonoRegular,
+                (48.0 * dp).round(),
+                alpha_scale(fg, hud_k * 0.96),
+            );
+            if !state.clock_date.is_empty() {
+                dl.draw_text(
+                    &state.clock_date,
+                    hero.x + 20.0 * dp,
+                    hero.y + 68.0 * dp,
+                    FontFace::PlexSansRegular,
+                    (11.5 * dp).round(),
+                    alpha_scale(fg_dim, hud_k * 0.85),
+                );
+            }
+            let watt_txt = crate::desk_instrument::format_watt_status(&latest);
+            let ww = measure_text(&watt_txt, FontFace::PlexMonoRegular, (13.0 * dp).round());
+            dl.draw_text(
+                &watt_txt,
+                hero.x + hero.w - ww - 16.0 * dp,
+                hero.y + 22.0 * dp,
+                FontFace::PlexMonoRegular,
+                (13.0 * dp).round(),
+                alpha_scale(
+                    if latest.charging { ibm::GREEN_40 } else { fg },
+                    hud_k * 0.95,
+                ),
+            );
+            let batt_txt = format!("{}% · {:.2}V", latest.battery_pct, latest.voltage_v);
+            let bw = measure_text(&batt_txt, FontFace::PlexMonoRegular, (10.5 * dp).round());
+            dl.draw_text(
+                &batt_txt,
+                hero.x + hero.w - bw - 16.0 * dp,
+                hero.y + 44.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.5 * dp).round(),
+                alpha_scale(fg_dim, hud_k * 0.85),
+            );
+            let meta = format!(
+                "Batt {:.1}°C · SoC {:.1}°C · ↓{} · ↑{}",
+                latest.batt_temp_c,
+                latest.soc_temp_c,
+                crate::desk_instrument::format_net_rate(latest.net_down_kbps),
+                crate::desk_instrument::format_net_rate(latest.net_up_kbps)
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &meta,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    hw - 36.0 * dp,
+                ),
+                hero.x + 18.0 * dp,
+                hero.y + 92.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(fg_dim, hud_k * 0.85),
+            );
+
+            // Compact dual live oscilloscopes with Y-axis scales
+            let cpu_s = state.buffer.cpu_series();
+            let watt_s = state.buffer.watt_series();
+            let watt_max = crate::desk_instrument::compute_watt_scale_max(&watt_s);
+            let scope_defs = [
+                (
+                    "CPU %",
+                    &cpu_s,
+                    100.0f32,
+                    "%",
+                    format!("{:.1}%", latest.cpu_pct),
+                    ibm::BLUE_40,
+                ),
+                (
+                    "POWER W",
+                    &watt_s,
+                    watt_max,
+                    "W",
+                    format!("{:.1}W", latest.watts),
+                    ibm::GREEN_40,
+                ),
+            ];
+            let mut sy = hy + hero_h + 10.0 * dp;
+            for (lbl, series, max_v, unit, readout, color) in scope_defs {
+                let sh = (86.0 * dp).round();
+                let r = Rect::new(hx, sy, hw, sh);
+                dl.fill_rect(r, alpha_scale(card_bg, hud_k));
+                dl.stroke_rect(r, 1.0, alpha_scale(border, hud_k * 0.70));
+                dl.draw_text(
+                    lbl,
+                    r.x + 12.0 * dp,
+                    r.y + 8.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(fg_dim, hud_k * 0.88),
+                );
+                let rw = measure_text(&readout, FontFace::PlexMonoRegular, (9.5 * dp).round());
+                dl.draw_text(
+                    &readout,
+                    r.x + r.w - rw - 12.0 * dp,
+                    r.y + 8.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(color, hud_k * 0.95),
+                );
+                let gutter = (38.0 * dp).round();
+                let gx = r.x + 10.0 * dp + gutter;
+                let gy = r.y + 26.0 * dp;
+                let gw = (r.w - gutter - 22.0 * dp).max(40.0);
+                let gh = r.h - 36.0 * dp;
+                let ticks = [max_v, max_v * 0.5, 0.0];
+                for (step, tv) in ticks.iter().enumerate() {
+                    let ly = gy + (gh * step as f32 / 2.0);
+                    let tl = if unit == "%" {
+                        format!("{:.0}%", tv)
+                    } else if (*tv - tv.round()).abs() < 0.05 {
+                        format!("{:.0}W", tv)
+                    } else {
+                        format!("{:.1}W", tv)
+                    };
+                    let tw = measure_text(&tl, FontFace::PlexMonoRegular, (8.5 * dp).round());
+                    dl.draw_text(
+                        &tl,
+                        gx - tw - 6.0 * dp,
+                        ly - 4.5 * dp,
+                        FontFace::PlexMonoRegular,
+                        (8.5 * dp).round(),
+                        alpha_scale(fg_dim, hud_k * 0.72),
+                    );
+                    dl.stroke_line(gx, ly, gx + gw, ly, 1.0, alpha_scale(border, hud_k * 0.40));
+                }
+                if series.len() >= 2 {
+                    let pts: Vec<(f32, f32)> = series
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let px = gx + gw * (i as f32 / (series.len() - 1) as f32);
+                            let norm = (*v / max_v).clamp(0.0, 1.0);
+                            (px, gy + gh * (1.0 - norm))
+                        })
+                        .collect();
+                    dl.stroke_polyline(&pts, false, (2.0 * dp).max(1.0), alpha_scale(color, hud_k));
+                    if let Some(&(lx, ly)) = pts.last() {
+                        dl.fill_circle(lx, ly, (2.8 * dp).max(2.0), alpha_scale(color, hud_k));
+                    }
+                }
+                sy += sh + 8.0 * dp;
+            }
+        }
+        crate::desk_instrument::ScreensaverStyle::KineticArtOnly => {}
+    }
 
     let ch_lbl = format!("AURA · {}", app.kinetic.current_chapter_name());
     let lsz = (11.5 * dp).round();
@@ -1076,7 +1301,7 @@ fn render_screensaver_signature(dl: &mut DisplayList, app: &AuraApp, _pal: Palet
             rule_w,
             (1.0 * dp).max(1.0),
         ),
-        alpha_scale(rule_fg, hud_k * breathe * 0.65),
+        alpha_scale(fg_dim, hud_k * breathe * 0.65),
     );
 }
 
@@ -3475,36 +3700,90 @@ fn render_desk_instrument(
     y += 8.0 * dp;
 
     // 1. Hero Clock & True Watt Meter
-    let hero_h = (118.0 * dp).round();
+    let hero_h = if state.layout == crate::desk_instrument::DeskLayout::MinimalistClockWatt {
+        (168.0 * dp).round()
+    } else {
+        (134.0 * dp).round()
+    };
     let hero = Rect::new(x0, y, cw, hero_h);
     if ss_alpha > 0.01 && is_visible(hero, clip) {
         dl.fill_rect(hero, alpha_scale(card_bg, ss_alpha));
         dl.stroke_rect(hero, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
         dl.fill_rect(
             Rect::new(hero.x, hero.y, (3.0 * dp).round(), hero.h),
-            alpha_scale(pal.support_info, ss_alpha),
+            alpha_scale(
+                if latest.charging {
+                    pal.support_success
+                } else {
+                    pal.support_info
+                },
+                ss_alpha,
+            ),
         );
+        let clock_sz = if state.layout == crate::desk_instrument::DeskLayout::MinimalistClockWatt {
+            (66.0 * dp).round()
+        } else {
+            (46.0 * dp).round()
+        };
         dl.draw_text(
             &state.clock_hhmm,
             hero.x + 18.0 * dp,
-            hero.y + 18.0 * dp,
+            hero.y + 14.0 * dp,
             FontFace::PlexMonoRegular,
-            (46.0 * dp).round(),
+            clock_sz,
             alpha_scale(pal.text_primary, ss_alpha),
         );
-        let watt_txt = format!("{:.1} W", latest.watts);
-        let ww = measure_text(&watt_txt, FontFace::PlexMonoRegular, (24.0 * dp).round());
+        if !state.clock_date.is_empty() {
+            dl.draw_text(
+                &state.clock_date,
+                hero.x + 20.0 * dp,
+                hero.y
+                    + if state.layout == crate::desk_instrument::DeskLayout::MinimalistClockWatt {
+                        88.0 * dp
+                    } else {
+                        68.0 * dp
+                    },
+                FontFace::PlexSansRegular,
+                (11.5 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+        }
+        let watt_txt = crate::desk_instrument::format_watt_status(&latest);
+        let watt_col = if latest.charging {
+            pal.support_success
+        } else if latest.full {
+            pal.support_info
+        } else {
+            pal.text_primary
+        };
+        let ww = measure_text(&watt_txt, FontFace::PlexMonoRegular, (15.5 * dp).round());
         dl.draw_text(
             &watt_txt,
             hero.x + hero.w - ww - 18.0 * dp,
-            hero.y + 26.0 * dp,
+            hero.y + 22.0 * dp,
             FontFace::PlexMonoRegular,
-            (24.0 * dp).round(),
-            alpha_scale(pal.support_success, ss_alpha),
+            (15.5 * dp).round(),
+            alpha_scale(watt_col, ss_alpha),
+        );
+        let elec_txt = format!(
+            "{}% · {:.2} V · {} mA",
+            latest.battery_pct, latest.voltage_v, latest.current_ma
+        );
+        let ew = measure_text(&elec_txt, FontFace::PlexMonoRegular, (10.5 * dp).round());
+        dl.draw_text(
+            &elec_txt,
+            hero.x + hero.w - ew - 18.0 * dp,
+            hero.y + 46.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_secondary, ss_alpha),
         );
         let meta = format!(
-            "Batt {:.1}°C · SoC {:.1}°C · ↓{:.0} KB/s · ↑{:.0} KB/s",
-            latest.batt_temp_c, latest.soc_temp_c, latest.net_down_kbps, latest.net_up_kbps
+            "Batt {:.1}°C · SoC {:.1}°C · ↓{} · ↑{}",
+            latest.batt_temp_c,
+            latest.soc_temp_c,
+            crate::desk_instrument::format_net_rate(latest.net_down_kbps),
+            crate::desk_instrument::format_net_rate(latest.net_up_kbps)
         );
         dl.draw_text(
             &truncate_to_width(
@@ -3514,7 +3793,7 @@ fn render_desk_instrument(
                 cw - 36.0 * dp,
             ),
             hero.x + 18.0 * dp,
-            hero.y + 84.0 * dp,
+            hero.y + hero_h - 28.0 * dp,
             FontFace::PlexMonoRegular,
             (10.5 * dp).round(),
             alpha_scale(pal.text_secondary, ss_alpha),
@@ -3522,74 +3801,137 @@ fn render_desk_instrument(
     }
     y += hero_h + 10.0 * dp;
 
-    // 2. Dual IBM Carbon Oscilloscopes (CPU % & Watt V×A)
-    let scopes = [
-        (
-            "CPU CLUSTER LOAD (%)",
-            state.buffer.cpu_series(),
-            100.0f32,
-            pal.link_primary,
-        ),
-        (
-            "POWER / CHARGE TRACE (W)",
-            state.buffer.watt_series(),
-            30.0f32,
-            pal.support_success,
-        ),
-    ];
-    for (title, series, max_val, color) in scopes {
-        let sh = (116.0 * dp).round();
-        let rect = Rect::new(x0, y, cw, sh);
-        if ss_alpha > 0.01 && is_visible(rect, clip) {
-            dl.fill_rect(rect, alpha_scale(card_bg, ss_alpha));
-            dl.stroke_rect(rect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
-            dl.draw_text(
-                title,
-                rect.x + 14.0 * dp,
-                rect.y + 10.0 * dp,
-                FontFace::PlexMonoRegular,
-                (10.0 * dp).round(),
-                alpha_scale(pal.text_secondary, ss_alpha),
-            );
-            let gx = rect.x + 14.0 * dp;
-            let gy = rect.y + 32.0 * dp;
-            let gw = (rect.w - 28.0 * dp).max(40.0);
-            let gh = rect.h - 46.0 * dp;
-            for step in 0..=2 {
-                let ly = gy + (gh * step as f32 / 2.0);
-                dl.stroke_line(
-                    gx,
-                    ly,
-                    gx + gw,
-                    ly,
-                    1.0,
-                    alpha_scale(pal.border_subtle, ss_alpha * 0.45),
+    // 2. Dual IBM Carbon Oscilloscopes with Y-axis scales (CPU % & Auto-Scaled Power W)
+    if state.layout != crate::desk_instrument::DeskLayout::MinimalistClockWatt {
+        let cpu_series = state.buffer.cpu_series();
+        let watt_series = state.buffer.watt_series();
+        let cpu_peak = cpu_series.iter().copied().fold(0.0f32, f32::max);
+        let watt_max = crate::desk_instrument::compute_watt_scale_max(&watt_series);
+        let scopes = [
+            (
+                "CPU CLUSTER LOAD (%)",
+                cpu_series,
+                100.0f32,
+                "%",
+                format!("{:.1}% · pk {:.0}%", latest.cpu_pct, cpu_peak),
+                pal.link_primary,
+            ),
+            (
+                "POWER / CHARGE TRACE (W)",
+                watt_series,
+                watt_max,
+                "W",
+                crate::desk_instrument::format_watt_status(&latest),
+                if latest.charging {
+                    pal.support_success
+                } else {
+                    pal.support_info
+                },
+            ),
+        ];
+        for (title, series, max_val, unit, readout, color) in scopes {
+            let sh = if state.layout == crate::desk_instrument::DeskLayout::KineticArtStrip {
+                (92.0 * dp).round()
+            } else {
+                (132.0 * dp).round()
+            };
+            let rect = Rect::new(x0, y, cw, sh);
+            if ss_alpha > 0.01 && is_visible(rect, clip) {
+                dl.fill_rect(rect, alpha_scale(card_bg, ss_alpha));
+                dl.stroke_rect(rect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+                dl.draw_text(
+                    title,
+                    rect.x + 14.0 * dp,
+                    rect.y + 10.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
                 );
-            }
-            if series.len() >= 2 {
-                let pts: Vec<(f32, f32)> = series
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        let px = gx + gw * (i as f32 / (series.len() - 1) as f32);
-                        let norm = (*v / max_val).clamp(0.0, 1.0);
-                        let py = gy + gh * (1.0 - norm);
-                        (px, py)
-                    })
-                    .collect();
-                dl.stroke_polyline(
-                    &pts,
-                    false,
-                    (2.0 * dp).max(1.0),
+                let rw = measure_text(&readout, FontFace::PlexMonoRegular, (10.0 * dp).round());
+                dl.draw_text(
+                    &readout,
+                    rect.x + rect.w - rw - 14.0 * dp,
+                    rect.y + 10.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
                     alpha_scale(color, ss_alpha),
                 );
+                let gutter = (44.0 * dp).round();
+                let gx = rect.x + 12.0 * dp + gutter;
+                let gy = rect.y + 34.0 * dp;
+                let gw = (rect.w - gutter - 26.0 * dp).max(40.0);
+                let gh = (rect.h - 50.0 * dp).max(28.0);
+                let tick_vals = [max_val, max_val * 0.5, 0.0];
+                for (step, tv) in tick_vals.iter().enumerate() {
+                    let ly = gy + (gh * step as f32 / 2.0);
+                    let lbl = if unit == "%" {
+                        format!("{:.0}%", tv)
+                    } else if (*tv - tv.round()).abs() < 0.05 {
+                        format!("{:.0} W", tv)
+                    } else {
+                        format!("{:.1} W", tv)
+                    };
+                    let lw = measure_text(&lbl, FontFace::PlexMonoRegular, (9.0 * dp).round());
+                    dl.draw_text(
+                        &lbl,
+                        gx - lw - 7.0 * dp,
+                        ly - 5.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (9.0 * dp).round(),
+                        alpha_scale(pal.text_helper, ss_alpha * 0.9),
+                    );
+                    dl.stroke_line(
+                        gx,
+                        ly,
+                        gx + gw,
+                        ly,
+                        1.0,
+                        alpha_scale(pal.border_subtle, ss_alpha * 0.50),
+                    );
+                }
+                if series.len() >= 2 {
+                    let pts: Vec<(f32, f32)> = series
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let px = gx + gw * (i as f32 / (series.len() - 1) as f32);
+                            let norm = (*v / max_val).clamp(0.0, 1.0);
+                            let py = gy + gh * (1.0 - norm);
+                            (px, py)
+                        })
+                        .collect();
+                    dl.stroke_polyline(
+                        &pts,
+                        false,
+                        (2.0 * dp).max(1.0),
+                        alpha_scale(color, ss_alpha),
+                    );
+                    if let Some(&(lx, ly)) = pts.last() {
+                        dl.fill_circle(lx, ly, (3.2 * dp).max(2.0), alpha_scale(color, ss_alpha));
+                    }
+                } else {
+                    let wait_lbl = if series.is_empty() {
+                        "Sampling live kernel telemetry..."
+                    } else {
+                        "Collecting delta sample..."
+                    };
+                    let ww = measure_text(wait_lbl, FontFace::PlexMonoRegular, (9.5 * dp).round());
+                    dl.draw_text(
+                        wait_lbl,
+                        gx + ((gw - ww) * 0.5).max(0.0),
+                        gy + (gh * 0.5) - 5.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (9.5 * dp).round(),
+                        alpha_scale(pal.text_helper, ss_alpha * 0.8),
+                    );
+                }
             }
+            y += sh + 10.0 * dp;
         }
-        y += sh + 10.0 * dp;
     }
 
     // 3. Config & DreamService Bypass Card + Interactive Controls
-    let ch = (128.0 * dp).round();
+    let ch = (132.0 * dp).round();
     let crect = Rect::new(x0, y, cw, ch);
     if ss_alpha > 0.01 && is_visible(crect, clip) {
         dl.fill_rect(crect, alpha_scale(card_bg, ss_alpha));
@@ -3599,30 +3941,26 @@ fn render_desk_instrument(
             alpha_scale(pal.support_warning, ss_alpha),
         );
         dl.draw_text(
-            "Trigger, Layout & DreamService Bypass",
+            "Unified Desk & Screensaver · DreamService Bypass",
             crect.x + 14.0 * dp,
             crect.y + 12.0 * dp,
             FontFace::PlexSansMedium,
-            (13.5 * dp).round(),
+            (13.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
         );
         let lines = [
-            format!("Layout            : {}", state.layout.label()),
             format!(
-                "Trigger           : {} ({}s idle)",
-                state.trigger_mode.label(),
-                state.idle_timeout_secs
+                "Layout / Saver    : {} · {}s idle",
+                state.layout.label(),
+                app.screensaver_timeout_sec.round() as u32
+            ),
+            format!("DreamService      : {}", state.dream_status_note),
+            format!(
+                "OLED Pixel-Shift  : {} (60s cycle, ±6 px)",
+                if state.oled_pixel_shift { "ON" } else { "OFF" }
             ),
             format!(
-                "DreamService      : BYPASS {}",
-                if state.dream_service_bypass {
-                    "ON (auto-restore)"
-                } else {
-                    "OFF"
-                }
-            ),
-            format!(
-                "Runtime Sessions  : {} Linux · {} PTY · OLED shift ON",
+                "Runtime Sessions  : {} Linux · {} PTY",
                 state.active_linux_containers, state.active_pty_sessions
             ),
             "CLI               : aura desk start|stop|status|config".to_string(),
@@ -3689,6 +4027,25 @@ fn render_desk_instrument(
             clip,
             hits,
             UiAction::ToggleDreamServiceBypass,
+        );
+        y += btn_h + 8.0 * dp;
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, cw, btn_h),
+            if app.language == Language::De {
+                "Vollbild-Desk & Bildschirmschoner starten"
+            } else {
+                "Launch Fullscreen Desk & Screensaver"
+            },
+            CarbonIcon::Orbit,
+            alpha_scale(pal.layer_02, ss_alpha),
+            alpha_scale(pal.layer_hover, ss_alpha),
+            alpha_scale(pal.text_primary, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::PreviewScreensaver,
         );
     }
     y += btn_h + 24.0 * dp;
@@ -11711,7 +12068,49 @@ fn render_system(
             hits.push((clip_rect(r, clip), UiAction::SetScreensaverTimeout(*sec)));
         }
     }
-    y += (42.0 * dp).round() + 20.0 * dp;
+    y += (42.0 * dp).round() + 8.0 * dp;
+
+    // Unified Screensaver / Desk Instrument Style selector
+    let style_opts = crate::desk_instrument::ScreensaverStyle::ALL;
+    let sw = ((cw - (2.0 * dp) * 2.0) / 3.0).floor();
+    for (i, st) in style_opts.iter().enumerate() {
+        let sx = x0 + part_l + i as f32 * (sw + 2.0 * dp);
+        let sr = Rect::new(sx, y, sw, (36.0 * dp).round());
+        let active = app.screensaver_style == *st;
+        if ss_alpha > 0.01 && is_visible(sr, clip) {
+            dl.fill_rect(
+                sr,
+                alpha_scale(
+                    if active && app.screensaver_enabled {
+                        pal.interactive
+                    } else {
+                        card_bg
+                    },
+                    ss_alpha,
+                ),
+            );
+            dl.stroke_rect(sr, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
+            let lbl = st.label();
+            let lw = measure_text(lbl, FontFace::PlexMonoRegular, (11.0 * dp).round());
+            dl.draw_text(
+                lbl,
+                sr.x + ((sr.w - lw) * 0.5).round(),
+                sr.y + 11.0 * dp,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(
+                    if active && app.screensaver_enabled {
+                        pal.text_on_color
+                    } else {
+                        pal.text_primary
+                    },
+                    ss_alpha,
+                ),
+            );
+            hits.push((clip_rect(sr, clip), UiAction::SetScreensaverStyle(*st)));
+        }
+    }
+    y += (36.0 * dp).round() + 20.0 * dp;
 
     // 2c. IBM Sonic Brand Audio — Master + Per-Category Android-style Toggles
     dl.draw_text(
