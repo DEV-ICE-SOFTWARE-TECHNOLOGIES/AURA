@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261270] — 2026-12-27
+
+### Changes
+- fix(aura-vault): keep masked passphrase into Step 2, raise Vault IPC timeout to 90s, and use fsynced write_at for block writes (`0cf8c1b`)
+
+---
+
 ## [V261269] — 2026-12-27
 
 ### Changes
