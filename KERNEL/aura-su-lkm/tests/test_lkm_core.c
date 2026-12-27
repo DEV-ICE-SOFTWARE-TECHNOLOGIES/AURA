@@ -218,6 +218,13 @@ static void test_hooks_decisions(void)
 	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/aura") == 1);
 	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/aura/bin/su") == 1);
 	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/other") == 0);
+	/* Fast-prefix rejection & edge cases */
+	assert(aura_su_hooks_should_hide_path(10320U, NULL) == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/proc/self/maps") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/apex/com.android.art") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/system/bin/sh") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/data/user/0/foo") == 0);
 	aura_su_stealth_set(0U);
 	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/aura_su") == 0);
 	aura_su_stealth_set(AURA_SU_STEALTH_MASK_CMDLINE |

@@ -149,6 +149,8 @@ int aura_su_hooks_should_hide_path(u32 uid, const char *path)
 {
 	if (uid < 10000U || !path)
 		return 0;
+	if (path[0] != '/' || (path[1] != 's' && path[1] != 'd'))
+		return 0;
 	if (!(aura_su_stealth_get() & AURA_SU_STEALTH_HIDE_MODULES))
 		return 0;
 	if (strcmp(path, "/sys/module/aura_su") == 0 ||
@@ -240,6 +242,7 @@ static unsigned long *g_tainted_mask;
 static int kp_exec_registered;
 static int kp_do_execveat_registered;
 static int kp_filename_lookup_registered;
+static int kp_do_filp_open_registered;
 static int krp_getname_registered;
 static int kp_bio_registered;
 
@@ -736,6 +739,17 @@ static struct kprobe kp_do_execveat = {
 	.pre_handler = kp_do_execveat_pre,
 };
 
+static int aura_su_maybe_hide_fname(u32 uid, struct filename *fname)
+{
+	if (uid < 10000U || fname->name != fname->iname)
+		return 0;
+	if (aura_su_hooks_should_hide_path(uid, fname->name)) {
+		strscpy((char *)fname->name, "/__a_h", sizeof("/__a_h"));
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * Kprobe on filename_lookup(int dfd, struct filename *name, ...).
  * Exposes `/system/bin/su`, `/system/xbin/su`, `/sbin/su` via `/system/bin/sh`
@@ -756,10 +770,8 @@ static int kp_filename_lookup_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	/* Hide AURA sysfs/runtime paths from unprivileged app UIDs with clean -ENOENT. */
-	if (uid >= 10000U && aura_su_hooks_should_hide_path(uid, fname->name)) {
-		strscpy((char *)fname->name, "/__a_h", sizeof("/__a_h"));
+	if (aura_su_maybe_hide_fname(uid, fname))
 		return 0;
-	}
 
 	if (fname->name != fname->iname)
 		return 0;
@@ -770,6 +782,28 @@ static int kp_filename_lookup_pre(struct kprobe *p, struct pt_regs *regs)
 		strscpy((char *)fname->name, "/system/bin/sh", sizeof("/system/bin/sh"));
 	return 0;
 }
+
+/*
+ * Kprobe on do_filp_open(int dfd, struct filename *pathname, ...) so direct
+ * open/openat/openat2/opendir calls on hidden AURA paths also return -ENOENT
+ * for unprivileged app UIDs (>= 10000).
+ */
+static int kp_do_filp_open_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct filename *fname = (struct filename *)regs->regs[1];
+	u32 uid;
+
+	if (IS_ERR_OR_NULL(fname) || !fname->name)
+		return 0;
+	uid = from_kuid_munged(&init_user_ns, current_uid());
+	aura_su_maybe_hide_fname(uid, fname);
+	return 0;
+}
+
+static struct kprobe kp_do_filp_open = {
+	.symbol_name = "do_filp_open",
+	.pre_handler = kp_do_filp_open_pre,
+};
 
 static struct kprobe kp_filename_lookup = {
 	.symbol_name = "filename_lookup",
@@ -1007,6 +1041,11 @@ int aura_su_hooks_init(unsigned int boot_mode, const char *daemon_path,
 		kp_filename_lookup_registered = 1;
 	else
 		pr_warn("aura_su: failed to register filename_lookup kprobe: %d\n", ret);
+	ret = register_kprobe(&kp_do_filp_open);
+	if (ret == 0)
+		kp_do_filp_open_registered = 1;
+	else
+		pr_warn("aura_su: failed to register do_filp_open kprobe: %d\n", ret);
 	ret = register_kprobe(&kp_exec);
 	if (ret == 0)
 		kp_exec_registered = 1;
@@ -1033,6 +1072,10 @@ void aura_su_hooks_exit(void)
 	if (kp_exec_registered) {
 		unregister_kprobe(&kp_exec);
 		kp_exec_registered = 0;
+	}
+	if (kp_do_filp_open_registered) {
+		unregister_kprobe(&kp_do_filp_open);
+		kp_do_filp_open_registered = 0;
 	}
 	if (kp_filename_lookup_registered) {
 		unregister_kprobe(&kp_filename_lookup);

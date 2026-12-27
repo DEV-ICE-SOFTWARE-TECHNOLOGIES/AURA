@@ -4,8 +4,9 @@
 //! disabling "OEM unlocking" in Developer Options would prevent future recovery via
 //! `fastboot flashing unlock` if the user ever needed to revert. Instead of touching
 //! `/system`, Zygote, or triggering `DISALLOW_FACTORY_RESET` (which disables OEM unlock
-//! inside Titan M2 / FRP), `aurad` polls `IOemLockService` every 3 seconds and
-//! immediately re-enables `setOemUnlockAllowedByUser(true)` whenever it is flipped off.
+//! inside Titan M2 / FRP), `aurad` polls `IOemLockService` every 30 seconds in steady
+//! state (3 seconds while waiting for boot completion) and immediately re-enables
+//! `setOemUnlockAllowedByUser(true)` whenever it is flipped off.
 //! Outside `TrustMode::AuraVault` (`AuraFull` / `GhostSession`), this guard is strictly
 //! inactive, and unlocking + removing AURA removes it completely without leaving residue.
 
@@ -18,8 +19,8 @@ use std::time::Duration;
 
 use aura_su::TrustMode;
 
-#[cfg(target_os = "linux")]
-const POLL_INTERVAL_TICKS: usize = 30; // 30 * 100 ms = 3 s
+const BOOT_WAIT_INTERVAL_TICKS: usize = 30; // 30 * 100 ms = 3 s
+const STEADY_POLL_INTERVAL_TICKS: usize = 300; // 300 * 100 ms = 30 s
 #[cfg(target_os = "linux")]
 const POLL_TICK_MS: u64 = 100;
 #[cfg(target_os = "linux")]
@@ -145,6 +146,19 @@ pub(crate) fn enforce_oem_unlock_once(
     }
 }
 
+/// Chooses the next poll delay (in 100 ms ticks) based on the latest guard tick.
+///
+/// Uses a fast 3 s interval while waiting for boot completion or `oem_lock` startup,
+/// then relaxes to a quiet 30 s steady-state cadence to minimize Binder and `dmesg` noise.
+pub(crate) fn next_poll_interval_ticks(tick: OemGuardTick) -> usize {
+    match tick {
+        OemGuardTick::WaitingBoot | OemGuardTick::ServiceUnavailable => BOOT_WAIT_INTERVAL_TICKS,
+        OemGuardTick::Inactive | OemGuardTick::AlreadyEnabled | OemGuardTick::RestoredToEnabled => {
+            STEADY_POLL_INTERVAL_TICKS
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn append_oem_unlock_audit_entry(detail: &str) {
     use std::fs::OpenOptions;
@@ -184,18 +198,21 @@ pub(crate) fn spawn_vault_oem_unlock_watchdog(
     std::thread::spawn(move || {
         let backend = AndroidOemLockBackend;
         while !stop.load(Ordering::SeqCst) {
-            match enforce_oem_unlock_once(TrustMode::AuraVault, &backend) {
-                Ok(OemGuardTick::RestoredToEnabled) => {
-                    let msg = "OEM-Unlock Self-Healing Watchdog: re-enabled OEM unlocking in Titan M2 / FRP (AVB Yellow anti-brick guard)";
-                    eprintln!("[aurad][vault] {msg}");
-                    append_oem_unlock_audit_entry(msg);
+            let sleep_ticks = match enforce_oem_unlock_once(TrustMode::AuraVault, &backend) {
+                Ok(tick) => {
+                    if tick == OemGuardTick::RestoredToEnabled {
+                        let msg = "OEM-Unlock Self-Healing Watchdog: re-enabled OEM unlocking in Titan M2 / FRP (AVB Yellow anti-brick guard)";
+                        eprintln!("[aurad][vault] {msg}");
+                        append_oem_unlock_audit_entry(msg);
+                    }
+                    next_poll_interval_ticks(tick)
                 }
-                Ok(_) => {}
                 Err(e) => {
                     eprintln!("[aurad][vault] OEM-Unlock watchdog error: {e}");
+                    STEADY_POLL_INTERVAL_TICKS
                 }
-            }
-            for _ in 0..POLL_INTERVAL_TICKS {
+            };
+            for _ in 0..sleep_ticks {
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
@@ -328,5 +345,20 @@ mod tests {
             OemGuardTick::ServiceUnavailable
         );
         assert_eq!(mock.set_calls.get(), 0);
+    }
+
+    #[test]
+    fn next_poll_interval_ticks_uses_fast_boot_wait_and_quiet_steady_cadence() {
+        assert_eq!(next_poll_interval_ticks(OemGuardTick::WaitingBoot), 30);
+        assert_eq!(
+            next_poll_interval_ticks(OemGuardTick::ServiceUnavailable),
+            30
+        );
+        assert_eq!(next_poll_interval_ticks(OemGuardTick::AlreadyEnabled), 300);
+        assert_eq!(
+            next_poll_interval_ticks(OemGuardTick::RestoredToEnabled),
+            300
+        );
+        assert_eq!(next_poll_interval_ticks(OemGuardTick::Inactive), 300);
     }
 }
