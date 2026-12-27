@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261274] — 2026-12-27
+
+### Changes
+- fix(aura-avb,webflash): exact avbtool footer parity, boot-digest prelock check, and reboot-bootloader relock flow (`3c71716`)
+
+---
+
 ## [V261273] — 2026-12-27
 
 ### Changes
