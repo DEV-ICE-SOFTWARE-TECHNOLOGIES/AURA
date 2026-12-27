@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261248] — 2026-12-27
+
+### Changes
+- fix(aura-cli,aura-core): probe bootconfig in-process as root/recovery & fix recovery warning contrast (`5dcd1b3`)
+
+---
+
 ## [V261247] — 2026-12-26
 
 ### Changes
