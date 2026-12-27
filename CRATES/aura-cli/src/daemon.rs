@@ -299,6 +299,7 @@ impl TakeoverDaemonControl for LiveDaemonControl {
         if let Ok(raw_pid) = sys.read_to_string(&self.pid_path)
             && let Ok(old_pid) = raw_pid.trim().parse::<i32>()
             && old_pid > 1
+            && old_pid != std::process::id() as i32
         {
             unsafe {
                 libc::kill(old_pid, libc::SIGTERM);
@@ -1357,7 +1358,7 @@ impl DaemonState {
                     .unwrap_or_default();
                 let source = aura_su::GithubReleaseSource::for_channel(ch);
                 let current =
-                    aura_su::detect_installed_aura_version(sys, env!("CARGO_PKG_VERSION"));
+                    aura_su::detect_installed_aura_version(sys, aura_core::aura_build_version());
                 match aura_su::check_for_update(&current, &source) {
                     Ok(res) => match IpcResponse::ok_serialize(&res) {
                         Ok(r) => r,
@@ -1377,7 +1378,7 @@ impl DaemonState {
                     .unwrap_or_default();
                 let source = aura_su::GithubReleaseSource::for_channel(ch);
                 let current =
-                    aura_su::detect_installed_aura_version(sys, env!("CARGO_PKG_VERSION"));
+                    aura_su::detect_installed_aura_version(sys, aura_core::aura_build_version());
                 let write_guard_active = {
                     let env = self.session_env.lock().expect("session_env lock");
                     LockedBootloaderGuard::probe(env.as_ref()).write_guard_active()

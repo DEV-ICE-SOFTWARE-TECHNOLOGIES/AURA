@@ -218,10 +218,10 @@ pub use uapi_netlink::{
 };
 #[cfg(feature = "full")]
 pub use updater::{
-    GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_LIST_API, GithubReleaseSource, ReleaseAssetInfo,
-    UpdateApplyReport, UpdateApplyRequest, UpdateChannel, UpdateCheckResult, UpdateSource,
-    apply_self_update, check_for_update, detect_installed_aura_version, is_newer_version,
-    parse_sha256sums,
+    AURA_VERSION_PATH, GITHUB_LATEST_RELEASE_API, GITHUB_RELEASES_LIST_API, GithubReleaseSource,
+    ReleaseAssetInfo, UpdateApplyReport, UpdateApplyRequest, UpdateChannel, UpdateCheckResult,
+    UpdateSource, apply_self_update, check_for_update, detect_installed_aura_version,
+    is_newer_version, parse_sha256sums,
 };
 pub use vfs_stress::{
     StressStepResult, StressTestMode, StressTestReport, apply_vfs_transaction_atomic,

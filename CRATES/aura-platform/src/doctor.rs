@@ -154,8 +154,20 @@ pub fn collect_doctor_report() -> DoctorReport {
         }
     });
 
+    let aura_version = option_env!("AURA_RELEASE_TAG")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::fs::read_to_string("/data/adb/aura/version")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+
     DoctorReport {
-        aura_version: env!("CARGO_PKG_VERSION").to_string(),
+        aura_version,
         manufacturer: if manufacturer.is_empty() {
             "unknown".into()
         } else {

@@ -158,8 +158,6 @@ fn probe_aura_su(sys: &dyn SysEnv) -> Option<RootCapabilities> {
         #[serde(default)]
         authenticated: bool,
         #[serde(default)]
-        boot_mode: Option<String>,
-        #[serde(default)]
         kmi: Option<String>,
     }
 
@@ -176,11 +174,6 @@ fn probe_aura_su(sys: &dyn SysEnv) -> Option<RootCapabilities> {
         return None;
     }
 
-    let boot_mode = uapi
-        .as_ref()
-        .and_then(|u| u.boot_mode.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let kmi_string = uapi
         .as_ref()
         .and_then(|u| u.kmi.as_deref())
@@ -188,10 +181,8 @@ fn probe_aura_su(sys: &dyn SysEnv) -> Option<RootCapabilities> {
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let version_name = match boot_mode {
-        Some(mode) => format!("AURA-SU {} ({mode})", env!("CARGO_PKG_VERSION")),
-        None => format!("AURA-SU {} (GKI 2.0)", env!("CARGO_PKG_VERSION")),
-    };
+    let ver = crate::updater::detect_installed_aura_version(sys, aura_core::aura_build_version());
+    let version_name = format!("AURA-SU {ver}");
 
     Some(RootCapabilities {
         family: Some(RootFamily::AuraSu),

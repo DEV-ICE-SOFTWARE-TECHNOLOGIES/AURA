@@ -6,6 +6,7 @@
 //! with zero C dependencies (`no openssl-sys`, `no curl-sys`, `no aws-lc-sys`, `no ring`).
 
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -15,6 +16,10 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use rustls::RootCertStore;
 use rustls_pki_types::CertificateDer;
 use ureq::ResponseExt;
+use ureq::config::Config as UreqConfig;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{ArrayVec, DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 pub const ANDROID_CA_DIRS: &[&str] = &[
     "/system/etc/security/cacerts",
@@ -87,7 +92,226 @@ pub fn build_combined_root_store() -> RootCertStore {
     store
 }
 
-/// Build a `ureq::Agent` configured strictly with Pure-Rust `rustls-rustcrypto`.
+/// Parses default IPv4 gateways from `/proc/net/route` (Linux little-endian hex format).
+pub fn parse_proc_net_route_gateways(route_text: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for line in route_text.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let dest = cols[1];
+        let gw_hex = cols[2];
+        let flags = u32::from_str_radix(cols[3], 16).unwrap_or(0);
+        if dest == "00000000"
+            && (flags & 0x0003) == 0x0003
+            && gw_hex.len() == 8
+            && let Ok(raw) = u32::from_str_radix(gw_hex, 16)
+            && raw != 0
+        {
+            let octets = raw.to_ne_bytes();
+            let ip = Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
+/// Builds a minimal RFC 1035 DNS `A` query packet for `host` with transaction id `txid`.
+pub fn build_dns_query(host: &str, txid: u16) -> Result<Vec<u8>, String> {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(format!("invalid DNS host '{host}'"));
+    }
+    let mut pkt = Vec::with_capacity(trimmed.len() + 18);
+    pkt.extend_from_slice(&txid.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // RD=1
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(format!("invalid DNS label in '{host}'"));
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0); // root label
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QTYPE=A
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
+    Ok(pkt)
+}
+
+fn skip_dns_name(pkt: &[u8], mut pos: usize) -> Option<usize> {
+    while pos < pkt.len() {
+        let len = pkt[pos];
+        if len == 0 {
+            return Some(pos + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            if pos + 1 >= pkt.len() {
+                return None;
+            }
+            return Some(pos + 2);
+        }
+        let step = (len as usize) + 1;
+        pos = pos.checked_add(step)?;
+    }
+    None
+}
+
+/// Extracts IPv4 `A` records from an RFC 1035 DNS response packet (handling compression pointers).
+pub fn parse_dns_a_records(pkt: &[u8], expected_txid: u16) -> Vec<Ipv4Addr> {
+    if pkt.len() < 12 {
+        return Vec::new();
+    }
+    let txid = u16::from_be_bytes([pkt[0], pkt[1]]);
+    if txid != expected_txid {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+        return Vec::new();
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let Some(next) = skip_dns_name(pkt, pos) else {
+            return Vec::new();
+        };
+        pos = next.saturating_add(4);
+        if pos > pkt.len() {
+            return Vec::new();
+        }
+    }
+    let mut out = Vec::new();
+    for _ in 0..ancount {
+        let Some(next) = skip_dns_name(pkt, pos) else {
+            break;
+        };
+        if next + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        let rclass = u16::from_be_bytes([pkt[next + 2], pkt[next + 3]]);
+        let rdlen = u16::from_be_bytes([pkt[next + 8], pkt[next + 9]]) as usize;
+        let rdata_start = next + 10;
+        let rdata_end = rdata_start.saturating_add(rdlen);
+        if rdata_end > pkt.len() {
+            break;
+        }
+        if rtype == 1 && rclass == 1 && rdlen == 4 {
+            out.push(Ipv4Addr::new(
+                pkt[rdata_start],
+                pkt[rdata_start + 1],
+                pkt[rdata_start + 2],
+                pkt[rdata_start + 3],
+            ));
+        }
+        pos = rdata_end;
+    }
+    out
+}
+
+fn udp_dns_lookup_ipv4(host: &str) -> Vec<Ipv4Addr> {
+    let mut servers = Vec::new();
+    if let Ok(route_text) = std::fs::read_to_string("/proc/net/route") {
+        servers.extend(parse_proc_net_route_gateways(&route_text));
+    }
+    for fallback in [
+        Ipv4Addr::new(1, 1, 1, 1),
+        Ipv4Addr::new(8, 8, 8, 8),
+        Ipv4Addr::new(9, 9, 9, 9),
+    ] {
+        if !servers.contains(&fallback) {
+            servers.push(fallback);
+        }
+    }
+
+    let txid = (std::process::id() as u16) ^ 0x4155;
+    let Ok(query) = build_dns_query(host, txid) else {
+        return Vec::new();
+    };
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+        return Vec::new();
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+
+    let mut buf = [0u8; 1500];
+    for server in servers {
+        let addr = SocketAddr::new(IpAddr::V4(server), 53);
+        if sock.send_to(&query, addr).is_err() {
+            continue;
+        }
+        if let Ok((n, _)) = sock.recv_from(&mut buf) {
+            let addrs = parse_dns_a_records(&buf[..n], txid);
+            if !addrs.is_empty() {
+                return addrs;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Pure-Rust DNS resolver that tries `DefaultResolver` first and falls back to
+/// direct RFC 1035 UDP queries (default gateway + public resolvers) so static
+/// `musl` binaries resolve hostnames cleanly on Android without `/etc/resolv.conf`.
+#[derive(Debug, Default)]
+pub struct AndroidDnsResolver;
+
+impl Resolver for AndroidDnsResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &UreqConfig,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        if let Ok(addrs) = DefaultResolver::default().resolve(uri, config, timeout)
+            && !addrs.is_empty()
+        {
+            return Ok(addrs);
+        }
+
+        let host = uri
+            .host()
+            .ok_or(ureq::Error::HostNotFound)?
+            .trim_matches(|c| c == '[' || c == ']');
+        let port = uri
+            .port_u16()
+            .or_else(|| match uri.scheme_str() {
+                Some("https") => Some(443),
+                Some("http") => Some(80),
+                _ => None,
+            })
+            .ok_or(ureq::Error::HostNotFound)?;
+
+        let mut out: ResolvedSocketAddrs =
+            ArrayVec::from_fn(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
+
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            out.push(SocketAddr::new(ip, port));
+            return Ok(out);
+        }
+
+        for ip in udp_dns_lookup_ipv4(host) {
+            if out.len() < 16 {
+                out.push(SocketAddr::new(IpAddr::V4(ip), port));
+            }
+        }
+        if out.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(out)
+    }
+}
+
+/// Build a `ureq::Agent` configured strictly with Pure-Rust `rustls-rustcrypto`
+/// and [`AndroidDnsResolver`].
 /// When `use_android_store` is true and Android CA certs exist, trusts the system CA store;
 /// otherwise trusts `webpki-roots`.
 pub fn build_ureq_agent(
@@ -119,13 +343,13 @@ pub fn build_ureq_agent(
         .root_certs(roots)
         .build();
 
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs.max(1))))
         .http_status_as_error(http_status_as_error)
         .max_redirects(8)
         .tls_config(tls_config)
-        .build()
-        .into()
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::default(), AndroidDnsResolver)
 }
 
 /// Perform a strict HTTPS-only GET request using Pure-Rust `rustls`
@@ -148,7 +372,7 @@ pub fn https_get_bytes(
 
     let ua = format!(
         "AURA-Updater/{} (Pure-Rust; rustls)",
-        env!("CARGO_PKG_VERSION")
+        aura_core::aura_build_version()
     );
     let mut last_err = String::new();
 
@@ -226,5 +450,42 @@ BQYHCA==
     fn combined_root_store_contains_webpki_roots() {
         let store = build_combined_root_store();
         assert!(!store.is_empty());
+    }
+
+    #[test]
+    fn dns_query_builder_and_a_record_parser_handle_cname_and_pointers() {
+        let q = build_dns_query("api.github.com", 0x1234).unwrap();
+        assert_eq!(&q[0..2], &[0x12, 0x34]);
+        assert!(q.ends_with(&[0x00, 0x00, 0x01, 0x00, 0x01]));
+
+        // Build synthetic DNS response echoing question + 1 CNAME + 1 A record with 0xC00C pointer.
+        let mut resp = q.clone();
+        resp[2] = 0x81; // QR=1, RD=1
+        resp[3] = 0x80; // RA=1, RCODE=0
+        resp[6..8].copy_from_slice(&2u16.to_be_bytes()); // ANCOUNT=2
+        // Answer 1: CNAME (type 5), name ptr 0xC00C, rdlen=2 (ptr to 0xC00C)
+        resp.extend_from_slice(&[
+            0xC0, 0x0C, 0x00, 0x05, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x02, 0xC0, 0x0C,
+        ]);
+        // Answer 2: A (type 1), name ptr 0xC00C, rdlen=4 (140.82.121.6)
+        resp.extend_from_slice(&[
+            0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04, 140, 82, 121, 6,
+        ]);
+        let addrs = parse_dns_a_records(&resp, 0x1234);
+        assert_eq!(addrs, vec![Ipv4Addr::new(140, 82, 121, 6)]);
+    }
+
+    #[test]
+    fn proc_net_route_parser_extracts_default_ipv4_gateway() {
+        let gw_hex = format!("{:08x}", u32::from_ne_bytes([192, 168, 1, 1]));
+        let sample = format!(
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+             wlan0\t00000000\t{gw_hex}\t0003\t0\t0\t0\t00000000\n\
+             wlan0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n"
+        );
+        assert_eq!(
+            parse_proc_net_route_gateways(&sample),
+            vec![Ipv4Addr::new(192, 168, 1, 1)]
+        );
     }
 }

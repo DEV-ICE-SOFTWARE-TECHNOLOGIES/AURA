@@ -493,9 +493,11 @@ mod live_linux {
         }
 
         let mode_label = display.mode_label();
+        let display_ver =
+            aura_su::detect_installed_aura_version(&RealSys, aura_core::aura_build_version());
         println!(
             "AURA {} live ({}x{} @ {}Hz, rot={}°, theme={}, vol={}/{}, mode={})",
-            env!("CARGO_PKG_VERSION"),
+            display_ver,
             log_w,
             log_h,
             hz,
@@ -506,6 +508,29 @@ mod live_linux {
             mode_label
         );
 
+        enum OtaBgEvent {
+            Checked {
+                silent: bool,
+                result: Result<aura_su::UpdateCheckResult, String>,
+            },
+            Applied(Result<aura_su::UpdateApplyReport, String>),
+        }
+        let (ota_tx, ota_rx) = std::sync::mpsc::channel::<OtaBgEvent>();
+        if !is_recovery && app.ota_auto_check {
+            let tx = ota_tx.clone();
+            let ch_slug = app.ota_channel.clone();
+            let cur_ver = display_ver.clone();
+            std::thread::spawn(move || {
+                let ch = aura_su::UpdateChannel::from_slug(&ch_slug);
+                let source = aura_su::GithubReleaseSource::for_channel(ch);
+                let result = aura_su::check_for_update(&cur_ver, &source);
+                let _ = tx.send(OtaBgEvent::Checked {
+                    silent: true,
+                    result,
+                });
+            });
+        }
+
         let mut dirty = true;
         let mut last_tick = Instant::now();
         let mut fps_start = Instant::now();
@@ -514,6 +539,70 @@ mod live_linux {
         let frame_budget = Duration::from_micros(1_000_000 / u64::from(hz.clamp(30, 144)));
 
         while !EXIT_REQUESTED.load(Ordering::SeqCst) {
+            while let Ok(evt) = ota_rx.try_recv() {
+                match evt {
+                    OtaBgEvent::Checked { silent, result } => match result {
+                        Ok(res) if res.update_available => {
+                            let asset_name = res
+                                .asset
+                                .as_ref()
+                                .map(|a| a.asset_name.clone())
+                                .unwrap_or_default();
+                            let notes_preview = res
+                                .asset
+                                .as_ref()
+                                .and_then(|a| a.release_notes.as_deref())
+                                .and_then(|n| n.lines().next())
+                                .unwrap_or("Verified GitHub Release (SHA-256)")
+                                .to_string();
+                            app.available_update = Some(aura_core::AvailableUpdateInfo {
+                                current_version: res.current_version.clone(),
+                                latest_version: res.latest_version.clone(),
+                                asset_name,
+                                notes_preview,
+                            });
+                            app.status_banner = Some(format!(
+                                "Update available: {} -> {}",
+                                res.current_version, res.latest_version
+                            ));
+                            dirty = true;
+                        }
+                        Ok(res) => {
+                            app.available_update = None;
+                            if !silent {
+                                app.status_banner =
+                                    Some(format!("AURA is up to date ({})", res.current_version));
+                                dirty = true;
+                            }
+                        }
+                        Err(err) => {
+                            if !silent {
+                                app.status_banner = Some(format!("Update check failed: {err}"));
+                                dirty = true;
+                            }
+                        }
+                    },
+                    OtaBgEvent::Applied(result) => {
+                        match result {
+                            Ok(report) => {
+                                app.available_update = None;
+                                app.runtime_state.aura_version = report.version.clone();
+                                let (new_schema, new_rt) = load_live_root_state(exec_ctx);
+                                app.set_root_schema(new_schema);
+                                app.set_runtime_state(new_rt);
+                                app.status_banner = Some(format!(
+                                    "OTA update installed -> {} (options preserved)",
+                                    report.version
+                                ));
+                            }
+                            Err(err) => {
+                                app.status_banner = Some(format!("OTA update failed: {err}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+            }
             if !display.is_alive() {
                 eprintln!(
                     "[aura] display bridge exited — releasing EVIOCGRAB and exiting cleanly."
@@ -778,72 +867,58 @@ mod live_linux {
                         break;
                     }
                     FrameOutcome::CheckSelfUpdate => {
-                        let ch = aura_su::UpdateChannel::from_slug(&app.ota_channel);
-                        let source = aura_su::GithubReleaseSource::for_channel(ch);
-                        let current = aura_su::detect_installed_aura_version(
-                            &RealSys,
-                            env!("CARGO_PKG_VERSION"),
-                        );
-                        match aura_su::check_for_update(&current, &source) {
-                            Ok(res) if res.update_available => {
-                                let asset_name = res
-                                    .asset
-                                    .as_ref()
-                                    .map(|a| a.asset_name.clone())
-                                    .unwrap_or_default();
-                                let notes_preview = res
-                                    .asset
-                                    .as_ref()
-                                    .and_then(|a| a.release_notes.as_deref())
-                                    .and_then(|n| n.lines().next())
-                                    .unwrap_or("Verified GitHub Release (SHA-256)")
-                                    .to_string();
-                                app.available_update = Some(aura_core::AvailableUpdateInfo {
-                                    current_version: res.current_version.clone(),
-                                    latest_version: res.latest_version.clone(),
-                                    asset_name,
-                                    notes_preview,
-                                });
-                                app.status_banner = Some(format!(
-                                    "Update available: {} -> {}",
-                                    res.current_version, res.latest_version
-                                ));
-                            }
-                            Ok(res) => {
-                                app.available_update = None;
-                                app.status_banner =
-                                    Some(format!("AURA is up to date ({})", res.current_version));
-                            }
-                            Err(err) => {
-                                app.status_banner = Some(format!("Update check failed: {err}"));
-                            }
-                        }
+                        let tx = ota_tx.clone();
+                        let ch_slug = app.ota_channel.clone();
+                        app.status_banner = Some("Checking for AURA updates...".into());
+                        std::thread::spawn(move || {
+                            let ch = aura_su::UpdateChannel::from_slug(&ch_slug);
+                            let source = aura_su::GithubReleaseSource::for_channel(ch);
+                            let current = aura_su::detect_installed_aura_version(
+                                &RealSys,
+                                aura_core::aura_build_version(),
+                            );
+                            let result = aura_su::check_for_update(&current, &source);
+                            let _ = tx.send(OtaBgEvent::Checked {
+                                silent: false,
+                                result,
+                            });
+                        });
                         dirty = true;
                     }
                     FrameOutcome::ApplySelfUpdate => {
-                        let channel = Some(app.ota_channel.clone());
-                        match IpcClient::default().send(IpcRequest::ApplySelfUpdate {
-                            dry_run: false,
-                            expected_pubkey_hex: None,
-                            channel,
-                        }) {
-                            Ok(IpcResponse::Ok { data }) => {
-                                let ver = data
-                                    .get("version")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("latest");
-                                app.available_update = None;
-                                app.status_banner = Some(format!(
-                                    "OTA update installed -> {ver} (options preserved)"
-                                ));
-                            }
-                            Ok(IpcResponse::Err { message, .. }) => {
-                                app.status_banner = Some(format!("OTA update failed: {message}"));
-                            }
-                            Err(err) => {
-                                app.status_banner = Some(format!("OTA IPC failed: {err}"));
-                            }
-                        }
+                        let tx = ota_tx.clone();
+                        let ch_slug = app.ota_channel.clone();
+                        let wg_active = app.runtime_state.write_guard_active;
+                        app.status_banner = Some("Downloading & verifying AURA update...".into());
+                        std::thread::spawn(move || {
+                            let ch = aura_su::UpdateChannel::from_slug(&ch_slug);
+                            let source = aura_su::GithubReleaseSource::for_channel(ch);
+                            let current = aura_su::detect_installed_aura_version(
+                                &RealSys,
+                                aura_core::aura_build_version(),
+                            );
+                            let daemon = LiveDaemonControl::new(AURAD_SOCKET_PATH);
+                            let req = aura_su::UpdateApplyRequest {
+                                current_version: current.clone(),
+                                expected_pubkey_hex: None,
+                                staging_dir: std::path::PathBuf::from(
+                                    "/data/adb/modules_update/aura",
+                                ),
+                                takeover_config: TakeoverConfig {
+                                    dry_run: false,
+                                    current_euid: current_euid(),
+                                    pid: std::process::id(),
+                                    now_epoch_s: now_epoch_s(),
+                                    version: current,
+                                    context: exec_ctx,
+                                    write_guard_active: wg_active,
+                                    ..TakeoverConfig::default()
+                                },
+                            };
+                            let result =
+                                aura_su::apply_self_update(&RealSys, &daemon, &source, &req);
+                            let _ = tx.send(OtaBgEvent::Applied(result));
+                        });
                         dirty = true;
                     }
                     FrameOutcome::StartCloudBackup | FrameOutcome::ResumeCloudBackup => {
@@ -1351,6 +1426,10 @@ mod live_linux {
             } else {
                 "Unrooted".into()
             },
+            aura_version: aura_su::detect_installed_aura_version(
+                &RealSys,
+                aura_core::aura_build_version(),
+            ),
             ..RuntimeControlState::default()
         };
 
@@ -4879,7 +4958,7 @@ mod suite_cmds {
         }
 
         let source = GithubReleaseSource::for_channel(channel);
-        let current = detect_installed_aura_version(&RealSys, env!("CARGO_PKG_VERSION"));
+        let current = detect_installed_aura_version(&RealSys, aura_core::aura_build_version());
 
         match sub {
             "check" => {
@@ -5011,7 +5090,13 @@ fn main() -> ExitCode {
         "update" => cmd_update(&args[1..]),
         "webui" => cmd_webui(&args[1..]),
         "version" | "--version" | "-V" => {
-            println!("aura {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "aura {}",
+                aura_su::detect_installed_aura_version(
+                    &aura_su::RealSys,
+                    aura_core::aura_build_version()
+                )
+            );
             Ok(())
         }
         "help" | "--help" | "-h" => {

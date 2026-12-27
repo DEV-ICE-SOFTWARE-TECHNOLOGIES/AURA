@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::sys::{FsOps, SysEnv};
 use crate::takeover::{TakeoverConfig, TakeoverDaemonControl, TakeoverReport, run_takeover};
 
+pub const AURA_VERSION_PATH: &str = "/data/adb/aura/version";
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/latest";
 pub const GITHUB_RELEASES_LIST_API: &str =
@@ -130,8 +131,18 @@ fn parse_release_object(val: &serde_json::Value) -> Result<ReleaseAssetInfo, Str
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|n| {
                     let low = n.to_ascii_lowercase();
-                    low.starts_with("aura-") && low.ends_with(".zip")
+                    low.starts_with("aura-online-setup-") && low.ends_with(".zip")
                 })
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|n| {
+                        let low = n.to_ascii_lowercase();
+                        low.starts_with("aura-") && low.ends_with(".zip")
+                    })
+            })
         })
         .or_else(|| {
             assets.iter().find(|a| {
@@ -236,11 +247,24 @@ impl UpdateSource for GithubReleaseSource {
 }
 
 /// Detects the installed AURA version in priority order:
-/// 1. `/data/adb/modules/aura/module.prop` (`version=...`)
-/// 2. `/data/adb/aura/state.json` (`"version": "..."`)
-/// 3. Compile-time `AURA_RELEASE_TAG` env var (set by `.github/workflows/release.yml`)
-/// 4. `fallback` (`CARGO_PKG_VERSION`)
+/// 1. Compile-time `AURA_RELEASE_TAG` env var (set by `.github/workflows/release.yml`)
+/// 2. `/data/adb/aura/version` (written by Setup & OTA self-updater)
+/// 3. `/data/adb/modules/aura/module.prop` (`version=...`)
+/// 4. `/data/adb/aura/state.json` (`"version": "..."`)
+/// 5. `fallback` (`CARGO_PKG_VERSION`)
 pub fn detect_installed_aura_version(sys: &dyn FsOps, fallback: &str) -> String {
+    if let Some(tag) = option_env!("AURA_RELEASE_TAG") {
+        let clean = tag.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
+    if let Ok(ver_raw) = sys.read_to_string(Path::new(AURA_VERSION_PATH)) {
+        let clean = ver_raw.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
     if let Ok(prop) = sys.read_to_string(Path::new("/data/adb/modules/aura/module.prop")) {
         for line in prop.lines() {
             if let Some(v) = line.trim().strip_prefix("version=") {
@@ -256,12 +280,6 @@ pub fn detect_installed_aura_version(sys: &dyn FsOps, fallback: &str) -> String 
         && !state.version.trim().is_empty()
     {
         return state.version;
-    }
-    if let Some(tag) = option_env!("AURA_RELEASE_TAG") {
-        let clean = tag.trim();
-        if !clean.is_empty() {
-            return clean.to_string();
-        }
     }
     fallback.to_string()
 }
@@ -429,8 +447,33 @@ pub fn apply_self_update(
     {
         cfg.remove_legacy_managers = true;
     }
+    let is_module_free = sys.is_file(Path::new(crate::runtime_install::AURA_RUNTIME_BIN))
+        && !sys.is_dir(Path::new(crate::takeover::AURA_MODULE_DIR));
+
+    if is_module_free {
+        let takeover = apply_module_free_self_update(
+            sys,
+            daemon,
+            &req.staging_dir,
+            &asset.version,
+            &req.takeover_config,
+        )?;
+        let _ = sys.remove_dir_all(&req.staging_dir);
+        return Ok(UpdateApplyReport {
+            version: asset.version,
+            verified_sha256: expected_sha,
+            ed25519_verified,
+            takeover,
+        });
+    }
+
     let takeover = run_takeover(sys, &cfg, daemon)
         .map_err(|e| format!("atomic takeover failed (rollback executed if needed): {e}"))?;
+    let _ = sys.write_string(
+        Path::new(AURA_VERSION_PATH),
+        &format!("{}\n", asset.version),
+    );
+    let _ = sys.set_permissions_mode(Path::new(AURA_VERSION_PATH), 0o644);
     let _ = sys.remove_dir_all(&req.staging_dir);
     // Ensure persistent options remain untouched across OTA updates.
     if let Some(prev_opts_raw) = existing_options
@@ -451,6 +494,169 @@ pub fn apply_self_update(
         verified_sha256: expected_sha,
         ed25519_verified,
         takeover,
+    })
+}
+
+fn atomic_install_file(
+    sys: &dyn SysEnv,
+    dst: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        let _ = sys.create_dir_all(parent);
+    }
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = dst.with_file_name(format!(".{name}.ota.tmp"));
+    sys.write_bytes(&tmp, bytes)
+        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    sys.set_permissions_mode(&tmp, mode)
+        .map_err(|e| format!("chmod {}: {e}", tmp.display()))?;
+    sys.rename_path(&tmp, dst)
+        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), dst.display()))?;
+    Ok(())
+}
+
+fn apply_module_free_self_update(
+    sys: &dyn SysEnv,
+    daemon: &dyn TakeoverDaemonControl,
+    staging_dir: &Path,
+    new_version: &str,
+    cfg: &TakeoverConfig,
+) -> Result<TakeoverReport, String> {
+    if cfg.current_euid != 0 {
+        return Err(format!(
+            "module-free OTA update requires euid == 0 (current euid={})",
+            cfg.current_euid
+        ));
+    }
+    let staged_aura = staging_dir.join(crate::takeover::AURA_BIN_REL);
+    if !sys.is_file(&staged_aura) {
+        return Err(format!(
+            "update ZIP missing required binary '{}'",
+            crate::takeover::AURA_BIN_REL
+        ));
+    }
+
+    let caps = crate::backend::probe_backend(sys, cfg.context)
+        .capabilities()
+        .clone();
+    if cfg.dry_run {
+        let _ = sys.remove_dir_all(staging_dir);
+        return Ok(TakeoverReport {
+            dry_run: true,
+            succeeded: true,
+            rolled_back: false,
+            migrated_from_legacy_aura: false,
+            backend_family: caps.family,
+            backend_variant: caps.variant,
+            snapshot_id: None,
+            self_test: None,
+            detected_legacy_managers: Vec::new(),
+            removed_legacy_managers: Vec::new(),
+            magisk_stub_suppressed: false,
+            write_guard_active: cfg.write_guard_active,
+            late_load_hook_installed: false,
+            error: None,
+        });
+    }
+
+    let live_aura = Path::new(crate::runtime_install::AURA_RUNTIME_BIN);
+    let live_su = Path::new("/data/adb/aura/bin/su");
+    let live_ver = Path::new(AURA_VERSION_PATH);
+    let prev_aura_bytes = sys.read_bytes(live_aura).ok();
+    let prev_su_bytes = sys.read_bytes(live_su).ok();
+    let prev_ver_bytes = sys.read_bytes(live_ver).ok();
+
+    let new_aura_bytes = sys
+        .read_bytes(&staged_aura)
+        .map_err(|e| format!("read staged aura binary: {e}"))?;
+
+    atomic_install_file(sys, live_aura, &new_aura_bytes, 0o755)?;
+    atomic_install_file(sys, live_su, &new_aura_bytes, 0o755)?;
+
+    for (rel, dst_str, mode) in [
+        (
+            "aura-assets/aura-init",
+            crate::runtime_install::AURA_RUNTIME_INIT_BIN,
+            0o755u32,
+        ),
+        (
+            crate::takeover::AURA_TRIGGER_ASSET_APK_REL,
+            crate::runtime_install::AURA_RUNTIME_TRIGGER_TEMPLATE,
+            0o644u32,
+        ),
+        (
+            "aura-assets/kmi-pool-manifest.json",
+            crate::runtime_install::AURA_RUNTIME_KMI_MANIFEST,
+            0o600u32,
+        ),
+        (
+            "aura-assets/sources.json",
+            crate::runtime_install::AURA_RUNTIME_SOURCES_PATH,
+            0o644u32,
+        ),
+    ] {
+        let src = staging_dir.join(rel);
+        if sys.is_file(&src)
+            && let Ok(bytes) = sys.read_bytes(&src)
+        {
+            let _ = atomic_install_file(sys, Path::new(dst_str), &bytes, mode);
+        }
+    }
+    atomic_install_file(
+        sys,
+        live_ver,
+        format!("{}\n", new_version.trim()).as_bytes(),
+        0o644,
+    )?;
+
+    let restart_res = daemon
+        .restart_and_wait_daemon(sys, live_aura)
+        .and_then(|()| {
+            let euid = daemon.ping_daemon_euid(sys)?;
+            if euid != 0 {
+                return Err(crate::error::RootError::Ipc(format!(
+                    "restarted aurad reported non-root euid={euid}"
+                )));
+            }
+            Ok(())
+        });
+
+    if let Err(err) = restart_res {
+        if let Some(old) = &prev_aura_bytes {
+            let _ = atomic_install_file(sys, live_aura, old, 0o755);
+        }
+        if let Some(old_su) = &prev_su_bytes {
+            let _ = atomic_install_file(sys, live_su, old_su, 0o755);
+        }
+        if let Some(old_ver) = &prev_ver_bytes {
+            let _ = atomic_install_file(sys, live_ver, old_ver, 0o644);
+        } else {
+            let _ = sys.remove_file(live_ver);
+        }
+        let _ = daemon.restart_and_wait_daemon(sys, live_aura);
+        let _ = sys.remove_dir_all(staging_dir);
+        return Err(format!(
+            "updated aurad verification failed (rolled back): {err}"
+        ));
+    }
+
+    Ok(TakeoverReport {
+        dry_run: false,
+        succeeded: true,
+        rolled_back: false,
+        migrated_from_legacy_aura: false,
+        backend_family: caps.family,
+        backend_variant: caps.variant,
+        snapshot_id: None,
+        self_test: None,
+        detected_legacy_managers: Vec::new(),
+        removed_legacy_managers: Vec::new(),
+        magisk_stub_suppressed: false,
+        write_guard_active: cfg.write_guard_active,
+        late_load_hook_installed: false,
+        error: None,
     })
 }
 
@@ -760,6 +966,112 @@ mod tests {
         assert_eq!(
             parse_sha256sums(&sample, "AURA-V261299.zip").as_deref(),
             Some("ab".repeat(32).as_str())
+        );
+    }
+
+    #[test]
+    fn parse_release_object_prefers_online_setup_zip_and_detects_version_file() {
+        let json = serde_json::json!({
+            "tag_name": "V261251",
+            "assets": [
+                {
+                    "name": "AURA-OFFLINE-SETUP-V261251.zip",
+                    "browser_download_url": "https://example.com/offline.zip"
+                },
+                {
+                    "name": "AURA-ONLINE-SETUP-V261251.zip",
+                    "browser_download_url": "https://example.com/online.zip"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://example.com/SHA256SUMS.txt"
+                }
+            ]
+        });
+        let info = parse_release_object(&json).unwrap();
+        assert_eq!(info.asset_name, "AURA-ONLINE-SETUP-V261251.zip");
+        assert_eq!(info.download_url, "https://example.com/online.zip");
+
+        let sys = MockSys::new().with_file(AURA_VERSION_PATH, "V261250\n");
+        assert_eq!(detect_installed_aura_version(&sys, "0.1.0"), "V261250");
+    }
+
+    #[test]
+    fn module_free_self_update_swaps_binary_and_rolls_back_on_daemon_failure() {
+        let zip_bytes = build_update_zip(b"APK_STUB");
+        let zip_sha = sha256_hex(&zip_bytes);
+        let dl_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261299/AURA-ONLINE-SETUP-V261299.zip";
+        let sums_url = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/releases/download/V261299/SHA256SUMS.txt";
+        let mut files = BTreeMap::new();
+        files.insert(
+            sums_url.to_string(),
+            format!("{zip_sha}  AURA-ONLINE-SETUP-V261299.zip\n").into_bytes(),
+        );
+        files.insert(dl_url.to_string(), zip_bytes);
+        let source = MockUpdateSource {
+            asset: ReleaseAssetInfo {
+                version: "V261299".into(),
+                asset_name: "AURA-ONLINE-SETUP-V261299.zip".into(),
+                download_url: dl_url.into(),
+                sha256sums_url: sums_url.into(),
+                ed25519_sig_hex: None,
+                attestation_url: None,
+                release_notes: None,
+                published_at: None,
+            },
+            files,
+        };
+
+        let sys = MockSys::new()
+            .with_dir("/data/adb/aura/bin")
+            .with_file("/data/adb/aura/bin/aura", b"OLD_BIN")
+            .with_file("/data/adb/aura/bin/su", b"OLD_BIN")
+            .with_file(AURA_VERSION_PATH, "V261250\n");
+
+        let req = UpdateApplyRequest {
+            current_version: "V261250".into(),
+            expected_pubkey_hex: None,
+            staging_dir: PathBuf::from("/tmp/aura-mf-stage"),
+            takeover_config: TakeoverConfig {
+                current_euid: 0,
+                context: ExecutionContext::BootedAndroid,
+                ..TakeoverConfig::default()
+            },
+        };
+
+        // Failure rolls back cleanly.
+        let err =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: false }, &source, &req).unwrap_err();
+        assert!(err.contains("rolled back"), "unexpected error: {err}");
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/aura/bin/aura")).unwrap(),
+            b"OLD_BIN"
+        );
+        assert_eq!(
+            FsOps::read_to_string(&sys, Path::new(AURA_VERSION_PATH))
+                .unwrap()
+                .trim(),
+            "V261250"
+        );
+
+        // Success replaces aura, su, and /data/adb/aura/version atomically.
+        let report =
+            apply_self_update(&sys, &MockDaemon { gate1_ok: true }, &source, &req).unwrap();
+        assert!(report.takeover.succeeded);
+        assert_eq!(report.version, "V261299");
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/aura/bin/aura")).unwrap(),
+            b"\x7fELF_AURA_NEW"
+        );
+        assert_eq!(
+            FsOps::read_bytes(&sys, Path::new("/data/adb/aura/bin/su")).unwrap(),
+            b"\x7fELF_AURA_NEW"
+        );
+        assert_eq!(
+            FsOps::read_to_string(&sys, Path::new(AURA_VERSION_PATH))
+                .unwrap()
+                .trim(),
+            "V261299"
         );
     }
 }

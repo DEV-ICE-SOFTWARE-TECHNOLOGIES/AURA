@@ -856,6 +856,12 @@ pub fn install_module_free_runtime(
     sys.write_string(Path::new(AURA_RUNTIME_SOURCES_PATH), &sources_content)?;
     let _ = sys.set_permissions_mode(Path::new(AURA_RUNTIME_SOURCES_PATH), 0o644);
 
+    if !cfg.version.trim().is_empty() {
+        let ver_path = Path::new(crate::updater::AURA_VERSION_PATH);
+        sys.write_string(ver_path, &format!("{}\n", cfg.version.trim()))?;
+        let _ = sys.set_permissions_mode(ver_path, 0o644);
+    }
+
     let mut template_bytes: Option<Vec<u8>> = None;
     if let Some(tpl_src) = &cfg.source_trigger_template
         && sys.is_file(tpl_src)

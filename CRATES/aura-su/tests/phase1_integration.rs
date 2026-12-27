@@ -396,6 +396,7 @@ fn native_aura_su_detected_live_and_offline_in_recovery() {
     let sys_live = MockSys::new()
         .with_dir("/sys/module/aura_su")
         .with_file("/data/adb/aura/uapi_live.json", uapi_json)
+        .with_file("/data/adb/aura/version", "V261250\n")
         .with_file(
             "/data/adb/aura/trigger.json",
             r#"{"package_name":"com.sutvuebg.msdnrt","cert_sha256":"00","socket_name":"abc","label":"AURA","self_heal":true,"system_app":false}"#,
@@ -408,7 +409,7 @@ fn native_aura_su_detected_live_and_offline_in_recovery() {
     assert_eq!(live_caps.variant, Some(RootVariant::AuraSuNative));
     assert_eq!(live_caps.display_root_method(), "AURA-SU");
     assert_eq!(live_caps.kmi_string.as_deref(), Some("android14-6.1"));
-    assert!(live_caps.version_name.contains("early_boot"));
+    assert_eq!(live_caps.version_name, "AURA-SU V261250");
 
     let schema = live_backend
         .settings_schema(&sys_live, ExecutionContext::BootedAndroid)

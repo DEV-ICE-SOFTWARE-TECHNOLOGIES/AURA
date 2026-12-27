@@ -357,6 +357,9 @@ pub struct RuntimeControlState {
     /// Number of active per-UID granular capability grants loaded in the kernel.
     #[serde(default)]
     pub uapi_active_grants: u32,
+    /// Active AURA release version string (e.g. `"V261250"`). Empty in simulated golden renders.
+    #[serde(default)]
+    pub aura_version: String,
 }
 
 impl Default for RuntimeControlState {
@@ -396,6 +399,7 @@ impl Default for RuntimeControlState {
             uapi_connected: false,
             uapi_active_vfs_rules: 0,
             uapi_active_grants: 0,
+            aura_version: crate::aura_build_version().to_string(),
         }
     }
 }
@@ -456,6 +460,7 @@ impl RuntimeControlState {
             uapi_connected: false,
             uapi_active_vfs_rules: 0,
             uapi_active_grants: 0,
+            aura_version: String::new(),
         }
     }
 

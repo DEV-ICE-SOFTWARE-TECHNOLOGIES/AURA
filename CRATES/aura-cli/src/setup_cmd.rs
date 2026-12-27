@@ -579,7 +579,7 @@ fn execute_setup_wizard_plan_inner(
         write_guard_active,
         context: ctx,
         current_euid: current_euid(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: aura_core::aura_build_version().to_string(),
         now_epoch_s: now_epoch_s(),
     };
     let ctrl = LiveDaemonControl::new(AURAD_SOCKET_PATH);

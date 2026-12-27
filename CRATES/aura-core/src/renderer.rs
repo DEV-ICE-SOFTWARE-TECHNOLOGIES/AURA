@@ -1227,7 +1227,12 @@ fn render_splash_overlay(dl: &mut DisplayList, app: &AuraApp, pal: Palette) {
         foot_sz,
         alpha_scale(foot_col, master_a * foot_t),
     );
-    let ver_full = format!("v{} · IBM DESIGN", env!("CARGO_PKG_VERSION"));
+    let ver_raw = if app.runtime_state.aura_version.is_empty() {
+        crate::aura_build_version()
+    } else {
+        app.runtime_state.aura_version.as_str()
+    };
+    let ver_full = format!("{} · IBM DESIGN", crate::format_aura_version(ver_raw));
     let ver_short = "IBM DESIGN".to_string();
     let ver = if pad * 2.0
         + dev_w
@@ -1435,13 +1440,20 @@ fn render_top_shell(
         }
     }
 
-    let mut meta = format!(
+    let mut meta = String::new();
+    if !app.runtime_state.aura_version.is_empty() {
+        meta.push_str(&format!(
+            "{} · ",
+            crate::format_aura_version(&app.runtime_state.aura_version)
+        ));
+    }
+    meta.push_str(&format!(
         "SLOT {}",
         app.telemetry
             .active_slot
             .trim_start_matches('_')
             .to_uppercase()
-    );
+    ));
     if let Some(bat) = app.telemetry.battery_pct {
         meta.push_str(&format!(" · {bat}%"));
     }
@@ -5064,6 +5076,66 @@ fn render_overview(
     );
 
     y = render_zygote_sync_banner(dl, app, pal, x0, y, cw, card_bg, dp, clip, ss_alpha, hits);
+
+    // 1-Tap OTA Update notification card (only visible when a newer release was detected).
+    if let Some(upd) = &app.available_update {
+        let uh = (108.0 * dp).round();
+        let urect = Rect::new(x0, y, cw, uh);
+        if ss_alpha > 0.01 && is_visible(urect, clip) {
+            dl.fill_rect(urect, alpha_scale(card_bg, ss_alpha));
+            dl.stroke_rect(urect, 1.0, alpha_scale(pal.support_success, ss_alpha));
+            dl.fill_rect(
+                Rect::new(urect.x, urect.y, (3.0 * dp).round(), urect.h),
+                alpha_scale(pal.support_success, ss_alpha),
+            );
+            let title = format!(
+                "AURA Update: {} -> {}",
+                upd.current_version, upd.latest_version
+            );
+            dl.draw_text(
+                &title,
+                urect.x + 14.0 * dp,
+                urect.y + 10.0 * dp,
+                FontFace::PlexMonoRegular,
+                (12.5 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &format!("{} · {}", upd.asset_name, upd.notes_preview),
+                    FontFace::PlexSansRegular,
+                    (10.5 * dp).round(),
+                    (cw - 28.0 * dp).max(120.0),
+                ),
+                urect.x + 14.0 * dp,
+                urect.y + 32.0 * dp,
+                FontFace::PlexSansRegular,
+                (10.5 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+            let install_btn = Rect::new(
+                urect.x + 14.0 * dp,
+                urect.y + 56.0 * dp,
+                (cw - 28.0 * dp).max(140.0),
+                (38.0 * dp).round(),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                install_btn,
+                s.self_update_install_btn,
+                CarbonIcon::Shield,
+                alpha_scale(pal.support_success, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::ApplySelfUpdate,
+            );
+        }
+        y += uh + 12.0 * dp;
+    }
 
     // Pre-Unlock Cloud Backup quick-tile (ONLY when LockedBootloaderGuard is active and Files route is enabled).
     if app.runtime_state.write_guard_active && NavTab::Files.is_enabled_in_ui() {
@@ -10950,7 +11022,28 @@ fn render_system(
             UiAction::OpenOnboarding,
         );
     }
-    y += (40.0 * dp).round() + 8.0 * dp;
+    y += (40.0 * dp).round() + 10.0 * dp;
+    let active_ver = if app.runtime_state.aura_version.is_empty() {
+        crate::aura_build_version()
+    } else {
+        app.runtime_state.aura_version.as_str()
+    };
+    let ver_info_line = format!(
+        "AURA Release: {} · Channel: {}",
+        crate::format_aura_version(active_ver),
+        app.ota_channel
+    );
+    if ss_alpha > 0.01 && is_visible(Rect::new(x0, y, cw, 20.0 * dp), clip) {
+        dl.draw_text(
+            &ver_info_line,
+            x0,
+            y,
+            FontFace::PlexMonoRegular,
+            (11.0 * dp).round(),
+            alpha_scale(pal.text_helper, ss_alpha),
+        );
+    }
+    y += 18.0 * dp;
     let upd_btn = Rect::new(x0, y, cw, (40.0 * dp).round());
     if ss_alpha > 0.01 && is_visible(upd_btn, clip) {
         draw_carbon_button(
@@ -11202,10 +11295,20 @@ fn render_system(
             (14.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
         );
-        let daemon_sub = format!(
-            "{} · {} · {}s",
-            rt.daemon_socket, rt.backend_label, rt.daemon_uptime_secs
-        );
+        let daemon_sub = if rt.aura_version.is_empty() {
+            format!(
+                "{} · {} · {}s",
+                rt.daemon_socket, rt.backend_label, rt.daemon_uptime_secs
+            )
+        } else {
+            format!(
+                "{} · {} · {} · {}s",
+                crate::format_aura_version(&rt.aura_version),
+                rt.daemon_socket,
+                rt.backend_label,
+                rt.daemon_uptime_secs
+            )
+        };
         dl.draw_text(
             &truncate_to_width(
                 &daemon_sub,
