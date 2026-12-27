@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261277] — 2026-12-27
+
+### Changes
+- fix(aura-su): hook do_filp_open for stealth hiding and quiet OEM-unlock watchdog (`b00c1f5`)
+
+---
+
 ## [V261276] — 2026-12-27
 
 ### Changes
