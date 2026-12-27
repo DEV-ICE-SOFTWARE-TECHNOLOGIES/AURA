@@ -2,15 +2,21 @@
 //! Zero-Trust privilege profiles, Rich-Blocks, Carbon OSK, and mockable PTY backend.
 
 pub mod layout;
+#[cfg(target_os = "linux")]
+pub mod linux_pty;
 pub mod osk;
 pub mod profile;
 pub mod pty;
 pub mod vt;
 
 pub use layout::{RichBlock, SplitLayout, try_parse_rich_block};
+#[cfg(target_os = "linux")]
+pub use linux_pty::LinuxPtyBackend;
 pub use osk::{EXTRA_KEYS, OskLayout};
 pub use profile::{PrivilegeProfile, USB_OTG_TOOLS, build_setns_command};
-pub use pty::{MockPtyBackend, PtyBackend, PtySessionInfo};
+#[cfg(any(test, target_arch = "wasm32"))]
+pub use pty::MockPtyBackend;
+pub use pty::{PtyBackend, PtySessionInfo};
 pub use vt::{
     DirtyRowDelta, RleRowSpan, TermAttr, TermCell, TermColor, TerminalGrid, xterm_256_to_rgb,
 };

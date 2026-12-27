@@ -1050,6 +1050,28 @@ public final class AuraBridge {
         sTextPaint.setFakeBoldText(false);
     }
 
+    private static final class TerminalInputBridge {
+        private static final StringBuilder sPending = new StringBuilder();
+
+        static synchronized void commitText(String text) {
+            if (text == null || text.isEmpty()) return;
+            sPending.append(text);
+            System.out.println("IME_TEXT " + text.replace("\n", "\\n").replace("\r", "\\r"));
+            System.out.flush();
+        }
+
+        static synchronized void deleteSurroundingText(int beforeLength) {
+            int n = Math.max(1, Math.min(beforeLength, 64));
+            System.out.println("IME_BS " + n);
+            System.out.flush();
+        }
+
+        static synchronized void sendKeyEvent(int keyCode, int metaState) {
+            System.out.println("IME_KEY " + keyCode + " " + metaState);
+            System.out.flush();
+        }
+    }
+
     private static void handleImeCommand(int sub, String text) {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
@@ -1072,9 +1094,14 @@ public final class AuraBridge {
                     }
                 }
             } else if (sub == 2 && text != null && !text.isEmpty()) {
-                // Best-effort text commit into active InputConnection via stdin/FIFO handoff log.
-                System.err.println("AuraBridge: IME commit len=" + text.length());
-                System.err.flush();
+                TerminalInputBridge.commitText(text);
+            } else if (sub == 3) {
+                TerminalInputBridge.deleteSurroundingText(1);
+            } else if (sub == 4 && text != null && !text.isEmpty()) {
+                String[] parts = text.trim().split("\\s+");
+                int kc = Integer.parseInt(parts[0]);
+                int meta = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
+                TerminalInputBridge.sendKeyEvent(kc, meta);
             }
         } catch (Throwable ignored) {}
     }

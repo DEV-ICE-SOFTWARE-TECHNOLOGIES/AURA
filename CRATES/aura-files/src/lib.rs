@@ -2,8 +2,11 @@
 //! Google Drive v3 provider, Zero-Trust OAuth2 vault, EROFS/SELinux/FBE guards & viewers.
 
 pub mod backup;
+pub mod container;
 pub mod erofs_vrw;
 pub mod guards;
+#[cfg(target_os = "linux")]
+pub mod linux_vfs;
 pub mod remote;
 pub mod transfer;
 pub mod uri;
@@ -23,6 +26,10 @@ pub use backup::{
     is_excluded, load_checkpoint, plan_backup, restore_backup, sanitize_device_codename,
     save_checkpoint_atomic, validate_safe_rel_path, verify_and_commit_manifest,
 };
+pub use container::{
+    ContainerEntry, ContainerFormat, ContainerInspection, detect_container_format,
+    inspect_container,
+};
 pub use erofs_vrw::{
     EROFS_VRW_BACKING_DIR, EROFS_VRW_DEFAULT_SELINUX_CTX, ErofsVirtualRwJournal, VirtualRwEntry,
 };
@@ -30,21 +37,28 @@ pub use guards::{
     ErofsWriteResolution, FbeLockState, FileMetaSnapshot, resolve_erofs_write_options,
     restore_raw_block_device,
 };
+#[cfg(target_os = "linux")]
+pub use linux_vfs::{
+    LinuxVfsProvider, read_selinux_xattr, resolve_linux_vfs_path, write_selinux_xattr,
+};
 #[cfg(feature = "remote-cloud")]
 pub use remote::RustlsCloudHttpTransport;
 pub use remote::{
-    CLOUD_AUTH_PATH, CloudAccountRecord, CloudAuthVault, CloudHttpRequest, CloudHttpResponse,
-    CloudHttpTransport, DEFAULT_UPLOAD_CHUNK_BYTES, DRIVE_API_BASE, DRIVE_SCOPE_FILE,
-    DRIVE_SCOPE_FULL, DRIVE_UPLOAD_BASE, DeviceCodeResponse, DevicePollOutcome, DriveError,
-    DriveFileMeta, GDriveProvider, GOOGLE_AUTH_ENDPOINT, GOOGLE_DEVICE_CODE_ENDPOINT,
-    GOOGLE_TOKEN_ENDPOINT, HttpMethod, MockGDriveTransport, OAuthScope, OneTapServerSession,
-    PkcePair, RateLimitPolicy, RemoteProtocol, ServerScope, ViewerKind, build_loopback_auth_url,
-    detect_viewer_kind, exchange_auth_code, poll_device_token, refresh_access_token_if_needed,
-    render_ascii_qr_box, resolve_client_id, start_device_flow,
+    AuraPeerClient, CLOUD_AUTH_PATH, CloudAccountRecord, CloudAuthVault, CloudHttpRequest,
+    CloudHttpResponse, CloudHttpTransport, DEFAULT_UPLOAD_CHUNK_BYTES, DRIVE_API_BASE,
+    DRIVE_SCOPE_FILE, DRIVE_SCOPE_FULL, DRIVE_UPLOAD_BASE, DeviceCodeResponse, DevicePollOutcome,
+    DriveError, DriveFileMeta, GDriveProvider, GOOGLE_AUTH_ENDPOINT, GOOGLE_DEVICE_CODE_ENDPOINT,
+    GOOGLE_TOKEN_ENDPOINT, HttpMethod, MockGDriveTransport, OAuthScope, OneTapHttpServer,
+    OneTapServerSession, PkcePair, RateLimitPolicy, RemoteProtocol, ServerScope, ViewerKind,
+    WebDavClient, build_loopback_auth_url, detect_viewer_kind, exchange_auth_code,
+    poll_device_token, probe_tcp_endpoint, refresh_access_token_if_needed, render_ascii_qr_box,
+    resolve_client_id, start_device_flow,
 };
 pub use transfer::{ConflictStrategy, TransferJob, TransferState};
 pub use uri::{VfsScheme, VfsUri};
-pub use vfs::{MockVfsProvider, StorageWorld, VfsEntry, VfsProvider};
+#[cfg(any(test, target_arch = "wasm32"))]
+pub use vfs::MockVfsProvider;
+pub use vfs::{StorageWorld, VfsEntry, VfsProvider};
 
 #[cfg(test)]
 mod tests {

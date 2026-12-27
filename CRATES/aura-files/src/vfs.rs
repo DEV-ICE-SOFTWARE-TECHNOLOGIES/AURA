@@ -1,10 +1,13 @@
 //! Five storage worlds, `VfsProvider` trait, and `MockVfsProvider` for CI & WASM.
 
+#[cfg(any(test, target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::uri::{VfsScheme, VfsUri};
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::uri::VfsScheme;
+use crate::uri::VfsUri;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,11 +34,13 @@ pub trait VfsProvider {
     fn write_bytes(&mut self, uri: &VfsUri, data: &[u8]) -> Result<(), String>;
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct MockVfsProvider {
     files: BTreeMap<String, Vec<u8>>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 impl MockVfsProvider {
     fn key(uri: &VfsUri) -> String {
         format!(
@@ -65,6 +70,7 @@ impl MockVfsProvider {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 impl VfsProvider for MockVfsProvider {
     fn list_dir(&self, uri: &VfsUri) -> Result<Vec<VfsEntry>, String> {
         let prefix = format!("{}://", uri.scheme.as_str());

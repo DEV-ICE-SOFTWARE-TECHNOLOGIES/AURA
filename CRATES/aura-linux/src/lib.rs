@@ -1,11 +1,16 @@
 //! AURA Linux — Pre-flight capability scanner, signed profiles manifest,
 //! loop/LUKS2 snapshots, 3 native modes, and AURA-in-Linux host bridge.
 
+pub mod executor;
 pub mod probe;
 pub mod profiles;
 pub mod rootfs;
 pub mod runtime;
 
+pub use executor::{
+    DEFAULT_LINUX_ROOTFS_DIR, LinuxHostOps, LinuxStagePlan, RealLinuxHost, RootfsInstallReport,
+    plan_linux_stage, probe_live_host, read_host_kernel_config, verify_and_extract_rootfs_targz,
+};
 pub use probe::{
     CapabilityLevel, CapabilityMatrix, CapabilityStatus, HardwareNodes, evaluate_capabilities,
     parse_kernel_config,

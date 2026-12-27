@@ -1,8 +1,9 @@
 //! Mockable PTY backend trait and session manager (real `/dev/ptmx` lives behind Linux cfg).
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
+
+#[cfg(any(test, target_arch = "wasm32"))]
+use std::collections::BTreeMap;
 
 use crate::profile::PrivilegeProfile;
 
@@ -30,11 +31,13 @@ pub trait PtyBackend {
 }
 
 /// Deterministic in-memory PTY mock for Zero-Root CI tests & WASM simulator.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct MockPtyBackend {
     sessions: BTreeMap<String, (PtySessionInfo, Vec<u8>)>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 impl PtyBackend for MockPtyBackend {
     fn spawn(
         &mut self,

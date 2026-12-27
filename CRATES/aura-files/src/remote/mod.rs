@@ -3,6 +3,8 @@
 pub mod gdrive;
 pub mod http;
 pub mod oauth;
+pub mod server;
+pub mod webdav;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +22,8 @@ pub use oauth::{
     poll_device_token, refresh_access_token_if_needed, render_ascii_qr_box, resolve_client_id,
     start_device_flow,
 };
+pub use server::OneTapHttpServer;
+pub use webdav::{AuraPeerClient, WebDavClient, probe_tcp_endpoint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -7,5 +7,7 @@ repository.workspace = true
 description = "AURA Linux capability prober, signed rootfs profiles, snapshot manager, 3 native modes, and AURA-in-Linux guest bridge"
 
 [dependencies]
+flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true

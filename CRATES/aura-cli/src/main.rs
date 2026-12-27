@@ -4204,18 +4204,56 @@ mod suite_cmds {
     }
 
     pub(crate) fn cmd_term(args: &[String]) -> Result<(), String> {
-        let sub = args.first().map(String::as_str).unwrap_or("demo");
+        let sub = args.first().map(String::as_str).unwrap_or("list");
         match sub {
-            "new" | "list" | "demo" => {
-                let mut pty = aura_term::MockPtyBackend::default();
-                let _ = <aura_term::MockPtyBackend as aura_term::PtyBackend>::spawn(
-                    &mut pty,
-                    "main",
-                    aura_term::PrivilegeProfile::ContainerUser,
-                    80,
-                    24,
-                );
-                let sessions = <aura_term::MockPtyBackend as aura_term::PtyBackend>::list(&pty);
+            "new" | "run" => {
+                #[cfg(target_os = "linux")]
+                {
+                    let cmd_str = args.get(1).map(String::as_str).unwrap_or("id");
+                    let mut pty = aura_term::LinuxPtyBackend::new();
+                    <aura_term::LinuxPtyBackend as aura_term::PtyBackend>::spawn(
+                        &mut pty,
+                        "main",
+                        aura_term::PrivilegeProfile::ContainerUser,
+                        80,
+                        24,
+                    )?;
+                    let line = format!("{cmd_str}\nexit\n");
+                    <aura_term::LinuxPtyBackend as aura_term::PtyBackend>::write_input(
+                        &mut pty,
+                        "main",
+                        line.as_bytes(),
+                    )?;
+                    let mut collected = Vec::new();
+                    for _ in 0..50 {
+                        let chunk =
+                            <aura_term::LinuxPtyBackend as aura_term::PtyBackend>::read_output(
+                                &mut pty, "main",
+                            )?;
+                        if !chunk.is_empty() {
+                            collected.extend_from_slice(&chunk);
+                        }
+                        if !<aura_term::LinuxPtyBackend as aura_term::PtyBackend>::list(&pty)
+                            .iter()
+                            .any(|s| s.id == "main" && s.alive)
+                        {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                    print!("{}", String::from_utf8_lossy(&collected));
+                    let _ = <aura_term::LinuxPtyBackend as aura_term::PtyBackend>::kill(
+                        &mut pty, "main",
+                    );
+                    Ok(())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    Err("real /dev/ptmx PTY backend is only supported on Linux".into())
+                }
+            }
+            "list" => {
+                let sessions: Vec<aura_term::PtySessionInfo> = Vec::new();
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?
@@ -4223,7 +4261,7 @@ mod suite_cmds {
                 Ok(())
             }
             other => Err(format!(
-                "unknown `aura term` action '{other}' (expected new|list|demo)"
+                "unknown `aura term` action '{other}' (expected new|run|list)"
             )),
         }
     }
@@ -4249,17 +4287,43 @@ mod suite_cmds {
                 Ok(())
             }
             "probe" => {
-                let hw = aura_linux::HardwareNodes {
-                    has_kgsl: Path::new("/dev/kgsl-3d0").exists(),
-                    has_mali: Path::new("/dev/mali0").exists(),
-                    has_dri_card: Path::new("/dev/dri/card0").exists(),
-                    has_kvm: Path::new("/dev/kvm").exists(),
-                    has_cgroup_v2: Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),
-                };
-                let matrix = aura_linux::evaluate_capabilities("", &hw);
+                let matrix = aura_linux::probe_live_host(&aura_linux::RealLinuxHost);
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&matrix).map_err(|e| e.to_string())?
+                );
+                Ok(())
+            }
+            "stages" => {
+                let rootfs = args
+                    .get(1)
+                    .map(String::as_str)
+                    .unwrap_or(aura_linux::DEFAULT_LINUX_ROOTFS_DIR);
+                let init_bin = args.get(2).map(String::as_str).unwrap_or("/sbin/init");
+                let slot = args.get(3).map(String::as_str).unwrap_or("_b");
+                let plans = vec![
+                    aura_linux::plan_linux_stage(
+                        aura_linux::LinuxBootMode::SideBySide,
+                        rootfs,
+                        init_bin,
+                        slot,
+                    ),
+                    aura_linux::plan_linux_stage(
+                        aura_linux::LinuxBootMode::SeamlessSoftBoot,
+                        rootfs,
+                        init_bin,
+                        slot,
+                    ),
+                    aura_linux::plan_linux_stage(
+                        aura_linux::LinuxBootMode::AbSlotColdBoot,
+                        rootfs,
+                        init_bin,
+                        slot,
+                    ),
+                ];
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&plans).map_err(|e| e.to_string())?
                 );
                 Ok(())
             }
@@ -4271,7 +4335,7 @@ mod suite_cmds {
                 Ok(())
             }
             other => Err(format!(
-                "unknown `aura linux` action '{other}' (expected probe|profiles|sysfs)"
+                "unknown `aura linux` action '{other}' (expected probe|profiles|stages|sysfs)"
             )),
         }
     }
@@ -4280,31 +4344,53 @@ mod suite_cmds {
         let sub = args.first().map(String::as_str).unwrap_or("ls");
         let raw_uri = args.get(1).map(String::as_str).unwrap_or("user://");
         let uri = aura_files::VfsUri::parse(raw_uri)?;
-        let vfs = aura_files::MockVfsProvider::demo();
+        #[cfg(target_os = "linux")]
+        let vfs = aura_files::LinuxVfsProvider::new();
         match sub {
             "ls" => {
-                let entries =
-                    <aura_files::MockVfsProvider as aura_files::VfsProvider>::list_dir(&vfs, &uri)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?
-                );
-                Ok(())
+                #[cfg(target_os = "linux")]
+                {
+                    let entries =
+                        <aura_files::LinuxVfsProvider as aura_files::VfsProvider>::list_dir(
+                            &vfs, &uri,
+                        )?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?
+                    );
+                    Ok(())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = uri;
+                    Err("live Linux VFS backend is only available on Linux".into())
+                }
             }
             "inspect" => {
-                let bytes = <aura_files::MockVfsProvider as aura_files::VfsProvider>::read_bytes(
-                    &vfs, &uri,
-                )?;
-                let kind = aura_files::detect_viewer_kind(&uri.path, &bytes);
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "uri": raw_uri,
-                        "bytes": bytes.len(),
-                        "viewer": format!("{kind:?}"),
-                    })
-                );
-                Ok(())
+                #[cfg(target_os = "linux")]
+                {
+                    let bytes =
+                        <aura_files::LinuxVfsProvider as aura_files::VfsProvider>::read_bytes(
+                            &vfs, &uri,
+                        )?;
+                    let kind = aura_files::detect_viewer_kind(&uri.path, &bytes);
+                    let container = aura_files::inspect_container(&uri.path, &bytes);
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "uri": raw_uri,
+                            "bytes": bytes.len(),
+                            "viewer": format!("{kind:?}"),
+                            "container": container,
+                        })
+                    );
+                    Ok(())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = uri;
+                    Err("live Linux VFS backend is only available on Linux".into())
+                }
             }
             other => Err(format!(
                 "unknown `aura fs` action '{other}' (expected ls|inspect)"
