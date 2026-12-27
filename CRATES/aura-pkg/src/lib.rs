@@ -8,6 +8,7 @@ pub mod apk_stealth;
 pub mod archive;
 pub mod chunks;
 pub mod deploy;
+pub mod gapps_gates;
 #[cfg(feature = "archive")]
 pub mod installer;
 #[cfg(feature = "archive")]
@@ -37,6 +38,10 @@ pub use chunks::{
 pub use deploy::{
     DeployError, DeployPlan, DeployReport, DeployRoots, build_dry_run_plan, execute_chunked_deploy,
     generate_addon_d_v2,
+};
+pub use gapps_gates::{
+    slice_privapp_permissions_xml, verify_apk_has_classes_dex, verify_elf64_dt_needed,
+    verify_uses_library_deps,
 };
 #[cfg(feature = "archive")]
 pub use installer::{

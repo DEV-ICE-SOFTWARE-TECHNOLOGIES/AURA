@@ -1,0 +1,70 @@
+# AURA GApps — Declarative Zero-Blob Recipe Blueprints
+# Contains ZERO APKs, JARs, SOs, or keyboxes. Verified via `CRATES/aura-pkg::gapps_gates`.
+
+schema_version = 1
+target_abis = ["arm64-v8a"]
+min_api = 34
+max_api = 37
+
+[pipeline]
+source_mode = "pixel_full_ota_http_range"
+peak_disk_budget_mb = 2400
+addon_d_v2 = true
+smart_placement_default = "product_then_data_app"
+
+[delivery]
+offline_aio = { enabled = true, mode = "full_chunks_bundled" }
+net_installer = { enabled = true, target_size_mb = 5, mode = "ed25519_catalog_stream" }
+hub_auto_register = { enabled = true, registry_path = "REGISTRY/registry.json" }
+
+[anti_bootloop_gates]
+require_classes_dex = true
+verify_elf64_dt_needed = true
+verify_uses_library = true
+slice_privapp_permissions_xml = true
+
+[[recipes]]
+id = "core_gms"
+tier = "core"
+partition = "product"
+conflicts = ["core_microg"]
+requires_signature_spoofing = false
+packages = ["PrebuiltGmsCore", "GoogleServicesFramework", "Phonesky", "ConfigUpdater"]
+safe_props = ["ro.com.google.clientidbase=android-google"]
+
+[[recipes]]
+id = "core_microg"
+tier = "core_foss"
+partition = "product"
+conflicts = ["core_gms"]
+requires_signature_spoofing = true
+packages = ["GmsCore", "FakeStore", "GsfProxy"]
+safe_props = []
+
+[[recipes]]
+id = "pixel_exclusives"
+tier = "pixel"
+partition = "product"
+depends = ["core_gms"]
+packages = ["NexusLauncherRelease", "WallpaperPickerGoogleRelease", "SoundPickerPrebuilt"]
+replaces_aosp = [
+  "/product/priv-app/Launcher3QuickStep",
+  "/product/priv-app/ThemePicker",
+  "/product/priv-app/SoundPicker",
+]
+
+[[recipes]]
+id = "google_system"
+tier = "system"
+partition = "product"
+depends = ["core_gms"]
+packages = ["GoogleDialer", "LatinIMEGooglePrebuilt", "PrebuiltBugle"]
+replaces_aosp = ["/product/priv-app/Dialer", "/product/app/LatinIME"]
+
+[[recipes]]
+id = "optional_apps"
+tier = "optional"
+partition = "product"
+install_target = "data_preferred"
+packages = ["Photos", "CalendarGooglePrebuilt", "GoogleContacts"]
+replaces_aosp = ["/product/app/Gallery2", "/product/app/Calendar", "/product/app/Etar"]
