@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261255] — 2026-12-27
+
+### Changes
+- feat(su,tune,ci): add Ghost-Session SesameHandoff, Pure-Rust Adreno DTBO OPP rewriter, and optional GKI feature-LKM CI pipeline (`43efc75`)
+- feat(avb,vault): add Pure-Rust CRATES/aura-avb, aura avb CLI, zero-import WASM/WebFastboot relock wizard, auto-OTA loopback, and Carbon Vault UI (`9ae0b78`)
+
+---
+
 ## [V261254] — 2026-12-27
 
 ### Changes
