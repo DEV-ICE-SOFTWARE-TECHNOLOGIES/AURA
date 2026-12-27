@@ -2003,12 +2003,7 @@ impl DaemonState {
                 IpcResponse::ok(serde_json::json!({ "cleared_uid": uid }))
             }
             IpcRequest::GetPendingSuPrompt => {
-                let prompt = self
-                    .prompt_state
-                    .active_prompt
-                    .lock()
-                    .expect("active prompt lock")
-                    .clone();
+                let prompt = self.prompt_state.get_live_pending_prompt();
                 IpcResponse::ok(serde_json::json!({ "prompt": prompt }))
             }
             IpcRequest::SubmitSuPromptDecision {
@@ -2025,21 +2020,7 @@ impl DaemonState {
                         true,
                     );
                 };
-                let cleared_uid = {
-                    let mut active = self
-                        .prompt_state
-                        .active_prompt
-                        .lock()
-                        .expect("active prompt lock");
-                    let uid = active
-                        .as_ref()
-                        .filter(|p| p.request_id == request_id)
-                        .map(|p| p.uid);
-                    if uid.is_some() {
-                        *active = None;
-                    }
-                    uid
-                };
+                let cleared_uid = self.prompt_state.take_if_matching(request_id);
                 match self.with_uapi(sys, |t| t.submit_prompt_decision(&dec)) {
                     Ok(()) => {
                         if let Some(uid) = cleared_uid {
@@ -3091,12 +3072,9 @@ mod unix_server {
                                 .lock()
                                 .expect("prompt policy lock")
                                 .timeout_secs;
-                            *st_ev
+                            st_ev
                                 .prompt_state
-                                .active_prompt
-                                .lock()
-                                .expect("active prompt lock") =
-                                Some(aura_core::PendingSuPromptUi {
+                                .set_active_prompt(aura_core::PendingSuPromptUi {
                                     request_id: req.request_id,
                                     uid: req.uid,
                                     pid: req.pid,

@@ -82,11 +82,11 @@ pub(crate) fn render_su_prompt_mode_card(
             },
             pal,
         );
-        let bw = measure_text(badge, FontFace::PlexMonoRegular, (9.0 * dp).round()) + 12.0 * dp;
+        let bw = measure_text(badge, FontFace::PlexMonoRegular, (9.0 * dp).round()) + 20.0 * dp;
         draw_carbon_tag(
             dl,
             Rect::new(
-                card.x + card.w - bw - 10.0 * dp,
+                card.x + card.w - bw - 12.0 * dp,
                 card.y + 9.0 * dp,
                 bw,
                 (19.0 * dp).round(),

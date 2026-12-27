@@ -297,6 +297,7 @@ pub fn parse_decision_slug(request_id: u64, slug: &str, ttl_secs: u32) -> Option
 pub struct SuPromptDaemonState {
     pub policy: Mutex<SuPromptPolicyFile>,
     pub active_prompt: Mutex<Option<PendingSuPromptUi>>,
+    pub active_expires_at: Mutex<Option<std::time::Instant>>,
     pub missed_prompts: Mutex<Vec<MissedSuPromptUi>>,
     pub policy_path: Mutex<std::path::PathBuf>,
 }
@@ -306,6 +307,7 @@ impl Default for SuPromptDaemonState {
         Self {
             policy: Mutex::new(SuPromptPolicyFile::default()),
             active_prompt: Mutex::new(None),
+            active_expires_at: Mutex::new(None),
             missed_prompts: Mutex::new(Vec::new()),
             policy_path: Mutex::new(std::path::PathBuf::from(SU_PROMPT_CONFIG_PATH)),
         }
@@ -313,6 +315,63 @@ impl Default for SuPromptDaemonState {
 }
 
 impl SuPromptDaemonState {
+    /// Stores a newly arrived prompt request and starts its monotonic expiry deadline.
+    pub fn set_active_prompt(&self, prompt: PendingSuPromptUi) {
+        let secs = prompt.timeout_secs.max(1) as u64;
+        *self.active_prompt.lock().expect("active prompt lock") = Some(prompt);
+        *self.active_expires_at.lock().expect("active expires lock") =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    }
+
+    /// Returns the active prompt with live `remaining_secs`, auto-clearing & recording missed on expiry.
+    pub fn get_live_pending_prompt(&self) -> Option<PendingSuPromptUi> {
+        let mut active = self.active_prompt.lock().expect("active prompt lock");
+        let mut exp = self.active_expires_at.lock().expect("active expires lock");
+        let Some(ref mut prompt) = *active else {
+            *exp = None;
+            return None;
+        };
+        if let Some(deadline) = *exp {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                let expired = prompt.clone();
+                *active = None;
+                *exp = None;
+                drop(exp);
+                drop(active);
+                self.record_missed(
+                    &SuPromptRequest {
+                        request_id: expired.request_id,
+                        uid: expired.uid,
+                        pid: expired.pid,
+                        comm: expired.comm,
+                        argv_preview: expired.argv_preview,
+                    },
+                    expired.package_name,
+                    "timed out (fail-closed)",
+                );
+                return None;
+            }
+            prompt.remaining_secs = deadline.duration_since(now).as_secs_f32().ceil() as u32;
+        }
+        Some(prompt.clone())
+    }
+
+    /// Clears the active prompt if it matches `request_id` and returns its UID.
+    pub fn take_if_matching(&self, request_id: u64) -> Option<u32> {
+        let mut active = self.active_prompt.lock().expect("active prompt lock");
+        let mut exp = self.active_expires_at.lock().expect("active expires lock");
+        let uid = active
+            .as_ref()
+            .filter(|p| p.request_id == request_id)
+            .map(|p| p.uid);
+        if uid.is_some() {
+            *active = None;
+            *exp = None;
+        }
+        uid
+    }
+
     pub fn record_missed(&self, req: &SuPromptRequest, pkg: String, reason: &str) {
         let mut list = self.missed_prompts.lock().expect("missed_prompts lock");
         list.insert(
@@ -420,5 +479,32 @@ org.adaway 10309 0 /data/user/0/org.adaway
             "screen locked",
         );
         assert_eq!(st.missed_prompts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn active_prompt_counts_down_and_auto_expires_fail_closed() {
+        let st = SuPromptDaemonState::default();
+        st.set_active_prompt(PendingSuPromptUi {
+            request_id: 42,
+            uid: 10312,
+            pid: 99,
+            package_name: "com.joeykrim.rootcheck".into(),
+            app_label: "rootcheck".into(),
+            comm: "rootcheck".into(),
+            argv_preview: "su".into(),
+            timeout_secs: 20,
+            remaining_secs: 20,
+        });
+        let live = st.get_live_pending_prompt().expect("still active");
+        assert!(live.remaining_secs >= 19 && live.remaining_secs <= 20);
+
+        // Simulate deadline reached.
+        *st.active_expires_at.lock().unwrap() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        assert!(st.get_live_pending_prompt().is_none());
+        let missed = st.missed_prompts.lock().unwrap();
+        assert_eq!(missed.len(), 1);
+        assert_eq!(missed[0].uid, 10312);
+        assert!(missed[0].reason.contains("timed out"));
     }
 }
