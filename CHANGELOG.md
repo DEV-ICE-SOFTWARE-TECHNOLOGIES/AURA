@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261264] — 2026-12-27
+
+### Changes
+- fix(aura-su): animate live root prompt countdown and auto-expire timed-out requests (`4fcc614`)
+
+---
+
 ## [V261263] — 2026-12-27
 
 ### Changes
