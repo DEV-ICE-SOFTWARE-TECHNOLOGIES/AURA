@@ -1426,32 +1426,37 @@ mod live_linux {
         }
 
         // Populate live Temporary-Root / Locked-Bootloader-Guard / Zygote-Sync status for the GUI.
-        let session_opt: Option<aura_su::SessionStatusResponse> = match client.get_session_status()
+        // Always probe in-process when running in Custom Recovery or as root (so a stale `aurad`
+        // binary cannot override `/proc/cmdline` + `/proc/bootconfig` classification).
+        let prefer_direct_probe =
+            ctx == ExecutionContext::CustomRecovery || crate::daemon::current_euid() == 0;
+        let session_opt: Option<aura_su::SessionStatusResponse> = if !prefer_direct_probe
+            && let Ok(IpcResponse::Ok { data }) = client.get_session_status()
+            && let Ok(parsed) = serde_json::from_value(data)
         {
-            Ok(IpcResponse::Ok { data }) => serde_json::from_value(data).ok(),
-            _ => {
-                let env = aura_su::LinuxSessionProbeEnv;
-                let guard = aura_su::LockedBootloaderGuard::probe(&env);
-                let boot_id = aura_su::SessionProbeEnv::read_boot_id(&env);
-                let ephem = aura_su::load_valid_ephemeral_state(
-                    &RealSys,
-                    Path::new(aura_su::EPHEMERAL_SESSION_STATE_PATH),
-                    boot_id.as_deref(),
-                );
-                let runtime = aura_su::evaluate_runtime_status(&guard, ephem.as_ref(), &env);
-                let has_ksud = aura_su::has_ksud_binary(&RealSys);
-                let ksu_throne_external = aura_su::detect_ksu_throne_external(
-                    &RealSys,
-                    runtime.is_temp_root,
-                    runtime.write_guard_active,
-                );
-                Some(aura_su::SessionStatusResponse {
-                    probe: guard.report().clone(),
-                    runtime,
-                    ksu_throne_external,
-                    has_ksud,
-                })
-            }
+            Some(parsed)
+        } else {
+            let env = aura_su::LinuxSessionProbeEnv;
+            let guard = aura_su::LockedBootloaderGuard::probe(&env);
+            let boot_id = aura_su::SessionProbeEnv::read_boot_id(&env);
+            let ephem = aura_su::load_valid_ephemeral_state(
+                &RealSys,
+                Path::new(aura_su::EPHEMERAL_SESSION_STATE_PATH),
+                boot_id.as_deref(),
+            );
+            let runtime = aura_su::evaluate_runtime_status(&guard, ephem.as_ref(), &env);
+            let has_ksud = aura_su::has_ksud_binary(&RealSys);
+            let ksu_throne_external = aura_su::detect_ksu_throne_external(
+                &RealSys,
+                runtime.is_temp_root,
+                runtime.write_guard_active,
+            );
+            Some(aura_su::SessionStatusResponse {
+                probe: guard.report().clone(),
+                runtime,
+                ksu_throne_external,
+                has_ksud,
+            })
         };
         if let Some(session) = session_opt {
             rt.is_temp_root = session.runtime.is_temp_root;

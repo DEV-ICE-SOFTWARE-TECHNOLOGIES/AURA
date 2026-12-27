@@ -5891,11 +5891,12 @@ fn render_root(
         let card_h = (156.0 * dp).round();
         let r = Rect::new(x0 + part_l, y, cw, card_h);
         if nk > 0.01 && is_visible(r, clip) {
+            let (_, warn_fg) = badge_colors(BadgeTone::Warning, pal);
             dl.fill_rect(r, alpha_scale(card_bg, nk));
             dl.stroke_rect(r, (1.0 * dp).max(1.0), alpha_scale(pal.border_subtle, nk));
             dl.fill_rect(
                 Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
-                alpha_scale(pal.support_warning, nk),
+                alpha_scale(warn_fg, nk),
             );
             let isz = (18.0 * dp).round();
             draw_icon(
@@ -5904,7 +5905,7 @@ fn render_root(
                 r.x + 18.0 * dp,
                 r.y + 18.0 * dp,
                 isz,
-                alpha_scale(pal.support_warning, nk),
+                alpha_scale(warn_fg, nk),
             );
             dl.draw_text(
                 s.root_recovery_eyebrow,
@@ -5912,7 +5913,7 @@ fn render_root(
                 r.y + 20.0 * dp,
                 FontFace::PlexMonoRegular,
                 (11.0 * dp).round(),
-                alpha_scale(pal.support_warning, nk),
+                alpha_scale(warn_fg, nk),
             );
             dl.draw_text(
                 &truncate_to_width(
