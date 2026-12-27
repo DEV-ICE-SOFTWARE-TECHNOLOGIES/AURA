@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261263] — 2026-12-27
+
+### Changes
+- fix(aura-su): preserve gatekeeper euid across bprm_fill_uid and fix aurad prompt modal wakeup (`e1ea12e`)
+
+---
+
 ## [V261262] — 2026-12-27
 
 ### Changes
