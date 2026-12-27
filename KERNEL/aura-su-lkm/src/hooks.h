@@ -11,6 +11,7 @@ int aura_su_hooks_should_elevate_exec(u32 uid, const char *exec_path,
 int aura_su_hooks_should_prompt_exec(u32 uid, const char *exec_path,
 				     u64 now_sec, int daemon_authed);
 int aura_su_hooks_should_expose_su_path(u32 uid, const char *path, u64 now_sec);
+int aura_su_hooks_should_hide_path(u32 uid, const char *path);
 int aura_su_hooks_path_is_system_target(const char *path);
 int aura_su_hooks_parse_slot_id(const char *slot_str);
 
@@ -23,6 +24,7 @@ void aura_su_hooks_set_daemon_path(const char *daemon_path);
 void aura_su_hooks_set_daemon_authed(int authed);
 void aura_su_hooks_sync_vfs(u32 active_count);
 void aura_su_hooks_sync_frp(int enabled);
+void aura_su_hooks_sync_stealth(u32 flags);
 #endif
 
 #endif /* AURA_SU_HOOKS_H */

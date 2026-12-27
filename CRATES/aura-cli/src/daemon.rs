@@ -3231,7 +3231,33 @@ mod unix_server {
                             return;
                         }
                         ev_sock.set_recv_timeout_secs(1);
+                        let mut pkg_list_mtime = fs::metadata("/data/system/packages.list")
+                            .and_then(|m| m.modified())
+                            .ok();
+                        let mut sync_ticks: u32 = 0;
                         while !STOP_DAEMON.load(Ordering::Relaxed) {
+                            sync_ticks = sync_ticks.wrapping_add(1);
+                            if sync_ticks.is_multiple_of(5) {
+                                let cur_mtime = fs::metadata("/data/system/packages.list")
+                                    .and_then(|m| m.modified())
+                                    .ok();
+                                if cur_mtime.is_some() && cur_mtime != pkg_list_mtime {
+                                    pkg_list_mtime = cur_mtime;
+                                    let sync_sys = RealSys;
+                                    let pkg_list = sync_sys
+                                        .read_to_string(Path::new("/data/system/packages.list"))
+                                        .unwrap_or_default();
+                                    let pol = st_ev
+                                        .prompt_state
+                                        .policy
+                                        .lock()
+                                        .expect("prompt policy lock")
+                                        .clone();
+                                    let kcfg = pol.to_kernel_config(&pkg_list);
+                                    let _ =
+                                        st_ev.with_uapi(&sync_sys, |t| t.set_prompt_config(&kcfg));
+                                }
+                            }
                             let Ok(Some(req)) = ev_sock.recv_prompt_event() else {
                                 continue;
                             };

@@ -16,6 +16,7 @@
 #ifdef __KERNEL__
 #include <linux/atomic.h>
 #include <linux/binfmts.h>
+#include <linux/bitops.h>
 #include <linux/bio.h>
 #include <linux/blk_types.h>
 #include <linux/blkdev.h>
@@ -24,6 +25,7 @@
 #include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/jiffies.h>
+#include <linux/kernel.h>
 #include <linux/kmod.h>
 #include <linux/kprobes.h>
 #include <linux/ktime.h>
@@ -143,6 +145,21 @@ int aura_su_hooks_should_prompt_exec(u32 uid, const char *exec_path,
 	return aura_su_prompt_uid_eligible(uid);
 }
 
+int aura_su_hooks_should_hide_path(u32 uid, const char *path)
+{
+	if (uid < 10000U || !path)
+		return 0;
+	if (!(aura_su_stealth_get() & AURA_SU_STEALTH_HIDE_MODULES))
+		return 0;
+	if (strcmp(path, "/sys/module/aura_su") == 0 ||
+	    aura_su_starts_with(path, "/sys/module/aura_su/"))
+		return 1;
+	if (strcmp(path, "/data/adb/aura") == 0 ||
+	    aura_su_starts_with(path, "/data/adb/aura/"))
+		return 1;
+	return 0;
+}
+
 int aura_su_hooks_path_is_system_target(const char *path)
 {
 	if (!path)
@@ -218,6 +235,7 @@ static atomic_t g_daemon_spawning = ATOMIC_INIT(0);
 static atomic_t g_daemon_attempts = ATOMIC_INIT(0);
 static unsigned long g_last_spawn_jiffies;
 static unsigned int g_boot_mode = AURA_SU_BOOT_LATE;
+static unsigned long *g_tainted_mask;
 
 static int kp_exec_registered;
 static int kp_do_execveat_registered;
@@ -730,13 +748,22 @@ static int kp_filename_lookup_pre(struct kprobe *p, struct pt_regs *regs)
 	struct filename *fname = (struct filename *)regs->regs[1];
 	u32 uid;
 
-	if (IS_ERR_OR_NULL(fname) || !fname->name || fname->name != fname->iname)
-		return 0;
-	if (!aura_su_is_legacy_su_path(fname->name))
+	if (IS_ERR_OR_NULL(fname) || !fname->name)
 		return 0;
 
 	uid = from_kuid_munged(&init_user_ns, current_uid());
 	if (uid == 0)
+		return 0;
+
+	/* Hide AURA sysfs/runtime paths from unprivileged app UIDs with clean -ENOENT. */
+	if (uid >= 10000U && aura_su_hooks_should_hide_path(uid, fname->name)) {
+		strscpy((char *)fname->name, "/__a_h", sizeof("/__a_h"));
+		return 0;
+	}
+
+	if (fname->name != fname->iname)
+		return 0;
+	if (!aura_su_is_legacy_su_path(fname->name))
 		return 0;
 
 	if (aura_su_hooks_should_expose_su_path(uid, fname->name, hooks_now_sec()))
@@ -861,6 +888,26 @@ void aura_su_hooks_sync_vfs(u32 active_count)
 	mutex_unlock(&hooks_reg_lock);
 }
 
+static void aura_su_clear_oot_taint(void)
+{
+	if (!g_tainted_mask)
+		return;
+	if (!(aura_su_stealth_get() & AURA_SU_STEALTH_HIDE_MODULES))
+		return;
+#ifdef TAINT_OOT_MODULE
+	clear_bit(TAINT_OOT_MODULE, g_tainted_mask);
+#endif
+#ifdef TAINT_UNSIGNED_MODULE
+	clear_bit(TAINT_UNSIGNED_MODULE, g_tainted_mask);
+#endif
+}
+
+void aura_su_hooks_sync_stealth(u32 flags)
+{
+	if (flags & AURA_SU_STEALTH_HIDE_MODULES)
+		aura_su_clear_oot_taint();
+}
+
 void aura_su_hooks_sync_frp(int enabled)
 {
 	int ret;
@@ -900,6 +947,8 @@ int aura_su_hooks_init(unsigned int boot_mode, const char *daemon_path,
 		fn_commit_creds = (aura_commit_creds_t)lookup("commit_creds");
 		fn_umh_setup = (aura_umh_setup_t)lookup("call_usermodehelper_setup");
 		fn_umh_exec = (aura_umh_exec_t)lookup("call_usermodehelper_exec");
+		g_tainted_mask = (unsigned long *)lookup("tainted_mask");
+		aura_su_clear_oot_taint();
 #ifdef AURA_SU_HAS_SELINUX_HEADERS
 		fn_symtab_search = (aura_symtab_search_t)lookup("symtab_search");
 		fn_ebitmap_set_bit = (aura_ebitmap_set_bit_t)lookup("ebitmap_set_bit");
@@ -1004,6 +1053,7 @@ void aura_su_hooks_exit(void)
 	fn_commit_creds = NULL;
 	fn_umh_setup = NULL;
 	fn_umh_exec = NULL;
+	g_tainted_mask = NULL;
 #ifdef AURA_SU_HAS_SELINUX_HEADERS
 	fn_symtab_search = NULL;
 	fn_ebitmap_set_bit = NULL;

@@ -506,7 +506,12 @@ static int cmd_stealth_config(struct sk_buff *skb, struct genl_info *info)
 		return ret;
 	if (!info->attrs[AURA_SU_ATTR_STEALTH_FLAGS])
 		return -EINVAL;
-	aura_su_stealth_set(nla_get_u32(info->attrs[AURA_SU_ATTR_STEALTH_FLAGS]));
+	{
+		u32 flags = nla_get_u32(info->attrs[AURA_SU_ATTR_STEALTH_FLAGS]);
+
+		aura_su_stealth_set(flags);
+		aura_su_hooks_sync_stealth(flags);
+	}
 	return 0;
 }
 

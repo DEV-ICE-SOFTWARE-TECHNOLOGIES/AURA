@@ -31,11 +31,37 @@ pub const DEFAULT_ZERO_TOUCH_PACKAGES: &[&str] = &[
     "de.dkb.portalapp",
     "de.n26.android",
     "com.sparkasse.",
+    "com.starfinanz.",
+    "de.fiducia.",
+    "de.vr.",
+    "de.atruvia.",
+    "de.postbank.",
+    "de.consorsbank.",
+    "de.comdirect.",
+    "de.dkb.",
+    "com.c24bank.",
+    "de.traderepublic.",
+    "com.klarna.",
+    "com.transferwise.",
+    "com.bunq.",
+    "com.ing.",
     "de.ingdiba.",
     "com.commerzbank.",
     "com.deutschebank.",
     "com.chase.",
     "com.bankofamerica.",
+    // Medical / Diabetes / CGM / eID
+    "fx.camdiab.",
+    "com.dexcom.",
+    "com.freestylelibre.",
+    "com.abbott.",
+    "com.medtronic.",
+    "com.tandemdiabetes.",
+    "com.insulet.",
+    "com.roche.",
+    "de.gematik.",
+    "de.governikus.",
+    // Anti-cheat / Games
     "com.epicgames.",
     "com.riotgames.",
     "com.activision.callofduty.",
@@ -70,7 +96,7 @@ fn default_zero_touch_list() -> Vec<String> {
 impl Default for SuPromptPolicyFile {
     fn default() -> Self {
         Self {
-            mode: PromptMode::Interactive,
+            mode: PromptMode::StrictZeroTouch,
             timeout_secs: SU_PROMPT_DEFAULT_TIMEOUT_SECS,
             require_hw_gate: false,
             zero_touch_packages: default_zero_touch_list(),
@@ -435,17 +461,21 @@ mod tests {
         pol.denied_uids.push(10404);
         pol.save_atomic(&sys, path).expect("save policy");
         let loaded = SuPromptPolicyFile::load_or_default(&sys, path);
-        assert_eq!(loaded.mode, PromptMode::Interactive);
+        assert_eq!(loaded.mode, PromptMode::StrictZeroTouch);
         assert_eq!(loaded.denied_uids, vec![10404]);
 
         let pkg_list = "\
 com.google.android.gms 10123 0 /data/user/0/com.google.android.gms
 de.ingdiba.bankingapp 10250 0 /data/user/0/de.ingdiba.bankingapp
+com.starfinanz.mobile.android.pushtan 10321 0 /data/user/0/com.starfinanz.mobile.android.pushtan
+fx.camdiab.camapsfx 10322 0 /data/user/0/fx.camdiab.camapsfx
 org.adaway 10309 0 /data/user/0/org.adaway
 ";
         let zt = loaded.resolve_zero_touch_uids(pkg_list);
         assert!(zt.contains(&10123));
         assert!(zt.contains(&10250));
+        assert!(zt.contains(&10321));
+        assert!(zt.contains(&10322));
         assert!(!zt.contains(&10309));
     }
 

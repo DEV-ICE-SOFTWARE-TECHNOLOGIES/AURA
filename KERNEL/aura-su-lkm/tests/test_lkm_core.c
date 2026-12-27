@@ -206,6 +206,23 @@ static void test_hooks_decisions(void)
 	assert(aura_su_hooks_should_expose_su_path(10251U, "/system/xbin/su", 200) == 1);
 	assert(aura_su_hooks_should_expose_su_path(10251U, "/sbin/su", 200) == 1);
 	assert(aura_su_hooks_should_expose_su_path(10251U, "/system/bin/sh", 200) == 0);
+
+	/* Stealth path hiding for unprivileged app UIDs (>= 10000) */
+	aura_su_stealth_set(AURA_SU_STEALTH_HIDE_MODULES);
+	assert(aura_su_hooks_should_hide_path(0U, "/sys/module/aura_su") == 0);
+	assert(aura_su_hooks_should_hide_path(2000U, "/data/adb/aura/bin/su") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/aura_su") == 1);
+	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/aura_su/parameters/pubkey_hex") == 1);
+	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/binder") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/aura_su_foo") == 0);
+	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/aura") == 1);
+	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/aura/bin/su") == 1);
+	assert(aura_su_hooks_should_hide_path(10320U, "/data/adb/other") == 0);
+	aura_su_stealth_set(0U);
+	assert(aura_su_hooks_should_hide_path(10320U, "/sys/module/aura_su") == 0);
+	aura_su_stealth_set(AURA_SU_STEALTH_MASK_CMDLINE |
+			    AURA_SU_STEALTH_HIDE_MODULES |
+			    AURA_SU_STEALTH_FILTER_MOUNTINFO);
 }
 
 static void test_interactive_prompts(void)
