@@ -314,10 +314,16 @@ pub fn execute_dry_run_flash(
     let pkmd = crate::pkmd::encode_pkmd(&key.public_key())?;
     let pkmd_sha256 = aura_pkg::sha256_hex(&pkmd);
 
-    // Anti-brick verified: write patched+signed pair to unlocked active slot.
-    sys.write_bytes(&ib_dev, &signed_ib)
+    // Zero-pad vbmeta to original partition length so no stale OEM trailing bytes remain.
+    let mut vb_to_write = signed_vb;
+    if vb_to_write.len() < stock_vb.len() {
+        vb_to_write.resize(stock_vb.len(), 0);
+    }
+
+    // Anti-brick verified: write patched+signed pair to unlocked active slot via fsynced write_at.
+    sys.write_at(&ib_dev, 0, &signed_ib)
         .map_err(|e| AvbError::Io(format!("write {}: {e}", ib_dev.display())))?;
-    sys.write_bytes(&vb_dev, &signed_vb)
+    sys.write_at(&vb_dev, 0, &vb_to_write)
         .map_err(|e| AvbError::Io(format!("write {}: {e}", vb_dev.display())))?;
     aura_su::write_file_atomic(sys, req.pkmd_path, &pkmd, 0o644)
         .map_err(|e| AvbError::Io(e.to_string()))?;
@@ -372,9 +378,9 @@ pub fn execute_dry_run_restore(
     }
 
     let base = Path::new(block_dir);
-    sys.write_bytes(&base.join(format!("init_boot{slot}")), &ib_bak)
+    sys.write_at(&base.join(format!("init_boot{slot}")), 0, &ib_bak)
         .map_err(|e| AvbError::Io(format!("restore init_boot{slot}: {e}")))?;
-    sys.write_bytes(&base.join(format!("vbmeta{slot}")), &vb_bak)
+    sys.write_at(&base.join(format!("vbmeta{slot}")), 0, &vb_bak)
         .map_err(|e| AvbError::Io(format!("restore vbmeta{slot}: {e}")))?;
 
     state.stage = VaultSetupStage::KeyReady;

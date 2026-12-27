@@ -226,6 +226,12 @@ impl VaultUiState {
         self.passphrase_visible = false;
         core::mem::take(&mut self.passphrase_input)
     }
+
+    pub fn clear_passphrase(&mut self) {
+        self.passphrase_input.clear();
+        self.passphrase_visible = false;
+        self.passphrase_focused = false;
+    }
 }
 
 #[cfg(test)]

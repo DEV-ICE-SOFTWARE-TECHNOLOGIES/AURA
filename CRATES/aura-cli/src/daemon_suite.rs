@@ -1113,20 +1113,32 @@ impl SuiteDaemonState {
         let key_bits = if bits == 2048 { 2048 } else { 4096 };
         let avb_key = match aura_avb::AvbKeyPair::generate_random(key_bits) {
             Ok(k) => k,
-            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] keygen avb RSA-{key_bits} failed: {e}");
+                return IpcResponse::err("CRYPTO", e.to_string(), false);
+            }
         };
         let ota_key = match aura_avb::AvbKeyPair::generate_random(key_bits.min(2048)) {
             Ok(k) => k,
-            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] keygen ota failed: {e}");
+                return IpcResponse::err("CRYPTO", e.to_string(), false);
+            }
         };
         let pkmd = match aura_avb::encode_pkmd(&avb_key.public_key()) {
             Ok(p) => p,
-            Err(e) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] encode_pkmd failed: {e}");
+                return IpcResponse::err("CRYPTO", e.to_string(), false);
+            }
         };
         let pkmd_sha256 = aura_pkg::sha256_hex(&pkmd);
         let (avb_der, ota_der) = match (avb_key.to_pkcs8_der(), ota_key.to_pkcs8_der()) {
             (Ok(a), Ok(o)) => (a, o),
-            (Err(e), _) | (_, Err(e)) => return IpcResponse::err("CRYPTO", e.to_string(), false),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("[aurad][vault] to_pkcs8_der failed: {e}");
+                return IpcResponse::err("CRYPTO", e.to_string(), false);
+            }
         };
         let b64 = base64::engine::general_purpose::STANDARD;
         let bundle = aura_avb::VaultKeyBundle {
@@ -1144,13 +1156,17 @@ impl SuiteDaemonState {
             aura_avb::VaultArgon2Params::default(),
         ) {
             Ok(e) => e,
-            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] encrypt_vault_bundle_random failed: {e}");
+                return IpcResponse::err("VAULT", e.to_string(), false);
+            }
         };
         if let Err(e) = aura_avb::save_vault_file_atomic(
             &aura_su::RealSys,
             Path::new(aura_avb::VAULT_KEYS_PATH),
             &enc,
         ) {
+            eprintln!("[aurad][vault] save vault-keys.enc failed: {e}");
             return IpcResponse::err("IO", e.to_string(), false);
         }
         if let Some(parent) = Path::new(aura_avb::VAULT_PKMD_PATH).parent() {
@@ -1162,6 +1178,7 @@ impl SuiteDaemonState {
             &pkmd,
             0o644,
         ) {
+            eprintln!("[aurad][vault] save avb_pkmd.bin failed: {e}");
             return IpcResponse::err("IO", e.to_string(), false);
         }
         let mut st =
@@ -1174,6 +1191,7 @@ impl SuiteDaemonState {
             Path::new(aura_avb::VAULT_STATE_PATH),
             &st,
         ) {
+            eprintln!("[aurad][vault] save vault-state.json failed: {e}");
             return IpcResponse::err("IO", e.to_string(), false);
         }
         IpcResponse::ok(serde_json::json!({
@@ -1188,7 +1206,8 @@ impl SuiteDaemonState {
         use base64::Engine;
         let enc = match std::fs::read(aura_avb::VAULT_KEYS_PATH) {
             Ok(b) => b,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[aurad][vault] dry-run missing vault-keys.enc: {e}");
                 return IpcResponse::err(
                     "NO_VAULT_KEY",
                     "No vault-keys.enc found — complete Step 1 first",
@@ -1199,20 +1218,30 @@ impl SuiteDaemonState {
         let pw = aura_su::ZeroizingSecret::from_string(passphrase.to_string());
         let bundle = match aura_avb::decrypt_vault_bundle(&enc, &pw) {
             Ok(b) => b,
-            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] dry-run decrypt_vault_bundle failed: {e}");
+                return IpcResponse::err("VAULT", e.to_string(), false);
+            }
         };
         let avb_der =
             match base64::engine::general_purpose::STANDARD.decode(&bundle.avb_pkcs8_der_b64) {
                 Ok(d) => aura_su::ZeroizingSecret::from_bytes(d),
-                Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+                Err(e) => {
+                    eprintln!("[aurad][vault] dry-run base64 decode failed: {e}");
+                    return IpcResponse::err("VAULT", e.to_string(), false);
+                }
             };
         let key = match aura_avb::AvbKeyPair::from_pkcs8_der(&avb_der) {
             Ok(k) => k,
-            Err(e) => return IpcResponse::err("VAULT", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] dry-run from_pkcs8_der failed: {e}");
+                return IpcResponse::err("VAULT", e.to_string(), false);
+            }
         };
         let init_bin = match std::fs::read("/data/adb/aura/bin/aura-init") {
             Ok(b) => b,
             Err(e) => {
+                eprintln!("[aurad][vault] dry-run missing aura-init: {e}");
                 return IpcResponse::err(
                     "MISSING_ASSET",
                     format!("missing /data/adb/aura/bin/aura-init: {e}"),
@@ -1233,6 +1262,7 @@ impl SuiteDaemonState {
         let lkm_path = match resolve_aura_su_lkm_path(&kmi) {
             Some(p) => p,
             None => {
+                eprintln!("[aurad][vault] dry-run missing aura_su.ko for {kmi}");
                 return IpcResponse::err(
                     "MISSING_ASSET",
                     format!(
@@ -1245,6 +1275,10 @@ impl SuiteDaemonState {
         let lkm_bin = match std::fs::read(&lkm_path) {
             Ok(b) => b,
             Err(e) => {
+                eprintln!(
+                    "[aurad][vault] dry-run read {} failed: {e}",
+                    lkm_path.display()
+                );
                 return IpcResponse::err(
                     "MISSING_ASSET",
                     format!("missing {}: {e}", lkm_path.display()),
@@ -1280,7 +1314,12 @@ impl SuiteDaemonState {
                 "state": st,
                 "detail": "Dry-run init_boot + vbmeta verified & flashed. Reboot unlocked to complete Step 3.",
             })),
-            Err(e) => IpcResponse::err("DRY_RUN_FAILED", e.to_string(), false),
+            Err(e) => {
+                eprintln!(
+                    "[aurad][vault] execute_dry_run_flash failed (slot={slot}, kmi={kmi}): {e}"
+                );
+                IpcResponse::err("DRY_RUN_FAILED", e.to_string(), false)
+            }
         }
     }
 
@@ -1301,7 +1340,10 @@ impl SuiteDaemonState {
                 "state": st,
                 "detail": "Stock init_boot + vbmeta backup SHA-256 verified & restored.",
             })),
-            Err(e) => IpcResponse::err("RESTORE_FAILED", e.to_string(), false),
+            Err(e) => {
+                eprintln!("[aurad][vault] execute_dry_run_restore failed: {e}");
+                IpcResponse::err("RESTORE_FAILED", e.to_string(), false)
+            }
         }
     }
 

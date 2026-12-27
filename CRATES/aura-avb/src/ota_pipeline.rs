@@ -234,9 +234,13 @@ pub fn resign_inactive_slot_for_ota(
         resign_inactive_slot_images(&stock_ib, &stock_vb, &inactive_slot, key, &patch_req)?;
 
     let wrote_partitions = if !req.dry_run && verification.passed {
-        sys.write_bytes(&ib_path, &signed_ib)
+        let mut vb_to_write = signed_vb;
+        if vb_to_write.len() < stock_vb.len() {
+            vb_to_write.resize(stock_vb.len(), 0);
+        }
+        sys.write_at(&ib_path, 0, &signed_ib)
             .map_err(|e| AvbError::Io(format!("write {}: {e}", ib_path.display())))?;
-        sys.write_bytes(&vb_path, &signed_vb)
+        sys.write_at(&vb_path, 0, &vb_to_write)
             .map_err(|e| AvbError::Io(format!("write {}: {e}", vb_path.display())))?;
         true
     } else {

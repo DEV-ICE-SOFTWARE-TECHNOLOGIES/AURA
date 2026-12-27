@@ -24,7 +24,7 @@ use crate::renderer::{
 use crate::settings::BadgeTone;
 use crate::theme::{Palette, Rgba, ibm};
 use crate::tune_ui::TuneProfileUi;
-use crate::typography::{FontFace, measure_text, truncate_to_width};
+use crate::typography::{FontFace, measure_text, truncate_to_width, wrap_lines};
 
 /// Draws the crisp IBM Carbon 3-tab sub-bar inside `NavTab::Root` (`Controls | Grants | AURA Tune`).
 #[allow(clippy::too_many_arguments)]
@@ -1098,19 +1098,45 @@ pub(crate) fn render_root_vault(
     if let Some(msg) = &app.status_banner
         && ss_alpha > 0.01
     {
-        y = draw_inline_notice(
-            dl,
-            x0,
-            y,
-            cw,
+        let lower = msg.to_ascii_lowercase();
+        let is_err = lower.contains("failed")
+            || lower.contains("fehlgeschlagen")
+            || lower.contains("error")
+            || lower.contains("fehler");
+        let accent = if is_err {
+            pal.support_error
+        } else {
+            pal.link_primary
+        };
+        let fs = (12.0 * dp).round();
+        let wrapped = wrap_lines(
             msg,
-            pal.link_primary,
-            pal,
-            alpha_scale(card_bg, ss_alpha),
-            dp,
-            clip,
+            fs,
+            FontFace::PlexSansRegular,
+            (cw - 28.0 * dp).max(40.0),
+            Some(4),
         );
-        y += 8.0 * dp;
+        let line_count = wrapped.len().clamp(1, 4) as f32;
+        let h = ((20.0 * dp) + line_count * (fs * 1.38))
+            .max(46.0 * dp)
+            .round();
+        let r = Rect::new(x0, y, cw, h);
+        if is_visible(r, clip) {
+            dl.fill_rect(r, alpha_scale(card_bg, ss_alpha));
+            dl.fill_rect(Rect::new(r.x, r.y, (3.0 * dp).round(), r.h), accent);
+            draw_text_wrapped_dl(
+                dl,
+                msg,
+                r.x + 14.0 * dp,
+                r.y + 10.0 * dp,
+                r.w - 28.0 * dp,
+                FontFace::PlexSansRegular,
+                fs,
+                pal.text_primary,
+                Some(4),
+            );
+        }
+        y += h + 8.0 * dp;
     }
 
     // 5-Step Wizard Progress Strip (IBM Carbon v11 tabs, 0px corners)

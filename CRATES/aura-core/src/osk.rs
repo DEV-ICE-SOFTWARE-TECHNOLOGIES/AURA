@@ -732,13 +732,28 @@ mod tests {
         assert!(!app.vault_ui.passphrase_focused);
         assert_eq!(app.vault_ui.passphrase_input, "Ab1");
 
-        // Generate key takes passphrase and resets visibility to masked.
+        // Generate key returns passphrase, hides visibility, and keeps it masked for Step 2.
         assert_eq!(
             tap_action(&mut app, UiAction::VaultGenerateKey),
             FrameOutcome::VaultGenerateKey("Ab1".to_string())
         );
-        assert!(app.vault_ui.passphrase_input.is_empty());
+        assert_eq!(app.vault_ui.passphrase_input, "Ab1");
         assert!(!app.vault_ui.passphrase_visible);
+
+        // Navigating away from Root clears the passphrase from UI memory.
+        app.switch_tab(NavTab::Overview);
+        assert!(app.vault_ui.passphrase_input.is_empty());
+
+        // Empty dry-run flash opens OSK instead of sending an empty passphrase.
+        app.switch_tab(NavTab::Root);
+        app.root_subtab = RootSubtab::Vault;
+        app.vault_ui.wizard_step = crate::vault_ui::VaultWizardStep::Step2DryRun;
+        assert_eq!(
+            tap_action(&mut app, UiAction::VaultDryRunFlash),
+            FrameOutcome::Redraw
+        );
+        assert!(app.osk.open);
+        assert_eq!(app.osk.target, Some(OskTarget::VaultPassphrase));
     }
 
     #[test]

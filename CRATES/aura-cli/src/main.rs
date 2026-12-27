@@ -1963,10 +1963,12 @@ mod live_linux {
                         dirty = true;
                     }
                     FrameOutcome::VaultGenerateKey(passphrase) => {
-                        match IpcClient::default().send(IpcRequest::VaultGenerateKey {
-                            passphrase,
-                            bits: 4096,
-                        }) {
+                        match IpcClient::default()
+                            .with_timeout(std::time::Duration::from_secs(90))
+                            .send(IpcRequest::VaultGenerateKey {
+                                passphrase,
+                                bits: 4096,
+                            }) {
                             Ok(IpcResponse::Ok { data }) => {
                                 apply_vault_json_into_app(&mut app, &data);
                                 app.status_banner = data
@@ -1985,9 +1987,12 @@ mod live_linux {
                         dirty = true;
                     }
                     FrameOutcome::VaultDryRunFlash(passphrase) => {
-                        match IpcClient::default().send(IpcRequest::VaultDryRunFlash { passphrase })
+                        match IpcClient::default()
+                            .with_timeout(std::time::Duration::from_secs(90))
+                            .send(IpcRequest::VaultDryRunFlash { passphrase })
                         {
                             Ok(IpcResponse::Ok { data }) => {
+                                app.vault_ui.clear_passphrase();
                                 apply_vault_json_into_app(&mut app, &data);
                                 app.status_banner = data
                                     .get("detail")
@@ -2005,7 +2010,10 @@ mod live_linux {
                         dirty = true;
                     }
                     FrameOutcome::VaultDryRunRestore => {
-                        match IpcClient::default().send(IpcRequest::VaultDryRunRestore) {
+                        match IpcClient::default()
+                            .with_timeout(std::time::Duration::from_secs(90))
+                            .send(IpcRequest::VaultDryRunRestore)
+                        {
                             Ok(IpcResponse::Ok { data }) => {
                                 apply_vault_json_into_app(&mut app, &data);
                                 app.status_banner = data

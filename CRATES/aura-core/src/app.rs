@@ -1615,6 +1615,9 @@ impl AuraApp {
         if self.osk.open {
             self.close_osk();
         }
+        if self.active_tab == NavTab::Root {
+            self.vault_ui.clear_passphrase();
+        }
         let forward = tab.index() >= self.active_tab.index();
         self.tab_direction = if forward { 1.0 } else { -1.0 };
         self.active_tab = tab;
@@ -3174,6 +3177,9 @@ impl AuraApp {
                     if self.osk.open {
                         self.close_osk();
                     }
+                    if self.root_subtab == RootSubtab::Vault {
+                        self.vault_ui.clear_passphrase();
+                    }
                     let dir = if sub.index() >= self.root_subtab.index() {
                         1.0
                     } else {
@@ -3354,14 +3360,46 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::VaultGenerateKey => {
+                if self.vault_ui.passphrase_input.trim().is_empty() {
+                    let instant = self.nav_animation == NavAnimationMode::Instant;
+                    self.vault_ui.passphrase_focused = true;
+                    self.osk.open_for(OskTarget::VaultPassphrase, instant);
+                    self.status_banner = Some(
+                        if self.language == Language::De {
+                            "Bitte zuerst eine Vault-Passphrase eingeben."
+                        } else {
+                            "Enter a Vault passphrase first."
+                        }
+                        .into(),
+                    );
+                    self.emit_sound(SoundCue::TouchPluck);
+                    return FrameOutcome::Redraw;
+                }
                 self.close_osk();
-                let pw = self.vault_ui.take_passphrase();
+                self.vault_ui.passphrase_visible = false;
+                let pw = self.vault_ui.passphrase_input.clone();
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::VaultGenerateKey(pw)
             }
             UiAction::VaultDryRunFlash => {
+                if self.vault_ui.passphrase_input.trim().is_empty() {
+                    let instant = self.nav_animation == NavAnimationMode::Instant;
+                    self.vault_ui.passphrase_focused = true;
+                    self.osk.open_for(OskTarget::VaultPassphrase, instant);
+                    self.status_banner = Some(
+                        if self.language == Language::De {
+                            "Bitte Vault-Passphrase eingeben, um vault-keys.enc zu entschlüsseln."
+                        } else {
+                            "Enter your Vault passphrase to unlock vault-keys.enc."
+                        }
+                        .into(),
+                    );
+                    self.emit_sound(SoundCue::TouchPluck);
+                    return FrameOutcome::Redraw;
+                }
                 self.close_osk();
-                let pw = self.vault_ui.take_passphrase();
+                self.vault_ui.passphrase_visible = false;
+                let pw = self.vault_ui.passphrase_input.clone();
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::VaultDryRunFlash(pw)
             }
