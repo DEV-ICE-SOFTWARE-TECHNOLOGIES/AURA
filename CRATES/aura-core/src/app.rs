@@ -24,6 +24,7 @@ use crate::motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween};
 use crate::nav::{NavAnimationMode, NavGroup, NavTransitionEngine, SideNavState};
 use crate::onboarding::{OnboardingState, WorkspaceProfile};
 use crate::options::AuraOptions;
+use crate::osk::{OskKey, OskState, OskTarget};
 use crate::registry::{
     HubProject, StarterCatalogItem, default_hub_projects, default_starter_catalog,
 };
@@ -252,12 +253,17 @@ pub enum UiAction {
     VaultRunPrelockCheck,
     VaultSelectStep(u8),
     VaultTogglePassphraseFocus,
+    VaultTogglePassphraseReveal,
     VaultGenerateKey,
     VaultDryRunFlash,
     VaultDryRunRestore,
     VaultRebootUnlocked,
     VaultRefreshState,
     VaultReimportKey,
+    PaletteOpenOsk,
+    OskKey(OskKey),
+    OskDismiss,
+    OskNoop,
     TuneCycleAppProfile(String),
     TuneRefresh,
     SetBackupUiMode(BackupUiMode),
@@ -561,6 +567,8 @@ pub struct AuraApp {
     pub onboarding: OnboardingState,
     /// Global IBM Carbon Command Palette (`⌘K`) overlay state.
     pub command_palette: CommandPaletteState,
+    /// Built-in Pure-Rust IBM Carbon v11 On-Screen Keyboard (Vault, Command Palette, Terminal).
+    pub osk: OskState,
     /// IBM Carbon Accordion expand/collapse state for Installer tab sections.
     pub installer_local_expanded: bool,
     pub installer_hub_expanded: bool,
@@ -768,6 +776,7 @@ impl AuraApp {
             hub_synced_online: false,
             onboarding: OnboardingState::default(),
             command_palette: CommandPaletteState::default(),
+            osk: OskState::default(),
             installer_local_expanded: true,
             installer_hub_expanded: false,
             installer_templates_expanded: false,
@@ -1479,6 +1488,7 @@ impl AuraApp {
         changed |= self.exit_confirm_anim.advance(dt);
         changed |= self.su_manager_modal_anim.advance(dt);
         changed |= self.root_confirm_anim.advance(dt);
+        changed |= self.osk.anim.advance(dt);
         changed |= self.kinetic.tick(dt, self.screensaver_choreo.value());
 
         if let Some(inst) = &mut self.installer {
@@ -1591,9 +1601,19 @@ impl AuraApp {
         changed
     }
 
+    fn close_osk(&mut self) {
+        let instant = self.nav_animation == NavAnimationMode::Instant;
+        self.osk.close(instant);
+        self.vault_ui.passphrase_focused = false;
+        self.terminal_ui.ime_open = false;
+    }
+
     pub fn switch_tab(&mut self, tab: NavTab) {
         if self.active_tab == tab {
             return;
+        }
+        if self.osk.open {
+            self.close_osk();
         }
         let forward = tab.index() >= self.active_tab.index();
         self.tab_direction = if forward { 1.0 } else { -1.0 };
@@ -1803,6 +1823,10 @@ impl AuraApp {
                 self.onboarding.anim = Tween::settled(0.0);
                 self.onboarding.active = false;
                 self.command_palette.toggle();
+                if !self.command_palette.open && self.osk.target == Some(OskTarget::CommandPalette)
+                {
+                    self.close_osk();
+                }
                 self.emit_sound(if self.command_palette.open {
                     SoundCue::NavForward
                 } else {
@@ -2070,6 +2094,11 @@ impl AuraApp {
                 {
                     return FrameOutcome::Idle;
                 }
+                if self.osk.is_visible()
+                    && crate::osk::osk_panel_rect(self.metrics).contains(sx as f32, sy as f32)
+                {
+                    return FrameOutcome::Idle;
+                }
                 if self.sidenav.edge_swiping {
                     if self
                         .sidenav
@@ -2136,6 +2165,10 @@ impl AuraApp {
             InputEvent::KeyPress(KeyCode::Back) => {
                 if self.exit_confirm_open {
                     self.cancel_exit_modal();
+                    FrameOutcome::Redraw
+                } else if self.osk.open {
+                    self.close_osk();
+                    self.emit_sound(SoundCue::NavBack);
                     FrameOutcome::Redraw
                 } else if self.command_palette.open {
                     self.command_palette.close_palette();
@@ -3058,6 +3091,10 @@ impl AuraApp {
                     return FrameOutcome::Idle;
                 }
                 self.command_palette.toggle();
+                if !self.command_palette.open && self.osk.target == Some(OskTarget::CommandPalette)
+                {
+                    self.close_osk();
+                }
                 self.emit_sound(if self.command_palette.open {
                     SoundCue::NavForward
                 } else {
@@ -3066,9 +3103,21 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::CloseCommandPalette => {
+                if self.osk.target == Some(OskTarget::CommandPalette) {
+                    self.close_osk();
+                }
                 self.command_palette.close_palette();
                 self.emit_sound(SoundCue::NavBack);
                 FrameOutcome::Redraw
+            }
+            UiAction::PaletteOpenOsk => {
+                if self.command_palette.open {
+                    let instant = self.nav_animation == NavAnimationMode::Instant;
+                    self.osk.open_for(OskTarget::CommandPalette, instant);
+                    self.emit_sound(SoundCue::TouchPluck);
+                    return FrameOutcome::Redraw;
+                }
+                FrameOutcome::Idle
             }
             UiAction::PaletteSetQuery(q) => {
                 self.command_palette.set_query(q);
@@ -3122,6 +3171,9 @@ impl AuraApp {
             UiAction::SetRootSubtab(sub) => {
                 let changed = self.root_subtab != sub;
                 if changed {
+                    if self.osk.open {
+                        self.close_osk();
+                    }
                     let dir = if sub.index() >= self.root_subtab.index() {
                         1.0
                     } else {
@@ -3282,26 +3334,154 @@ impl AuraApp {
                 FrameOutcome::VaultPrelockCheck
             }
             UiAction::VaultSelectStep(idx) => {
+                if self.osk.open {
+                    self.close_osk();
+                }
                 self.vault_ui.select_step(idx);
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::Redraw
             }
             UiAction::VaultTogglePassphraseFocus => {
-                self.vault_ui.passphrase_focused = !self.vault_ui.passphrase_focused;
+                let instant = self.nav_animation == NavAnimationMode::Instant;
+                self.vault_ui.passphrase_focused = true;
+                self.osk.open_for(OskTarget::VaultPassphrase, instant);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::VaultTogglePassphraseReveal => {
+                self.vault_ui.passphrase_visible = !self.vault_ui.passphrase_visible;
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::Redraw
             }
             UiAction::VaultGenerateKey => {
+                self.close_osk();
                 let pw = self.vault_ui.take_passphrase();
-                self.vault_ui.passphrase_focused = false;
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::VaultGenerateKey(pw)
             }
             UiAction::VaultDryRunFlash => {
+                self.close_osk();
                 let pw = self.vault_ui.take_passphrase();
-                self.vault_ui.passphrase_focused = false;
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::VaultDryRunFlash(pw)
+            }
+            UiAction::OskDismiss => {
+                self.close_osk();
+                self.emit_sound(SoundCue::NavBack);
+                FrameOutcome::Redraw
+            }
+            UiAction::OskNoop => FrameOutcome::Idle,
+            UiAction::OskKey(key) => {
+                let Some(target) = self.osk.target else {
+                    return FrameOutcome::Idle;
+                };
+                match key {
+                    OskKey::Shift => {
+                        self.osk.toggle_shift();
+                        self.emit_sound(SoundCue::TouchPluck);
+                        FrameOutcome::Redraw
+                    }
+                    OskKey::SwitchLayer(layer) => {
+                        self.osk.set_layer(layer);
+                        self.emit_sound(SoundCue::TouchPluck);
+                        FrameOutcome::Redraw
+                    }
+                    OskKey::Dismiss => {
+                        self.close_osk();
+                        self.emit_sound(SoundCue::NavBack);
+                        FrameOutcome::Redraw
+                    }
+                    OskKey::Char(raw) => {
+                        let ch = self.osk.resolve_char(raw);
+                        self.emit_sound(SoundCue::TouchPluck);
+                        match target {
+                            OskTarget::VaultPassphrase => {
+                                self.vault_ui.push_passphrase_char(ch);
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::CommandPalette => {
+                                self.command_palette.push_char(ch);
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::Terminal => {
+                                let mut buf = [0u8; 4];
+                                let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                                let data = self.terminal_ui.apply_modifiers(bytes);
+                                FrameOutcome::TermWrite {
+                                    session_id: self.terminal_ui.session_id.clone(),
+                                    data,
+                                }
+                            }
+                        }
+                    }
+                    OskKey::Space => {
+                        let ch = self.osk.resolve_char(' ');
+                        self.emit_sound(SoundCue::TouchPluck);
+                        match target {
+                            OskTarget::VaultPassphrase => {
+                                self.vault_ui.push_passphrase_char(ch);
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::CommandPalette => {
+                                self.command_palette.push_char(ch);
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::Terminal => {
+                                let data = self.terminal_ui.apply_modifiers(b" ");
+                                FrameOutcome::TermWrite {
+                                    session_id: self.terminal_ui.session_id.clone(),
+                                    data,
+                                }
+                            }
+                        }
+                    }
+                    OskKey::Backspace => {
+                        self.emit_sound(SoundCue::TouchPluck);
+                        match target {
+                            OskTarget::VaultPassphrase => {
+                                self.vault_ui.pop_passphrase_char();
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::CommandPalette => {
+                                self.command_palette.pop_char();
+                                FrameOutcome::Redraw
+                            }
+                            OskTarget::Terminal => FrameOutcome::TermWrite {
+                                session_id: self.terminal_ui.session_id.clone(),
+                                data: vec![0x7f],
+                            },
+                        }
+                    }
+                    OskKey::Enter => match target {
+                        OskTarget::VaultPassphrase => {
+                            self.close_osk();
+                            self.emit_sound(SoundCue::ActionConfirm);
+                            FrameOutcome::Redraw
+                        }
+                        OskTarget::CommandPalette => {
+                            self.close_osk();
+                            if self.command_palette.open {
+                                let results = search_commands(self, &self.command_palette.query);
+                                let idx = self
+                                    .command_palette
+                                    .selected_index
+                                    .min(results.len().saturating_sub(1));
+                                if let Some(item) = results.into_iter().nth(idx) {
+                                    return self.execute_palette_action(item.action);
+                                }
+                                self.command_palette.close_palette();
+                            }
+                            FrameOutcome::Redraw
+                        }
+                        OskTarget::Terminal => {
+                            self.emit_sound(SoundCue::TouchPluck);
+                            FrameOutcome::TermWrite {
+                                session_id: self.terminal_ui.session_id.clone(),
+                                data: vec![b'\r'],
+                            }
+                        }
+                    },
+                }
             }
             UiAction::VaultDryRunRestore => {
                 self.emit_sound(SoundCue::ActionConfirm);
@@ -3672,7 +3852,13 @@ impl AuraApp {
                 FrameOutcome::Redraw
             }
             UiAction::TermToggleIme => {
+                let instant = self.nav_animation == NavAnimationMode::Instant;
                 self.terminal_ui.ime_open = !self.terminal_ui.ime_open;
+                if self.terminal_ui.ime_open {
+                    self.osk.open_for(OskTarget::Terminal, instant);
+                } else {
+                    self.osk.close(instant);
+                }
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::TermToggleIme(self.terminal_ui.ime_open)
             }

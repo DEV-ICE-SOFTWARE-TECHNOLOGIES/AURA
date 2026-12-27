@@ -1315,11 +1315,23 @@ pub(crate) fn render_root_vault(
                         ss_alpha,
                     ),
                 );
-                let masked = if vt.passphrase_input.is_empty() {
+                let has_pw = !vt.passphrase_input.is_empty();
+                let text_max_w = if has_pw {
+                    (br.w - 84.0 * dp).max(40.0)
+                } else {
+                    (br.w - 24.0 * dp).max(40.0)
+                };
+                let display_pw = if !has_pw {
                     if is_de {
                         "Vault-Passphrase (tippen zum Eingeben)".to_string()
                     } else {
                         "Vault passphrase (tap to type)".to_string()
+                    }
+                } else if vt.passphrase_visible {
+                    if vt.passphrase_focused {
+                        format!("{}_", vt.passphrase_input)
+                    } else {
+                        vt.passphrase_input.clone()
                     }
                 } else {
                     let dots: String =
@@ -1331,13 +1343,18 @@ pub(crate) fn render_root_vault(
                     }
                 };
                 dl.draw_text(
-                    &masked,
+                    &truncate_to_width(
+                        &display_pw,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        text_max_w,
+                    ),
                     br.x + 12.0 * dp,
                     br.y + ((box_h - 11.5 * dp) * 0.5).round(),
                     FontFace::PlexMonoRegular,
                     (11.0 * dp).round(),
                     alpha_scale(
-                        if vt.passphrase_input.is_empty() {
+                        if !has_pw {
                             pal.text_helper
                         } else {
                             pal.text_primary
@@ -1345,7 +1362,48 @@ pub(crate) fn render_root_vault(
                         ss_alpha,
                     ),
                 );
-                hits.push((br, UiAction::VaultTogglePassphraseFocus));
+                if has_pw {
+                    let toggle_w = (56.0 * dp).round();
+                    let toggle_r = Rect::new(
+                        br.x + br.w - toggle_w - 6.0 * dp,
+                        br.y + ((box_h - (24.0 * dp).round()) * 0.5).round(),
+                        toggle_w,
+                        (24.0 * dp).round(),
+                    );
+                    let focus_r =
+                        Rect::new(br.x, br.y, (br.w - toggle_w - 10.0 * dp).max(40.0), br.h);
+                    hits.push((focus_r, UiAction::VaultTogglePassphraseFocus));
+                    let lbl = if vt.passphrase_visible {
+                        "HIDE"
+                    } else {
+                        "SHOW"
+                    };
+                    draw_carbon_tag(
+                        dl,
+                        toggle_r,
+                        lbl,
+                        alpha_scale(
+                            if vt.passphrase_visible {
+                                pal.interactive
+                            } else {
+                                pal.layer_02
+                            },
+                            ss_alpha,
+                        ),
+                        alpha_scale(
+                            if vt.passphrase_visible {
+                                ibm::WHITE
+                            } else {
+                                pal.text_primary
+                            },
+                            ss_alpha,
+                        ),
+                        dp,
+                    );
+                    hits.push((toggle_r, UiAction::VaultTogglePassphraseReveal));
+                } else {
+                    hits.push((br, UiAction::VaultTogglePassphraseFocus));
+                }
             }
             yy + box_h + 8.0 * dp
         };

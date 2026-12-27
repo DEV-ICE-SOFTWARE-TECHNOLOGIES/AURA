@@ -28,6 +28,7 @@ pub mod motion;
 pub mod nav;
 pub mod onboarding;
 pub mod options;
+pub mod osk;
 pub mod registry;
 pub mod renderer;
 pub mod renderer_root_su;
@@ -105,6 +106,7 @@ pub use motion::{IbmCurve, KineticScroll, SplashState, TouchPulse, Tween, stagge
 pub use nav::{NavAnimationMode, NavGroup, NavTransitionEngine, SideNavState, TransitionFrame};
 pub use onboarding::{OnboardingPreferences, OnboardingState, OnboardingStep, WorkspaceProfile};
 pub use options::{AURA_OPTIONS_SCHEMA_VERSION, AuraOptions};
+pub use osk::{OskKey, OskLayer, OskShift, OskState, OskTarget, osk_panel_rect};
 pub use registry::{
     EMBEDDED_REGISTRY_TSV, EMBEDDED_STARTER_CATALOG_JSON, HubProject, ONLINE_HUB_TSV_URL,
     StarterCatalogItem, default_hub_projects, default_starter_catalog,

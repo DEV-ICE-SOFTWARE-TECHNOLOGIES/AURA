@@ -122,6 +122,8 @@ pub struct VaultUiState {
     pub passphrase_input: String,
     #[serde(skip)]
     pub passphrase_focused: bool,
+    #[serde(skip)]
+    pub passphrase_visible: bool,
     #[serde(default)]
     pub last_notice: Option<String>,
 }
@@ -160,6 +162,7 @@ impl Default for VaultUiState {
             active_slot: String::new(),
             passphrase_input: String::new(),
             passphrase_focused: false,
+            passphrase_visible: false,
             last_notice: None,
         }
     }
@@ -220,6 +223,7 @@ impl VaultUiState {
     }
 
     pub fn take_passphrase(&mut self) -> String {
+        self.passphrase_visible = false;
         core::mem::take(&mut self.passphrase_input)
     }
 }

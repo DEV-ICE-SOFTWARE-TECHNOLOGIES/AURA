@@ -207,7 +207,12 @@ pub fn render_shell_to_display_list(
             };
             dl.reset_transform();
             dl.pop_clip();
-            max_scroll = (content_total_h - m.content_viewport.h).max(0.0);
+            let osk_h = if app.osk.is_visible() {
+                crate::osk::osk_panel_rect(m).h * app.osk.anim.value().clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            max_scroll = (content_total_h + osk_h - m.content_viewport.h).max(0.0);
 
             // 1b. Expressive NavTransitionEngine visual accents (KineticFlight / CarbonPulse / DeckSwing)
             if tf.active && ss < 0.25 {
@@ -480,6 +485,11 @@ pub fn render_shell_to_display_list(
     // 7e. Post-OTA Restart / Reboot / Recovery Confirmation Modal
     if app.post_ota_modal_anim.value() > 0.01 {
         render_post_ota_modal(dl, app, pal, &mut hits);
+    }
+
+    // 7f. Built-in IBM Carbon v11 On-Screen Keyboard (Vault, Command Palette, Terminal)
+    if app.osk.is_visible() {
+        crate::osk::render_osk_overlay(dl, app, pal, &mut hits);
     }
 
     // 8. IBM Carbon Live Volume HUD overlay (appears smoothly on Volume Up/Down in Android & Recovery)
@@ -5743,6 +5753,7 @@ fn render_terminal(
     let term_h = (252.0 * dp).round();
     let term_rect = Rect::new(x0, y, cw, term_h);
     if ss_alpha > 0.01 && is_visible(term_rect, clip) {
+        hits.push((clip_rect(term_rect, clip), UiAction::TermToggleIme));
         dl.fill_rect(term_rect, alpha_scale(ibm::GRAY_100, ss_alpha));
         dl.stroke_rect(term_rect, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
         if tui.grid_rows.is_empty() {
@@ -14474,6 +14485,15 @@ fn render_command_palette_modal(
         (10.5 * dp).round(),
         alpha_scale(pal.text_secondary, t),
     );
+    hits.push((
+        Rect::new(
+            search_r.x,
+            search_r.y,
+            (search_r.w - 64.0 * dp).max(40.0),
+            search_r.h,
+        ),
+        UiAction::PaletteOpenOsk,
+    ));
     hits.push((close_r, UiAction::CloseCommandPalette));
 
     // Quick-filter 1-tap chips
