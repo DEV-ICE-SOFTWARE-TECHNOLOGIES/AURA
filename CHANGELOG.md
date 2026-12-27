@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261254] — 2026-12-27
+
+### Changes
+- feat(su,vault): harden atomic setup staging, self-contained init_boot budget/bootstrap, AvbFooterStrategy, and AuraVault FRP guard (`5437228`)
+
+---
+
 ## [V261253] — 2026-12-27
 
 ### Changes
