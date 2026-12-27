@@ -20,6 +20,7 @@ pub mod linux_evdev;
 pub mod linux_haptics;
 #[cfg(target_os = "linux")]
 pub mod linux_recovery;
+pub mod render_simd;
 pub mod rescue_stream;
 pub mod rotation;
 pub mod screenshot;

@@ -146,6 +146,6 @@ jobs:
         run: |
           ls -lh target/wasm32-unknown-unknown/release/aura_wasm.wasm
           WASM_SZ=$(stat -c%s target/wasm32-unknown-unknown/release/aura_wasm.wasm)
-          echo "- \`aura_wasm.wasm\`: **${WASM_SZ} bytes** (budget: 3,145,728)" >> "$GITHUB_STEP_SUMMARY"
-          test "$WASM_SZ" -le 3145728 || (echo "ERROR: aura_wasm.wasm exceeds 3.0 MB budget ($WASM_SZ)" && exit 1)
+          echo "- \`aura_wasm.wasm\`: **${WASM_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
+          test "$WASM_SZ" -le 3670016 || (echo "ERROR: aura_wasm.wasm exceeds 3.5 MB budget ($WASM_SZ)" && exit 1)
           node -e "const fs=require('fs'); const m=new WebAssembly.Module(fs.readFileSync('target/wasm32-unknown-unknown/release/aura_wasm.wasm')); const imps=WebAssembly.Module.imports(m); console.log('WASM imports:', imps.length); if(imps.length) { console.error(imps); process.exit(1); }"

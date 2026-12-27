@@ -9,6 +9,7 @@ pub mod blackbox;
 pub mod capability;
 pub mod cloud_backup;
 pub mod command_palette;
+pub mod damage;
 pub mod desk_instrument;
 pub mod display_list;
 pub mod dna;
@@ -60,6 +61,9 @@ pub use cloud_backup::{
 pub use command_palette::{
     CommandPaletteState, PaletteAction, PaletteItem, QUICK_FILTER_CHIPS, build_command_catalog,
     fuzzy_score, search_commands,
+};
+pub use damage::{
+    DEFAULT_TILE_SIZE, DamageRect, DamageTracker, FrameBudgetTelemetry, TRIPLE_BUFFER_HISTORY,
 };
 pub use desk_instrument::{
     DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_RING_CAPACITY, DeskInstrumentState, DeskLayout, DeskSample,

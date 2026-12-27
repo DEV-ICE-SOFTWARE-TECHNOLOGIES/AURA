@@ -21,9 +21,9 @@ pub use liblp::{
     LP_METADATA_GEOMETRY_SIZE, LP_METADATA_HEADER_MAGIC, LP_METADATA_MAJOR_VERSION,
     LP_PARTITION_ATTR_DISABLED, LP_PARTITION_ATTR_READONLY, LP_PARTITION_ATTR_SLOT_SUFFIXED,
     LP_PARTITION_ATTR_UPDATED, LP_SECTOR_SIZE, LP_TARGET_TYPE_LINEAR, LP_TARGET_TYPE_ZERO,
-    LpBlockDevice, LpExtent, LpGeometry, LpPartition, LpPartitionGroup, SuperMetadata,
-    build_synthetic_super_metadata, compute_asymmetric_slot_layout, parse_metadata_slot,
-    parse_super_metadata,
+    LpBlockDevice, LpExtent, LpGeometry, LpPartition, LpPartitionGroup, SlotClonePlan,
+    SuperMetadata, build_synthetic_super_metadata, clone_slot_metadata,
+    compute_asymmetric_slot_layout, parse_metadata_slot, parse_super_metadata, plan_slot_clone,
 };
 pub use preflight::{
     LogicalFsKind, LogicalPartitionReport, SuperPreflightReport, WorkspaceSpace,
@@ -55,6 +55,17 @@ mod tests {
             Some(1536 * 1024 * 1024)
         );
         assert!(parsed.partitions[0].is_readonly());
+
+        // Slot clone plans and clones missing `_b` partitions (e.g. `product_b`, `system_ext_b`).
+        let mut cloned_meta = meta.clone();
+        let plan = clone_slot_metadata(&mut cloned_meta, "_a", "_b").expect("slot clone");
+        assert_eq!(plan.source_slot, "_a");
+        assert_eq!(plan.target_slot, "_b");
+        assert!(cloned_meta.partition_size_bytes("product_b").is_some());
+        assert!(cloned_meta.partition_size_bytes("system_ext_b").is_some());
+        let reparsed = parse_super_metadata(&cloned_meta.serialize_super_image().unwrap(), 0)
+            .expect("reparse cloned super");
+        assert!(reparsed.partition_size_bytes("product_b").is_some());
 
         // Tamper a byte in the metadata header -> checksum mismatch.
         let mut tampered = img.clone();

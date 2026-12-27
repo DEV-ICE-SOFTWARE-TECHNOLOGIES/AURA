@@ -13,14 +13,17 @@ use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aura_core::{Rotation, SoundCue};
+use aura_core::{
+    DEFAULT_TILE_SIZE, DamageRect, DamageTracker, FrameBudgetTelemetry, Rotation, SoundCue,
+};
 use tiny_skia::Pixmap;
 
 use crate::aera_audio::AeraAudioClient;
 use crate::linux_alsa::DirectAlsaAudio;
 use crate::linux_recovery::detect_runtime_mode;
+use crate::render_simd::TileScheduler;
 use crate::rotation::{blit_rotated_rgba_strided, logical_dimensions};
 use crate::telemetry::detect_media_volume_steps;
 use crate::{DisplayBackend, PlatformError, RuntimeMode};
@@ -77,6 +80,7 @@ const DRM_MODE_CONNECTOR_WRITEBACK: u32 = 18;
 const DRM_MODE_OBJECT_CRTC: u32 = 0xcccc_cccc;
 const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xc0c0_c0c0;
 const DRM_MODE_OBJECT_PLANE: u32 = 0xeeee_eeee;
+const DRM_MODE_ATOMIC_NONBLOCK: u32 = 0x0200;
 const DRM_MODE_ATOMIC_ALLOW_MODESET: u32 = 0x0400;
 
 const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
@@ -743,9 +747,14 @@ struct DrmKmsBackend {
     height: u32,
     refresh_hz: u32,
     swap_rb: bool,
-    buffers: [DumbBuffer; 2],
+    buffers: Vec<DumbBuffer>,
+    buffer_ages: Vec<u8>,
     front_idx: usize,
     atomic: Option<AtomicProps>,
+    supports_plane_scaling: bool,
+    damage_tracker: DamageTracker,
+    tile_scheduler: TileScheduler,
+    budget_telemetry: FrameBudgetTelemetry,
     saved_fb_id: u32,
     saved_planes: Vec<SavedPlaneState>,
     handoff: Option<DrmMasterHandoff>,
@@ -934,20 +943,9 @@ impl DrmKmsBackend {
             None
         };
 
-        // Otherwise select preferred mode (if multiple modes share preferred resolution, pick highest refresh!)
-        let mode = active_mode.unwrap_or_else(|| {
-            let pref = chosen_modes
-                .iter()
-                .copied()
-                .find(|m| (m.type_ & DRM_MODE_TYPE_PREFERRED) != 0)
-                .unwrap_or(chosen_modes[0]);
-            chosen_modes
-                .iter()
-                .copied()
-                .filter(|m| m.hdisplay == pref.hdisplay && m.vdisplay == pref.vdisplay)
-                .max_by_key(|m| m.vrefresh)
-                .unwrap_or(pref)
-        });
+        // Otherwise select the highest refresh mode (>= 120 Hz -> >= 90 Hz -> >= 60 Hz)
+        // at the preferred/active resolution.
+        let mode = active_mode.unwrap_or_else(|| select_best_refresh_mode(&chosen_modes));
 
         // Probe primary plane, native supported FourCC formats, AND all active planes on this CRTC.
         // Modern dual-pipe DPUs (e.g. exynos-drm / QHD+ split scanout) split left & right halves
@@ -1052,18 +1050,29 @@ impl DrmKmsBackend {
         let height = u32::from(mode.vdisplay);
         let refresh_hz = mode.vrefresh.clamp(30, 144);
 
-        // Allocate 2 dumb buffers (double-buffered tear-free scanout); if chosen fourcc fails ADDFB2, retry XRGB8888.
-        let (buf0, buf1, swap_rb, format_name) = match (
+        // Allocate 3 dumb buffers (triple-buffered tear-free 120-FPS scanout), falling back to 2 if constrained.
+        let (buffers, swap_rb, format_name) = match (
             Self::alloc_dumb(fd, width, height, pixel_format),
             Self::alloc_dumb(fd, width, height, pixel_format),
         ) {
-            (Ok(b0), Ok(b1)) => (b0, b1, swap_rb, format_name),
+            (Ok(b0), Ok(b1)) => {
+                let mut bufs = vec![b0, b1];
+                if let Ok(b2) = Self::alloc_dumb(fd, width, height, pixel_format) {
+                    bufs.push(b2);
+                }
+                (bufs, swap_rb, format_name)
+            }
             _ => {
                 let b0 = Self::alloc_dumb(fd, width, height, DRM_FORMAT_XRGB8888)?;
                 let b1 = Self::alloc_dumb(fd, width, height, DRM_FORMAT_XRGB8888)?;
-                (b0, b1, true, "XRGB8888")
+                let mut bufs = vec![b0, b1];
+                if let Ok(b2) = Self::alloc_dumb(fd, width, height, DRM_FORMAT_XRGB8888) {
+                    bufs.push(b2);
+                }
+                (bufs, true, "XRGB8888")
             }
         };
+        let buffer_ages = vec![0u8; buffers.len()];
 
         // Gather Atomic KMS property IDs if supported
         let atomic = if atomic_supported && primary_plane_id != 0 {
@@ -1132,6 +1141,12 @@ impl DrmKmsBackend {
             None
         };
 
+        let supports_plane_scaling =
+            atomic.is_some_and(|a| a.plane_src_w != 0 && a.plane_crtc_w != 0);
+        let worker_threads = thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 4))
+            .unwrap_or(1);
+
         Ok(Self {
             file,
             connector_id: chosen_conn,
@@ -1141,9 +1156,14 @@ impl DrmKmsBackend {
             height,
             refresh_hz,
             swap_rb,
-            buffers: [buf0, buf1],
+            buffers,
+            buffer_ages,
             front_idx: 0,
             atomic,
+            supports_plane_scaling,
+            damage_tracker: DamageTracker::new(width, height),
+            tile_scheduler: TileScheduler::new(DEFAULT_TILE_SIZE, worker_threads),
+            budget_telemetry: FrameBudgetTelemetry::new(refresh_hz, 120),
             saved_fb_id,
             saved_planes,
             handoff,
@@ -1218,20 +1238,47 @@ impl DrmKmsBackend {
     }
 
     fn present_frame(&mut self, frame: &Pixmap, rot: Rotation) -> Result<(), PlatformError> {
-        let back_idx = 1 - self.front_idx;
+        let full = DamageRect::full(frame.width(), frame.height());
+        self.present_frame_damaged(frame, rot, full)
+    }
+
+    fn present_frame_damaged(
+        &mut self,
+        frame: &Pixmap,
+        rot: Rotation,
+        frame_damage: DamageRect,
+    ) -> Result<(), PlatformError> {
+        let started = Instant::now();
+        let n_bufs = self.buffers.len();
+        let back_idx = (self.front_idx + 1) % n_bufs;
+
+        self.damage_tracker.resize(frame.width(), frame.height());
+        self.damage_tracker.push_frame_damage(frame_damage);
+        let back_age = self.buffer_ages[back_idx];
+        let redraw_rect = self.damage_tracker.damage_for_buffer_age(back_age);
+        let frame_area = (frame.width() as u64)
+            .saturating_mul(frame.height() as u64)
+            .max(1);
+        let dirty_ratio = redraw_rect.area() as f32 / frame_area as f32;
+
         let buf = &self.buffers[back_idx];
         let dst = unsafe { std::slice::from_raw_parts_mut(buf.ptr, buf.size) };
-        blit_rotated_rgba_strided(
-            frame.data(),
-            frame.width(),
-            frame.height(),
-            dst,
-            self.width,
-            self.height,
-            buf.pitch as usize,
-            rot,
-            self.swap_rb,
-        );
+        if redraw_rect.is_empty() && self.modeset_done {
+            // No pixel changes required for this buffer.
+        } else {
+            self.tile_scheduler.blit_damaged_rotated(
+                frame.data(),
+                frame.width(),
+                frame.height(),
+                dst,
+                self.width,
+                self.height,
+                buf.pitch as usize,
+                rot,
+                self.swap_rb,
+                redraw_rect,
+            );
+        }
 
         let fb_id = buf.fb_id;
         let fd = self.file.as_raw_fd();
@@ -1291,7 +1338,9 @@ impl DrmKmsBackend {
                     };
                     if ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut fast_req).is_ok() {
                         self.modeset_done = true;
-                        self.front_idx = back_idx;
+                        self.advance_buffer_ages(back_idx);
+                        self.budget_telemetry
+                            .record_frame(started.elapsed().as_micros() as u64, dirty_ratio);
                         return Ok(());
                     }
                 }
@@ -1351,7 +1400,9 @@ impl DrmKmsBackend {
                 };
                 if ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req).is_ok() {
                     self.modeset_done = true;
-                    self.front_idx = back_idx;
+                    self.advance_buffer_ages(back_idx);
+                    self.budget_telemetry
+                        .record_frame(started.elapsed().as_micros() as u64, dirty_ratio);
                     return Ok(());
                 }
                 // Fall back to legacy SETCRTC if kernel rejected atomic commit
@@ -1362,7 +1413,7 @@ impl DrmKmsBackend {
                 let props = [a.plane_fb_id];
                 let vals = [u64::from(fb_id)];
                 let mut req = DrmModeAtomic {
-                    flags: 0,
+                    flags: DRM_MODE_ATOMIC_NONBLOCK,
                     count_objs: 1,
                     objs_ptr: objs.as_ptr() as u64,
                     count_props_ptr: counts.as_ptr() as u64,
@@ -1371,8 +1422,14 @@ impl DrmKmsBackend {
                     reserved: 0,
                     user_data: 0,
                 };
-                ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req)?;
-                self.front_idx = back_idx;
+                if ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req).is_err() {
+                    // Gracefully fall back to blocking atomic commit on EBUSY/EINVAL.
+                    req.flags = 0;
+                    ioctl_ok(fd, DRM_IOCTL_MODE_ATOMIC, &mut req)?;
+                }
+                self.advance_buffer_ages(back_idx);
+                self.budget_telemetry
+                    .record_frame(started.elapsed().as_micros() as u64, dirty_ratio);
                 return Ok(());
             }
         }
@@ -1392,8 +1449,21 @@ impl DrmKmsBackend {
         };
         ioctl_ok(fd, DRM_IOCTL_MODE_SETCRTC, &mut crtc)?;
         self.modeset_done = true;
-        self.front_idx = back_idx;
+        self.advance_buffer_ages(back_idx);
+        self.budget_telemetry
+            .record_frame(started.elapsed().as_micros() as u64, dirty_ratio);
         Ok(())
+    }
+
+    fn advance_buffer_ages(&mut self, presented_idx: usize) {
+        self.front_idx = presented_idx;
+        for (i, age) in self.buffer_ages.iter_mut().enumerate() {
+            if i == presented_idx {
+                *age = 1;
+            } else if *age > 0 {
+                *age = age.saturating_add(1).min(4);
+            }
+        }
     }
 }
 
@@ -1714,6 +1784,39 @@ impl RecoveryDisplay {
         }
     }
 
+    pub fn buffer_count(&self) -> usize {
+        match &self.inner {
+            RecoveryBackendInner::Drm(d) => d.buffers.len(),
+            RecoveryBackendInner::Fbdev(_) => 1,
+        }
+    }
+
+    pub fn supports_plane_scaling(&self) -> bool {
+        match &self.inner {
+            RecoveryBackendInner::Drm(d) => d.supports_plane_scaling,
+            RecoveryBackendInner::Fbdev(_) => false,
+        }
+    }
+
+    pub fn frame_budget_telemetry(&self) -> Option<&FrameBudgetTelemetry> {
+        match &self.inner {
+            RecoveryBackendInner::Drm(d) => Some(&d.budget_telemetry),
+            RecoveryBackendInner::Fbdev(_) => None,
+        }
+    }
+
+    pub fn present_damaged(
+        &mut self,
+        frame: &Pixmap,
+        damage: DamageRect,
+    ) -> Result<(), PlatformError> {
+        let rot = self.rotation;
+        match &mut self.inner {
+            RecoveryBackendInner::Drm(d) => d.present_frame_damaged(frame, rot, damage),
+            RecoveryBackendInner::Fbdev(f) => f.present_frame(frame, rot),
+        }
+    }
+
     pub fn set_rotation(&mut self, rot: Rotation) {
         self.rotation = rot;
     }
@@ -1806,9 +1909,61 @@ fn connector_priority(connector_type: u32, is_active: bool) -> Option<u32> {
     Some(base + if is_active { 1000 } else { 0 })
 }
 
+/// Selects the preferred display mode, strongly preferring `>= 120 Hz` -> `>= 90 Hz` -> `>= 60 Hz`
+/// refresh rates when multiple modes share the preferred panel resolution.
+fn select_best_refresh_mode(modes: &[DrmModeInfo]) -> DrmModeInfo {
+    let pref = modes
+        .iter()
+        .copied()
+        .find(|m| (m.type_ & DRM_MODE_TYPE_PREFERRED) != 0)
+        .unwrap_or(modes[0]);
+    modes
+        .iter()
+        .copied()
+        .filter(|m| m.hdisplay == pref.hdisplay && m.vdisplay == pref.vdisplay)
+        .max_by_key(|m| {
+            let tier = if m.vrefresh >= 120 {
+                3u32
+            } else if m.vrefresh >= 90 {
+                2
+            } else if m.vrefresh >= 60 {
+                1
+            } else {
+                0
+            };
+            (tier, m.vrefresh)
+        })
+        .unwrap_or(pref)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_best_refresh_mode_prefers_120hz_then_90hz_then_60hz() {
+        let mk = |h, v, hz, pref: bool| DrmModeInfo {
+            hdisplay: h,
+            vdisplay: v,
+            vrefresh: hz,
+            type_: if pref { DRM_MODE_TYPE_PREFERRED } else { 0 },
+            ..Default::default()
+        };
+        let modes = [
+            mk(1440, 3120, 60, true),
+            mk(1440, 3120, 90, false),
+            mk(1440, 3120, 120, false),
+            mk(1080, 2340, 144, false),
+        ];
+        assert_eq!(select_best_refresh_mode(&modes).vrefresh, 120);
+        assert_eq!(select_best_refresh_mode(&modes).hdisplay, 1440);
+
+        let fallback = [mk(1440, 3120, 60, true), mk(1440, 3120, 90, false)];
+        assert_eq!(select_best_refresh_mode(&fallback).vrefresh, 90);
+
+        let only_60 = [mk(1440, 3120, 60, true), mk(1440, 3120, 30, false)];
+        assert_eq!(select_best_refresh_mode(&only_60).vrefresh, 60);
+    }
 
     #[test]
     fn snapdragon_connector_priority_skips_virtual_and_prefers_dsi() {

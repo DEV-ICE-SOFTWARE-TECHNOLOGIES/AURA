@@ -764,6 +764,114 @@ pub fn build_synthetic_super_metadata(total_super_bytes: u64) -> SuperMetadata {
     }
 }
 
+/// Planned extent copy operations for cloning dynamic partitions from one A/B slot to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotClonePlan {
+    pub source_slot: String,
+    pub target_slot: String,
+    pub cloned_partitions: Vec<String>,
+    pub total_bytes: u64,
+}
+
+/// Plans cloning all slot-suffixed partitions from `source_suffix` (`"_a"` or `"_b"`) into
+/// `target_suffix`, failing closed if `super` lacks enough free space for the cloned extents.
+pub fn plan_slot_clone(
+    meta: &SuperMetadata,
+    source_suffix: &str,
+    target_suffix: &str,
+) -> SuperResult<SlotClonePlan> {
+    if source_suffix == target_suffix
+        || !matches!(source_suffix, "_a" | "_b")
+        || !matches!(target_suffix, "_a" | "_b")
+    {
+        return Err(SuperError::InvalidHeader(format!(
+            "invalid slot clone pair '{source_suffix}' -> '{target_suffix}'"
+        )));
+    }
+    let mut cloned = Vec::new();
+    let mut total_bytes = 0u64;
+    for part in &meta.partitions {
+        if let Some(stem) = part.name.strip_suffix(source_suffix) {
+            let dst_name = format!("{stem}{target_suffix}");
+            let size = meta.partition_size_bytes(&part.name).unwrap_or(0);
+            let existing = meta.partition_size_bytes(&dst_name).unwrap_or(0);
+            if size > existing {
+                total_bytes = total_bytes.saturating_add(size - existing);
+            }
+            cloned.push(dst_name);
+        }
+    }
+    if total_bytes > meta.free_super_bytes() {
+        return Err(SuperError::InsufficientSpace {
+            location: "super".to_string(),
+            required_bytes: total_bytes,
+            available_bytes: meta.free_super_bytes(),
+        });
+    }
+    Ok(SlotClonePlan {
+        source_slot: source_suffix.to_string(),
+        target_slot: target_suffix.to_string(),
+        cloned_partitions: cloned,
+        total_bytes,
+    })
+}
+
+/// Clones `source_suffix` partition metadata entries into `target_suffix` in-memory
+/// (allocating new contiguous extents starting after the highest currently occupied sector).
+pub fn clone_slot_metadata(
+    meta: &mut SuperMetadata,
+    source_suffix: &str,
+    target_suffix: &str,
+) -> SuperResult<SlotClonePlan> {
+    let plan = plan_slot_clone(meta, source_suffix, target_suffix)?;
+    let target_group_suffix = target_suffix;
+    let target_group_idx = meta
+        .groups
+        .iter()
+        .position(|g| g.name.ends_with(target_group_suffix))
+        .unwrap_or(0);
+    let mut next_sector = meta
+        .extents
+        .iter()
+        .map(|e| e.target_data.saturating_add(e.num_sectors))
+        .max()
+        .unwrap_or(2048);
+
+    let sources: Vec<(String, u32, u64)> = meta
+        .partitions
+        .iter()
+        .filter_map(|p| {
+            let stem = p.name.strip_suffix(source_suffix)?;
+            let size = meta.partition_size_bytes(&p.name)?;
+            Some((format!("{stem}{target_suffix}"), p.attributes, size))
+        })
+        .collect();
+
+    for (dst_name, attrs, size_bytes) in sources {
+        if meta.partitions.iter().any(|p| p.name == dst_name) {
+            continue;
+        }
+        let num_sectors = size_bytes / LP_SECTOR_SIZE;
+        let ext_idx = meta.extents.len() as u32;
+        meta.extents.push(LpExtent {
+            num_sectors,
+            target_type: LP_TARGET_TYPE_LINEAR,
+            target_data: next_sector,
+            target_source: 0,
+        });
+        meta.partitions.push(LpPartition {
+            name: dst_name,
+            attributes: attrs,
+            first_extent_index: ext_idx,
+            num_extents: 1,
+            group_index: target_group_idx as u32,
+        });
+        next_sector = next_sector.saturating_add(num_sectors);
+    }
+
+    Ok(plan)
+}
+
 fn read_u16_le(buf: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([buf[off], buf[off + 1]])
 }
