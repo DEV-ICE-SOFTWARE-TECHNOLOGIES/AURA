@@ -24,6 +24,8 @@ pub struct ChainVerificationReport {
     pub vbmeta_signature_valid: bool,
     pub init_boot_footer_valid: bool,
     pub init_boot_linked_in_vbmeta: bool,
+    #[serde(default)]
+    pub init_boot_within_budget: bool,
     pub checks: Vec<VerificationCheck>,
 }
 
@@ -89,6 +91,12 @@ pub fn verify_partition_footer(
     expected_pkmd: Option<&[u8]>,
 ) -> AvbResult<(ParsedAvbFooter, HashDescriptor)> {
     let footer = parse_avb_footer(partition_bytes)?;
+    if !footer.vbmeta_offset.is_multiple_of(4096) {
+        return Err(AvbError::InvalidFormat(format!(
+            "AVBf vbmeta_offset ({}) is not 4096-byte aligned",
+            footer.vbmeta_offset
+        )));
+    }
     verify_vbmeta_signature(&footer.vbmeta_bytes, expected_pkmd)?;
     let hash_desc = footer
         .vbmeta
@@ -122,11 +130,28 @@ pub fn verify_partition_footer(
     Ok((footer, hash_desc))
 }
 
-/// End-to-end verification of the complete AURA Vault relock set (`pkmd.bin`, `vbmeta.img`, `init_boot.img`).
+/// End-to-end verification of the complete AURA Vault relock set (`pkmd.bin`, `vbmeta.img`,
+/// `init_boot.img`), enforcing the default Pixel 8 MiB `init_boot` budget.
 pub fn verify_lock_set(
     pkmd_bytes: &[u8],
     vbmeta_bytes: &[u8],
     init_boot_bytes: &[u8],
+) -> ChainVerificationReport {
+    verify_lock_set_with_budget(
+        pkmd_bytes,
+        vbmeta_bytes,
+        init_boot_bytes,
+        aura_su::PIXEL_INIT_BOOT_BUDGET_BYTES,
+    )
+}
+
+/// End-to-end verification of the complete AURA Vault relock set with an explicit maximum
+/// `init_boot` partition size budget in bytes.
+pub fn verify_lock_set_with_budget(
+    pkmd_bytes: &[u8],
+    vbmeta_bytes: &[u8],
+    init_boot_bytes: &[u8],
+    max_init_boot_bytes: usize,
 ) -> ChainVerificationReport {
     let mut checks = Vec::new();
     let pkmd_ok = decode_pkmd(pkmd_bytes).is_ok();
@@ -208,12 +233,24 @@ pub fn verify_lock_set(
         },
     });
 
+    let init_boot_within_budget = init_boot_bytes.len() <= max_init_boot_bytes;
+    checks.push(VerificationCheck {
+        name: "init_boot_size_budget".into(),
+        passed: init_boot_within_budget,
+        detail: format!(
+            "init_boot {} bytes (limit {} bytes)",
+            init_boot_bytes.len(),
+            max_init_boot_bytes
+        ),
+    });
+
     let passed = pkmd_ok
         && flags_zero_verified
         && pkmd_matches_vbmeta
         && vbmeta_signature_valid
         && init_boot_footer_valid
-        && init_boot_linked_in_vbmeta;
+        && init_boot_linked_in_vbmeta
+        && init_boot_within_budget;
     ChainVerificationReport {
         passed,
         flags_zero_verified,
@@ -221,6 +258,7 @@ pub fn verify_lock_set(
         vbmeta_signature_valid,
         init_boot_footer_valid,
         init_boot_linked_in_vbmeta,
+        init_boot_within_budget,
         checks,
     }
 }
@@ -278,5 +316,162 @@ mod tests {
         let rep_pk = verify_lock_set(&wrong_pkmd, &vb, &ib);
         assert!(!rep_pk.passed);
         assert!(!rep_pk.pkmd_matches_vbmeta);
+
+        // flags = 1 (HASHTREE_DISABLED) rejected
+        let mut bad_vb_ht = vb.clone();
+        bad_vb_ht[123] = 1;
+        let rep_ht = verify_lock_set(&pkmd, &bad_vb_ht, &ib);
+        assert!(!rep_ht.passed);
+        assert!(!rep_ht.flags_zero_verified);
+
+        // flags = 2 (VERIFICATION_DISABLED) rejected
+        let mut bad_vb_vd = vb.clone();
+        bad_vb_vd[123] = 2;
+        let rep_vd = verify_lock_set(&pkmd, &bad_vb_vd, &ib);
+        assert!(!rep_vd.passed);
+        assert!(!rep_vd.flags_zero_verified);
+
+        // 1-bit flip in vbmeta auxiliary/descriptor region rejected
+        let mut flipped_vb = vb.clone();
+        let aux_off = 256 + 320;
+        flipped_vb[aux_off + 24] ^= 0x04;
+        assert!(!verify_lock_set(&pkmd, &flipped_vb, &ib).passed);
+
+        // Partition budget overflow (> 8 MiB) rejected
+        let oversized_ib = append_signed_avb_hash_footer(
+            &payload,
+            aura_su::PIXEL_INIT_BOOT_BUDGET_BYTES + 4096,
+            "init_boot",
+            &[],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            0,
+            None,
+        )
+        .unwrap();
+        let (_, over_hash) = verify_partition_footer(&oversized_ib, Some(&pkmd)).unwrap();
+        let over_vb = build_signed_vbmeta(
+            &[AvbDescriptor::Hash(over_hash)],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            &VbMetaBuildOptions::default(),
+        )
+        .unwrap();
+        let rep_over = verify_lock_set(&pkmd, &over_vb, &oversized_ib);
+        assert!(!rep_over.passed);
+        assert!(!rep_over.init_boot_within_budget);
+    }
+
+    /// Clean-room Rust port of AOSP `external/avb/libavb/avb_rsa.c`'s Montgomery `modpowF4`
+    /// verifier so tests prove byte-for-byte compatibility with the Pixel 7 Pro bootloader.
+    fn libavb_modpow_f4_verify(pkmd: &[u8], sig: &[u8], expected_sha256: &[u8]) {
+        let key_num_bits = u32::from_be_bytes([pkmd[0], pkmd[1], pkmd[2], pkmd[3]]);
+        let n0inv = u32::from_be_bytes([pkmd[4], pkmd[5], pkmd[6], pkmd[7]]);
+        let key_bytes = (key_num_bits / 8) as usize;
+        let len = (key_num_bits / 32) as usize;
+        assert_eq!(pkmd.len(), 8 + 2 * key_bytes);
+        assert_eq!(sig.len(), key_bytes);
+
+        let n_be = &pkmd[8..8 + key_bytes];
+        let rr_be = &pkmd[8 + key_bytes..8 + 2 * key_bytes];
+        let to_le_words = |be: &[u8]| -> Vec<u32> {
+            (0..len)
+                .map(|i| {
+                    let base = (len - 1 - i) * 4;
+                    u32::from_be_bytes([be[base], be[base + 1], be[base + 2], be[base + 3]])
+                })
+                .collect()
+        };
+        let n = to_le_words(n_be);
+        let rr = to_le_words(rr_be);
+        let a = to_le_words(sig);
+
+        let sub_m = |n: &[u32], x: &mut [u32]| {
+            let mut acc: i64 = 0;
+            for i in 0..n.len() {
+                acc += i64::from(x[i]) - i64::from(n[i]);
+                x[i] = acc as u32;
+                acc >>= 32;
+            }
+        };
+        let ge_m = |n: &[u32], x: &[u32]| -> bool {
+            for i in (0..n.len()).rev() {
+                if x[i] < n[i] {
+                    return false;
+                }
+                if x[i] > n[i] {
+                    return true;
+                }
+            }
+            true
+        };
+        let mont_mul = |n: &[u32], c: &mut [u32], x: &[u32], y: &[u32]| {
+            c.fill(0);
+            for &xi in x {
+                let mut a_acc = u64::from(xi) * u64::from(y[0]) + u64::from(c[0]);
+                let d0 = (a_acc as u32).wrapping_mul(n0inv);
+                let mut b_acc = u64::from(d0) * u64::from(n[0]) + u64::from(a_acc as u32);
+                for j in 1..n.len() {
+                    a_acc = (a_acc >> 32) + u64::from(xi) * u64::from(y[j]) + u64::from(c[j]);
+                    b_acc =
+                        (b_acc >> 32) + u64::from(d0) * u64::from(n[j]) + u64::from(a_acc as u32);
+                    c[j - 1] = b_acc as u32;
+                }
+                a_acc = (a_acc >> 32) + (b_acc >> 32);
+                c[n.len() - 1] = a_acc as u32;
+                if (a_acc >> 32) != 0 {
+                    sub_m(n, c);
+                }
+            }
+        };
+
+        let mut a_r = vec![0u32; len];
+        let mut aa_r = vec![0u32; len];
+        mont_mul(&n, &mut a_r, &a, &rr);
+        for _ in 0..8 {
+            mont_mul(&n, &mut aa_r, &a_r, &a_r);
+            mont_mul(&n, &mut a_r, &aa_r, &aa_r);
+        }
+        mont_mul(&n, &mut aa_r, &a_r, &a);
+        if ge_m(&n, &aa_r) {
+            sub_m(&n, &mut aa_r);
+        }
+
+        let mut out = Vec::with_capacity(key_bytes);
+        for &w in aa_r.iter().rev() {
+            out.extend_from_slice(&w.to_be_bytes());
+        }
+
+        // RFC 4880 / AOSP SHA-256 DigestInfo DER prefix
+        const SHA256_DER_PREFIX: &[u8] = &[
+            0x00, 0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+            0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+        ];
+        let pad_ff_len = key_bytes - 32 - SHA256_DER_PREFIX.len() - 2;
+        assert_eq!(&out[0..2], &[0x00, 0x01]);
+        assert!(out[2..2 + pad_ff_len].iter().all(|&b| b == 0xff));
+        let der_start = 2 + pad_ff_len;
+        assert_eq!(
+            &out[der_start..der_start + SHA256_DER_PREFIX.len()],
+            SHA256_DER_PREFIX
+        );
+        assert_eq!(&out[key_bytes - 32..], expected_sha256);
+    }
+
+    #[test]
+    fn pkmd_and_vbmeta_verify_with_aosp_libavb_modpow_f4_rsa2048_and_rsa4096() {
+        for (bits, algo, seed) in [
+            (2048usize, AvbAlgorithm::Sha256Rsa2048, [0xA1u8; 32]),
+            (4096usize, AvbAlgorithm::Sha256Rsa4096, [0xB2u8; 32]),
+        ] {
+            let kp = AvbKeyPair::generate_with_seed(bits, seed).unwrap();
+            let pkmd = encode_pkmd(&kp.public_key()).unwrap();
+            let vb = build_signed_vbmeta(&[], &kp, algo, &VbMetaBuildOptions::default()).unwrap();
+            let parsed = parse_vbmeta(&vb).unwrap();
+            let expected_hash = Sha256::digest(&parsed.signed_data);
+            assert_eq!(parsed.hash_bytes, expected_hash.as_slice());
+            libavb_modpow_f4_verify(&pkmd, &parsed.signature_bytes, expected_hash.as_slice());
+            verify_vbmeta_signature(&vb, Some(&pkmd)).unwrap();
+        }
     }
 }

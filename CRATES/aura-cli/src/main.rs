@@ -1946,6 +1946,22 @@ mod live_linux {
                     FrameOutcome::VaultPrelockCheck => {
                         match IpcClient::default().send(IpcRequest::VaultPrelockCheck) {
                             Ok(IpcResponse::Ok { data }) => {
+                                app.vault_ui.live_probed = true;
+                                if let Some(fp) = data.get("pkmd_sha256").and_then(|v| v.as_str()) {
+                                    app.vault_ui.pkmd_fingerprint = Some(fp.to_string());
+                                }
+                                if let Some(vbs) =
+                                    data.get("verified_boot_state").and_then(|v| v.as_str())
+                                {
+                                    app.vault_ui.verified_boot_state = vbs.to_string();
+                                    app.vault_ui.avb_yellow_active =
+                                        vbs.eq_ignore_ascii_case("yellow");
+                                }
+                                if let Some(locked) =
+                                    data.get("bootloader_locked").and_then(|v| v.as_bool())
+                                {
+                                    app.vault_ui.bootloader_locked = Some(locked);
+                                }
                                 app.status_banner = data
                                     .get("detail")
                                     .and_then(|v| v.as_str())
@@ -2446,6 +2462,14 @@ mod live_linux {
                     .get("active_uid_grants")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0) as u32;
+                if let Some(frp) = info.get("frp_guard_active").and_then(|v| v.as_bool()) {
+                    app.vault_ui.frp_guard_active = frp;
+                }
+                if info.get("trust_mode").and_then(|v| v.as_str()) == Some("aura_vault") {
+                    app.vault_ui.avb_yellow_active = true;
+                    app.vault_ui.verified_boot_state = "yellow".to_string();
+                    app.vault_ui.bootloader_locked = Some(true);
+                }
             }
         }
     }

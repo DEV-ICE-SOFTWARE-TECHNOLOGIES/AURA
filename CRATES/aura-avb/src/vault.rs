@@ -117,6 +117,21 @@ pub fn encrypt_vault_bundle(
     Ok(out)
 }
 
+/// Encrypts a [`VaultKeyBundle`] using OS CSPRNG salt (16 bytes) and XChaCha20 nonce (24 bytes).
+#[cfg(feature = "full")]
+pub fn encrypt_vault_bundle_random(
+    bundle: &VaultKeyBundle,
+    passphrase: &ZeroizingSecret,
+    params: VaultArgon2Params,
+) -> AvbResult<Vec<u8>> {
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut salt).map_err(|e| AvbError::Vault(format!("CSPRNG salt failed: {e}")))?;
+    getrandom::fill(&mut nonce)
+        .map_err(|e| AvbError::Vault(format!("CSPRNG nonce failed: {e}")))?;
+    encrypt_vault_bundle(bundle, passphrase, salt, nonce, params)
+}
+
 /// Decrypts and authenticates an `AURAVLT1` encrypted vault keystore blob.
 pub fn decrypt_vault_bundle(
     bytes: &[u8],

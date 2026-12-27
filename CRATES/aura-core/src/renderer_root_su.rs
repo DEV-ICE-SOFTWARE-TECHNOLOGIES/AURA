@@ -1117,10 +1117,17 @@ pub(crate) fn render_root_vault(
     let hdr_h = (88.0 * dp).round();
     let hdr_r = Rect::new(x0, y, cw, hdr_h);
     if ss_alpha > 0.01 && is_visible(hdr_r, clip) {
-        let accent = if vt.avb_yellow_active {
-            pal.support_warning
+        let vbs = vt.verified_boot_state.to_ascii_lowercase();
+        let (title, accent) = if vt.avb_yellow_active || vbs == "yellow" {
+            ("AVB YELLOW · AURA VAULT", pal.support_warning)
+        } else if vt.bootloader_locked == Some(true) && vbs == "green" {
+            ("AVB GREEN · LOCKED", pal.support_success)
+        } else if vt.bootloader_locked == Some(false) || vbs == "orange" {
+            ("AVB ORANGE · UNLOCKED", pal.support_warning)
+        } else if is_de {
+            ("OFFENER BOOTLOADER / UNGEPRÜFT", pal.border_strong)
         } else {
-            pal.border_strong
+            ("UNLOCKED / NOT ENROLLED", pal.border_strong)
         };
         dl.fill_rect(hdr_r, alpha_scale(card_bg, ss_alpha));
         dl.stroke_rect(hdr_r, 1.0, alpha_scale(pal.border_subtle, ss_alpha));
@@ -1136,13 +1143,6 @@ pub(crate) fn render_root_vault(
             (10.0 * dp).round(),
             alpha_scale(accent, ss_alpha),
         );
-        let title = if vt.avb_yellow_active {
-            "AVB YELLOW · LOCKED"
-        } else if is_de {
-            "OFFENER BOOTLOADER / UNGEPRÜFT"
-        } else {
-            "UNLOCKED / NOT ENROLLED"
-        };
         dl.draw_text(
             title,
             hdr_r.x + 14.0 * dp,
@@ -1173,12 +1173,24 @@ pub(crate) fn render_root_vault(
     }
     y += hdr_h + 10.0 * dp;
 
-    // 4 security status rows
+    // 5 security status rows
     let rows = [
         (
             "dm-verity (flags = 0)",
             if vt.dm_verity_flags_zero {
                 ("ENFORCED", BadgeTone::Success)
+            } else {
+                ("UNVERIFIED", BadgeTone::Warning)
+            },
+        ),
+        (
+            if is_de {
+                "Chain-Prüfung (AVB2)"
+            } else {
+                "Chain Verification"
+            },
+            if vt.last_chain_verified {
+                ("VERIFIED", BadgeTone::Success)
             } else {
                 ("UNVERIFIED", BadgeTone::Warning)
             },
@@ -1288,7 +1300,28 @@ pub(crate) fn render_root_vault(
             UiAction::VaultRunPrelockCheck,
         );
     }
-    y += bh + 16.0 * dp;
+    y += bh + 10.0 * dp;
+
+    if ss_alpha > 0.01 {
+        let note = if is_de {
+            "AVB Yellow nutzt deinen eigenen Key (SELF_SIGNED). Volles dm-verity aktiv; Play Integrity STRONG wird nie vorgetäuscht."
+        } else {
+            "AVB Yellow uses your custom key (SELF_SIGNED). Full dm-verity active; Play Integrity STRONG is never spoofed."
+        };
+        y = draw_inline_notice(
+            dl,
+            x0,
+            y,
+            cw,
+            note,
+            pal.support_warning,
+            pal,
+            alpha_scale(card_bg, ss_alpha),
+            dp,
+            clip,
+        );
+    }
+    y += 12.0 * dp;
 
     (y - (vp_y - scroll_y)).max(0.0)
 }

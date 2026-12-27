@@ -2140,6 +2140,84 @@ fn build_minimal_demo_zip() -> Vec<u8> {
     b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
 }
 
+/// Parses an `AVB0` VBMeta OR `AVBf`-footer partition buffer in browser RAM and writes
+/// the full [`aura_avb::AvbImageInspection`] JSON to `result_json`.
+///
+/// # Safety
+/// `ptr` must point to `len` valid bytes in WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_inspect_image(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return with_state(|st| {
+            st.last_err = "null or empty AVB image buffer".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    with_state(|st| match aura_avb::inspect_avb_image(bytes) {
+        Ok(inspection) => match serde_json::to_string(&inspection) {
+            Ok(json) => {
+                st.last_err.clear();
+                st.result_json = json;
+                st.result_json.len()
+            }
+            Err(e) => {
+                st.last_err = e.to_string();
+                0
+            }
+        },
+        Err(e) => {
+            st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
+/// Verifies an AURA Vault lock-set (`pkmd.bin`, `vbmeta.img`, `init_boot.img`) in browser RAM
+/// and writes the full [`aura_avb::ChainVerificationReport`] JSON to `result_json`.
+///
+/// # Safety
+/// All three `(ptr, len)` slices must be valid inside WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aura_wasm_avb_verify_chain(
+    pkmd_ptr: *const u8,
+    pkmd_len: usize,
+    vb_ptr: *const u8,
+    vb_len: usize,
+    ib_ptr: *const u8,
+    ib_len: usize,
+) -> usize {
+    if pkmd_ptr.is_null()
+        || vb_ptr.is_null()
+        || ib_ptr.is_null()
+        || pkmd_len == 0
+        || vb_len == 0
+        || ib_len == 0
+    {
+        return with_state(|st| {
+            st.last_err = "null or empty buffer passed to aura_wasm_avb_verify_chain".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees all three ranges are valid inside WASM linear memory.
+    let pkmd = unsafe { core::slice::from_raw_parts(pkmd_ptr, pkmd_len) };
+    let vb = unsafe { core::slice::from_raw_parts(vb_ptr, vb_len) };
+    let ib = unsafe { core::slice::from_raw_parts(ib_ptr, ib_len) };
+    let report = aura_avb::verify_lock_set(pkmd, vb, ib);
+    with_state(|st| match serde_json::to_string(&report) {
+        Ok(json) => {
+            st.last_err.clear();
+            st.result_json = json;
+            st.result_json.len()
+        }
+        Err(e) => {
+            st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
 /// Parses an `AVB0` VBMeta buffer in browser RAM and writes its JSON summary to `result_json`.
 ///
 /// # Safety
@@ -2622,6 +2700,81 @@ title = "Options"
         let ir: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
         assert_eq!(ir["flags"], 0);
         assert_eq!(ir["dm_verity_enforced"], true);
+
+        // Inspect generic AVB image + verify complete chain (valid & tampered)
+        let pkmd = aura_avb::encode_pkmd(&kp.public_key()).unwrap();
+        let payload = vec![0x42u8; 4096];
+        let ib = aura_avb::sign_partition_hash(
+            &payload,
+            64 * 1024,
+            "init_boot",
+            &[],
+            &kp,
+            aura_avb::AvbAlgorithm::Sha256Rsa2048,
+            0,
+            None,
+        )
+        .unwrap();
+        let vb_linked = aura_avb::resign_vbmeta_for_init_boot(
+            &aura_avb::build_signed_vbmeta(
+                &[aura_avb::AvbDescriptor::Hash(aura_avb::HashDescriptor {
+                    image_size: 4096,
+                    hash_algorithm: "sha256".into(),
+                    flags: 0,
+                    partition_name: "init_boot".into(),
+                    salt: vec![1; 32],
+                    digest: vec![2; 32],
+                })],
+                &kp,
+                aura_avb::AvbAlgorithm::Sha256Rsa2048,
+                &aura_avb::VbMetaBuildOptions::default(),
+            )
+            .unwrap(),
+            &ib,
+            &kp,
+            aura_avb::AvbAlgorithm::Sha256Rsa2048,
+        )
+        .unwrap();
+
+        let img_len = unsafe { aura_wasm_avb_inspect_image(ib.as_ptr(), ib.len()) };
+        assert!(img_len > 0);
+        let img_json: serde_json::Value =
+            with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(img_json["kind"], "partition_footer");
+        assert_eq!(img_json["dm_verity_enforced"], true);
+
+        let chain_len = unsafe {
+            aura_wasm_avb_verify_chain(
+                pkmd.as_ptr(),
+                pkmd.len(),
+                vb_linked.as_ptr(),
+                vb_linked.len(),
+                ib.as_ptr(),
+                ib.len(),
+            )
+        };
+        assert!(chain_len > 0);
+        let ch_json: serde_json::Value =
+            with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(ch_json["passed"], true);
+        assert_eq!(ch_json["init_boot_within_budget"], true);
+
+        let mut bad_ib = ib;
+        bad_ib[16] ^= 0x01;
+        let bad_len = unsafe {
+            aura_wasm_avb_verify_chain(
+                pkmd.as_ptr(),
+                pkmd.len(),
+                vb_linked.as_ptr(),
+                vb_linked.len(),
+                bad_ib.as_ptr(),
+                bad_ib.len(),
+            )
+        };
+        assert!(bad_len > 0);
+        let bad_json: serde_json::Value =
+            with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(bad_json["passed"], false);
 
         assert_eq!(aura_wasm_set_root_subtab(3), 3);
         with_state(|st| {

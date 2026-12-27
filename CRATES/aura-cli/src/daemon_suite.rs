@@ -997,19 +997,39 @@ impl SuiteDaemonState {
 
     fn handle_vault_prelock_check(&self) -> IpcResponse {
         let vault_path = Path::new("/data/adb/aura/vault-keys.enc");
+        let pkmd_path = Path::new("/data/adb/aura/vault/avb_pkmd.bin");
         let has_vault = vault_path.is_file();
         let has_pub = Path::new(aura_su::AURA_SU_PUBKEY_PATH).is_file();
+        let pkmd_sha256 = std::fs::read(pkmd_path)
+            .ok()
+            .filter(|b| !b.is_empty())
+            .map(|b| aura_pkg::sha256_hex(&b));
+        #[cfg(target_os = "linux")]
+        let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
+        #[cfg(not(target_os = "linux"))]
+        let bl_guard = aura_su::LockedBootloaderGuard::probe(&aura_su::MockSessionEnv::default());
+        let (bootloader_locked, verified_boot_state) = match bl_guard.bootloader_state() {
+            aura_su::BootloaderState::Unlocked { .. } => (Some(false), "orange".to_string()),
+            aura_su::BootloaderState::Locked {
+                verified_boot_state,
+                ..
+            } => (Some(true), verified_boot_state.to_ascii_lowercase()),
+            aura_su::BootloaderState::UnknownFailClosed { .. } => (None, String::new()),
+        };
         let detail = if has_vault && has_pub {
-            "vault-keys.enc (0600) & su.pub present; ready for aura avb verify-chain"
+            "vault-keys.enc (0600) & su.pub present; ready for aura avb verify"
         } else if has_vault {
             "vault-keys.enc present; /etc/aura/su.pub missing"
         } else {
-            "No vault-keys.enc enrolled yet — run `aura avb keygen` first"
+            "No vault-keys.enc enrolled yet — run `aura avb keygen --out <dir>` first"
         };
         IpcResponse::ok(serde_json::json!({
             "ready": has_vault && has_pub,
             "has_vault_keys": has_vault,
             "has_su_pub": has_pub,
+            "pkmd_sha256": pkmd_sha256,
+            "bootloader_locked": bootloader_locked,
+            "verified_boot_state": verified_boot_state,
             "detail": detail,
         }))
     }

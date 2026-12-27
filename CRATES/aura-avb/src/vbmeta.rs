@@ -12,6 +12,7 @@ pub const AVB_HEADER_SIZE: usize = 256;
 pub const AVB_DESC_TAG_PROPERTY: u64 = 0;
 pub const AVB_DESC_TAG_HASHTREE: u64 = 1;
 pub const AVB_DESC_TAG_HASH: u64 = 2;
+pub const AVB_DESC_TAG_KERNEL_CMDLINE: u64 = 3;
 pub const AVB_DESC_TAG_CHAIN_PARTITION: u64 = 4;
 
 /// Parsed 256-byte `AvbVBMetaImageHeader`.
@@ -45,6 +46,30 @@ pub struct PropertyDescriptor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HashtreeDescriptor {
+    pub dm_verity_version: u32,
+    pub image_size: u64,
+    pub tree_offset: u64,
+    pub tree_size: u64,
+    pub data_block_size: u32,
+    pub hash_block_size: u32,
+    pub fec_num_roots: u32,
+    pub fec_offset: u64,
+    pub fec_size: u64,
+    pub hash_algorithm: String,
+    pub flags: u32,
+    pub partition_name: String,
+    pub salt: Vec<u8>,
+    pub root_digest: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelCmdlineDescriptor {
+    pub flags: u32,
+    pub cmdline: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HashDescriptor {
     pub image_size: u64,
     pub hash_algorithm: String,
@@ -66,9 +91,11 @@ pub struct ChainPartitionDescriptor {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AvbDescriptor {
     Property(PropertyDescriptor),
+    Hashtree(HashtreeDescriptor),
     Hash(HashDescriptor),
+    KernelCmdline(KernelCmdlineDescriptor),
     ChainPartition(ChainPartitionDescriptor),
-    /// Preserves Hashtree (`tag=1`) and OEM descriptors byte-for-byte.
+    /// Preserves unknown or OEM-extended descriptors byte-for-byte.
     Raw {
         tag: u64,
         body: Vec<u8>,
@@ -95,6 +122,7 @@ pub struct VbMetaBuildOptions {
     pub rollback_index_location: u32,
     pub release_string: String,
     pub min_size: usize,
+    pub required_libavb_version_minor: u32,
 }
 
 impl Default for VbMetaBuildOptions {
@@ -105,6 +133,7 @@ impl Default for VbMetaBuildOptions {
             rollback_index_location: 0,
             release_string: "aura-avb 1.0".to_string(),
             min_size: 4096,
+            required_libavb_version_minor: 0,
         }
     }
 }
@@ -174,6 +203,11 @@ pub fn parse_vbmeta(bytes: &[u8]) -> AvbResult<ParsedVbMeta> {
         .map_err(|_| AvbError::InvalidFormat("auth block size overflow".into()))?;
     let aux_len = usize::try_from(header.auxiliary_data_block_size)
         .map_err(|_| AvbError::InvalidFormat("aux block size overflow".into()))?;
+    if !auth_len.is_multiple_of(64) || !aux_len.is_multiple_of(64) {
+        return Err(AvbError::InvalidFormat(
+            "vbmeta auth/aux block sizes must be multiples of 64".into(),
+        ));
+    }
     let aux_start = AVB_HEADER_SIZE
         .checked_add(auth_len)
         .ok_or_else(|| AvbError::InvalidFormat("auth offset overflow".into()))?;
@@ -280,6 +314,89 @@ fn parse_descriptors(desc_bytes: &[u8]) -> AvbResult<Vec<AvbDescriptor>> {
                     }
                 }
             }
+            AVB_DESC_TAG_HASHTREE if body.len() >= 164 => {
+                let dm_verity_version = read_be_u32(body, 0)?;
+                let image_size = read_be_u64(body, 4)?;
+                let tree_offset = read_be_u64(body, 12)?;
+                let tree_size = read_be_u64(body, 20)?;
+                let data_block_size = read_be_u32(body, 28)?;
+                let hash_block_size = read_be_u32(body, 32)?;
+                let fec_num_roots = read_be_u32(body, 36)?;
+                let fec_offset = read_be_u64(body, 40)?;
+                let fec_size = read_be_u64(body, 48)?;
+                let alg_raw = &body[56..88];
+                let alg_end = alg_raw
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(alg_raw.len());
+                let hash_algorithm = String::from_utf8_lossy(&alg_raw[..alg_end]).to_string();
+                let pn_len = read_be_u32(body, 88)? as usize;
+                let salt_len = read_be_u32(body, 92)? as usize;
+                let root_len = read_be_u32(body, 96)? as usize;
+                let flags = read_be_u32(body, 100)?;
+                let reserved_zero = body[104..164].iter().all(|&b| b == 0);
+                let pn_start = 164usize;
+                let pn_end = pn_start.saturating_add(pn_len);
+                let salt_end = pn_end.saturating_add(salt_len);
+                let root_end = salt_end.saturating_add(root_len);
+                let padded_end = align_up(root_end, 8);
+                let alg_clean = alg_raw[alg_end..].iter().all(|&b| b == 0)
+                    && core::str::from_utf8(&alg_raw[..alg_end]).is_ok();
+                let pn_utf8 = body
+                    .get(pn_start..pn_end)
+                    .is_some_and(|b| core::str::from_utf8(b).is_ok());
+                if reserved_zero
+                    && alg_clean
+                    && pn_utf8
+                    && padded_end == body.len()
+                    && root_end <= body.len()
+                    && body[root_end..].iter().all(|&b| b == 0)
+                {
+                    AvbDescriptor::Hashtree(HashtreeDescriptor {
+                        dm_verity_version,
+                        image_size,
+                        tree_offset,
+                        tree_size,
+                        data_block_size,
+                        hash_block_size,
+                        fec_num_roots,
+                        fec_offset,
+                        fec_size,
+                        hash_algorithm,
+                        flags,
+                        partition_name: String::from_utf8_lossy(&body[pn_start..pn_end])
+                            .to_string(),
+                        salt: body[pn_end..salt_end].to_vec(),
+                        root_digest: body[salt_end..root_end].to_vec(),
+                    })
+                } else {
+                    AvbDescriptor::Raw {
+                        tag,
+                        body: body.to_vec(),
+                    }
+                }
+            }
+            AVB_DESC_TAG_KERNEL_CMDLINE if body.len() >= 8 => {
+                let flags = read_be_u32(body, 0)?;
+                let cmd_len = read_be_u32(body, 4)? as usize;
+                let cmd_end = 8usize.saturating_add(cmd_len);
+                let padded_end = align_up(cmd_end, 8);
+                if cmd_end <= body.len()
+                    && padded_end == body.len()
+                    && body[cmd_end..].iter().all(|&b| b == 0)
+                    && let Ok(cmdline) = core::str::from_utf8(&body[8..cmd_end])
+                {
+                    AvbDescriptor::KernelCmdline(KernelCmdlineDescriptor {
+                        flags,
+                        cmdline: cmdline.to_string(),
+                    })
+                } else {
+                    AvbDescriptor::Raw {
+                        tag,
+                        body: body.to_vec(),
+                    }
+                }
+            }
             AVB_DESC_TAG_HASH if body.len() >= 116 => {
                 let image_size = read_be_u64(body, 0)?;
                 let alg_raw = &body[8..40];
@@ -359,6 +476,41 @@ fn encode_descriptor(desc: &AvbDescriptor) -> Vec<u8> {
             b.extend_from_slice(&p.value);
             b.push(0);
             (AVB_DESC_TAG_PROPERTY, b)
+        }
+        AvbDescriptor::Hashtree(h) => {
+            let pn = h.partition_name.as_bytes();
+            let mut alg = [0u8; 32];
+            let ab = h.hash_algorithm.as_bytes();
+            let copy_len = ab.len().min(31);
+            alg[..copy_len].copy_from_slice(&ab[..copy_len]);
+            let mut b = Vec::with_capacity(164 + pn.len() + h.salt.len() + h.root_digest.len());
+            b.extend_from_slice(&h.dm_verity_version.to_be_bytes());
+            b.extend_from_slice(&h.image_size.to_be_bytes());
+            b.extend_from_slice(&h.tree_offset.to_be_bytes());
+            b.extend_from_slice(&h.tree_size.to_be_bytes());
+            b.extend_from_slice(&h.data_block_size.to_be_bytes());
+            b.extend_from_slice(&h.hash_block_size.to_be_bytes());
+            b.extend_from_slice(&h.fec_num_roots.to_be_bytes());
+            b.extend_from_slice(&h.fec_offset.to_be_bytes());
+            b.extend_from_slice(&h.fec_size.to_be_bytes());
+            b.extend_from_slice(&alg);
+            b.extend_from_slice(&(pn.len() as u32).to_be_bytes());
+            b.extend_from_slice(&(h.salt.len() as u32).to_be_bytes());
+            b.extend_from_slice(&(h.root_digest.len() as u32).to_be_bytes());
+            b.extend_from_slice(&h.flags.to_be_bytes());
+            b.extend_from_slice(&[0u8; 60]);
+            b.extend_from_slice(pn);
+            b.extend_from_slice(&h.salt);
+            b.extend_from_slice(&h.root_digest);
+            (AVB_DESC_TAG_HASHTREE, b)
+        }
+        AvbDescriptor::KernelCmdline(k) => {
+            let cb = k.cmdline.as_bytes();
+            let mut b = Vec::with_capacity(8 + cb.len());
+            b.extend_from_slice(&k.flags.to_be_bytes());
+            b.extend_from_slice(&(cb.len() as u32).to_be_bytes());
+            b.extend_from_slice(cb);
+            (AVB_DESC_TAG_KERNEL_CMDLINE, b)
         }
         AvbDescriptor::Hash(h) => {
             let pn = h.partition_name.as_bytes();
@@ -441,10 +593,29 @@ pub fn build_signed_vbmeta(
     let sig_len = algo.signature_len();
     let auth_size = align_up(hash_len + sig_len, 64);
 
+    let mut required_minor = opts.required_libavb_version_minor;
+    for d in descriptors {
+        match d {
+            AvbDescriptor::Hash(h) if h.flags != 0 || h.digest.is_empty() => {
+                required_minor = required_minor.max(1);
+            }
+            AvbDescriptor::Hashtree(ht) if ht.flags != 0 || ht.root_digest.is_empty() => {
+                required_minor = required_minor.max(1);
+            }
+            AvbDescriptor::ChainPartition(c) if c.flags != 0 => {
+                required_minor = required_minor.max(3);
+            }
+            _ => {}
+        }
+    }
+    if opts.rollback_index_location > 0 {
+        required_minor = required_minor.max(2);
+    }
+
     let mut header = [0u8; AVB_HEADER_SIZE];
     header[0..4].copy_from_slice(AVB_MAGIC);
     header[4..8].copy_from_slice(&1u32.to_be_bytes());
-    header[8..12].copy_from_slice(&0u32.to_be_bytes());
+    header[8..12].copy_from_slice(&required_minor.to_be_bytes());
     header[12..20].copy_from_slice(&(auth_size as u64).to_be_bytes());
     header[20..28].copy_from_slice(&(aux_size as u64).to_be_bytes());
     header[28..32].copy_from_slice(&algo.as_u32().to_be_bytes());
@@ -549,6 +720,7 @@ pub fn rebuild_vbmeta_updating_partition(
             rollback_index_location: parsed.header.rollback_index_location,
             release_string: "aura-avb 1.0".to_string(),
             min_size: stock_vbmeta.len().max(4096),
+            required_libavb_version_minor: parsed.header.required_libavb_version_minor,
         },
     )
 }
@@ -655,5 +827,70 @@ mod tests {
             d,
             AvbDescriptor::ChainPartition(c) if c.partition_name == "init_boot" && c.public_key == vault_pkmd
         )));
+    }
+
+    #[test]
+    fn hashtree_and_kernel_cmdline_descriptors_roundtrip_and_bump_version_minor() {
+        let kp = AvbKeyPair::generate_with_seed(2048, [9u8; 32]).unwrap();
+        let ht = AvbDescriptor::Hashtree(HashtreeDescriptor {
+            dm_verity_version: 1,
+            image_size: 1_048_576,
+            tree_offset: 1_048_576,
+            tree_size: 16_384,
+            data_block_size: 4096,
+            hash_block_size: 4096,
+            fec_num_roots: 2,
+            fec_offset: 1_064_960,
+            fec_size: 8192,
+            hash_algorithm: "sha256".into(),
+            flags: 2, // CHECK_AT_MOST_ONCE
+            partition_name: "system".into(),
+            salt: vec![0x33; 32],
+            root_digest: vec![0x44; 32],
+        });
+        let kc = AvbDescriptor::KernelCmdline(KernelCmdlineDescriptor {
+            flags: 1,
+            cmdline: "dm=\"1 vroot none ro 1,0 2048 verity\"".into(),
+        });
+        let cp = AvbDescriptor::ChainPartition(ChainPartitionDescriptor {
+            rollback_index_location: 5,
+            flags: 1, // DO_NOT_USE_AB => minor >= 3
+            partition_name: "vendor_boot".into(),
+            public_key: encode_pkmd(&kp.public_key()).unwrap(),
+        });
+        let vb = build_signed_vbmeta(
+            &[ht.clone(), kc.clone(), cp.clone()],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            &VbMetaBuildOptions {
+                rollback_index: 42,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let parsed = parse_vbmeta(&vb).unwrap();
+        assert_eq!(parsed.header.required_libavb_version_minor, 3);
+        assert_eq!(parsed.header.rollback_index, 42);
+        assert!(parsed.descriptors.contains(&ht));
+        assert!(parsed.descriptors.contains(&kc));
+        assert!(parsed.descriptors.contains(&cp));
+
+        // Ensure rebuild preserves rollback_index and required minor.
+        let kp2 = AvbKeyPair::generate_with_seed(2048, [10u8; 32]).unwrap();
+        let pk2 = encode_pkmd(&kp2.public_key()).unwrap();
+        let rebuilt = rebuild_vbmeta_updating_partition(
+            &vb,
+            "vendor_boot",
+            None,
+            Some(&pk2),
+            &kp2,
+            AvbAlgorithm::Sha256Rsa2048,
+        )
+        .unwrap();
+        let reparsed = parse_vbmeta(&rebuilt).unwrap();
+        assert_eq!(reparsed.header.rollback_index, 42);
+        assert_eq!(reparsed.header.required_libavb_version_minor, 3);
+        assert!(reparsed.descriptors.contains(&ht));
+        assert!(reparsed.descriptors.contains(&kc));
     }
 }

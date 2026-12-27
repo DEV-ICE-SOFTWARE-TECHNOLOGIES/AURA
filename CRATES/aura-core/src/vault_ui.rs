@@ -50,6 +50,10 @@ pub struct VaultUiState {
     pub pkmd_fingerprint: Option<String>,
     pub last_chain_verified: bool,
     pub live_probed: bool,
+    #[serde(default)]
+    pub verified_boot_state: String,
+    #[serde(default)]
+    pub bootloader_locked: Option<bool>,
 }
 
 impl VaultUiState {

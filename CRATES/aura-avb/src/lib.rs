@@ -19,6 +19,7 @@ pub mod key;
 pub mod ota_pipeline;
 pub mod ota_sign;
 pub mod pkmd;
+pub mod sign;
 pub mod vault;
 pub mod vbmeta;
 pub mod verify;
@@ -57,30 +58,36 @@ pub use footer::{
     append_signed_avb_hash_footer, parse_avb_footer,
 };
 pub use key::{AvbAlgorithm, AvbKeyPair, SeededCtrRng};
-#[cfg(feature = "full")]
-pub use ota_pipeline::LoopbackOtaServer;
 pub use ota_pipeline::{
-    AutoOtaPlan, OTACERTS_BACKING_PATH, OTACERTS_TARGET_PATH, OtaResignMode,
-    build_otacerts_vfs_rule, plan_auto_ota_resign,
+    AutoOtaPlan, InactiveSlotResignReport, InactiveSlotResignRequest, OTACERTS_BACKING_PATH,
+    OTACERTS_TARGET_PATH, OtaResignMode, build_otacerts_vfs_rule, plan_auto_ota_resign,
+    resign_inactive_slot_images,
 };
+#[cfg(feature = "full")]
+pub use ota_pipeline::{LoopbackOtaServer, resign_inactive_slot_for_ota};
 pub use ota_sign::{
     OtaZipVerifyReport, build_otacerts_zip, build_self_signed_ota_x509_der,
     sign_whole_file_ota_zip, verify_whole_file_ota_zip,
 };
 pub use pkmd::{DecodedPkmd, compute_n0inv, compute_rr, decode_pkmd, encode_pkmd};
-#[cfg(feature = "full")]
-pub use vault::save_vault_file_atomic;
+pub use sign::{
+    AvbImageInspection, AvbImageKind, PIXEL_INIT_BOOT_MAX_BYTES, inspect_avb_image,
+    resign_vbmeta_for_init_boot, sign_partition_hash, strip_avb_footer_if_present,
+};
 pub use vault::{
     VAULT_KEYS_PATH, VAULT_MAGIC, VaultArgon2Params, VaultKeyBundle, decrypt_vault_bundle,
     encrypt_vault_bundle,
 };
+#[cfg(feature = "full")]
+pub use vault::{encrypt_vault_bundle_random, save_vault_file_atomic};
 pub use vbmeta::{
-    AVB_DESC_TAG_CHAIN_PARTITION, AVB_DESC_TAG_HASH, AVB_DESC_TAG_HASHTREE, AVB_DESC_TAG_PROPERTY,
-    AVB_HEADER_SIZE, AVB_MAGIC, AvbDescriptor, ChainPartitionDescriptor, HashDescriptor,
+    AVB_DESC_TAG_CHAIN_PARTITION, AVB_DESC_TAG_HASH, AVB_DESC_TAG_HASHTREE,
+    AVB_DESC_TAG_KERNEL_CMDLINE, AVB_DESC_TAG_PROPERTY, AVB_HEADER_SIZE, AVB_MAGIC, AvbDescriptor,
+    ChainPartitionDescriptor, HashDescriptor, HashtreeDescriptor, KernelCmdlineDescriptor,
     ParsedVbMeta, PropertyDescriptor, VbMetaBuildOptions, VbMetaHeader, build_signed_vbmeta,
     parse_vbmeta, rebuild_vbmeta_updating_partition,
 };
 pub use verify::{
-    ChainVerificationReport, VerificationCheck, verify_lock_set, verify_partition_footer,
-    verify_vbmeta_signature,
+    ChainVerificationReport, VerificationCheck, verify_lock_set, verify_lock_set_with_budget,
+    verify_partition_footer, verify_vbmeta_signature,
 };

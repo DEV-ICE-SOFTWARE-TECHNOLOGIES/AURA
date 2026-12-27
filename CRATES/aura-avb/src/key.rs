@@ -3,6 +3,7 @@
 use core::convert::Infallible;
 
 use aura_su::ZeroizingSecret;
+use base64::Engine;
 use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use rsa::rand_core::{TryCryptoRng, TryRng};
@@ -196,6 +197,46 @@ impl AvbKeyPair {
         Ok(Self { private, key_bits })
     }
 
+    /// Encodes the private key as PKCS#8 PEM inside `ZeroizingSecret` (64-char base64 lines).
+    pub fn to_pkcs8_pem(&self) -> AvbResult<ZeroizingSecret> {
+        let der = self.to_pkcs8_der()?;
+        let mut b64 = base64::engine::general_purpose::STANDARD.encode(der.as_bytes_slice());
+        let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            if let Ok(line) = core::str::from_utf8(chunk) {
+                pem.push_str(line);
+                pem.push('\n');
+            }
+        }
+        pem.push_str("-----END PRIVATE KEY-----\n");
+        zeroize_string(&mut b64);
+        Ok(ZeroizingSecret::from_string(pem))
+    }
+
+    /// Decodes a PKCS#8 private key from either raw DER or PEM bytes inside `ZeroizingSecret`.
+    pub fn from_pkcs8_bytes(secret: &ZeroizingSecret) -> AvbResult<Self> {
+        let raw = secret.as_bytes_slice();
+        if let Ok(text) = core::str::from_utf8(raw)
+            && text.contains("-----BEGIN")
+        {
+            let mut stripped = String::with_capacity(text.len());
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with("-----") {
+                    continue;
+                }
+                stripped.push_str(trimmed);
+            }
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(stripped.as_bytes())
+                .map_err(|e| AvbError::Crypto(format!("PKCS#8 PEM base64 decode failed: {e}")))?;
+            zeroize_string(&mut stripped);
+            let der_secret = ZeroizingSecret::from_bytes(der);
+            return Self::from_pkcs8_der(&der_secret);
+        }
+        Self::from_pkcs8_der(secret)
+    }
+
     pub fn public_key(&self) -> PublicKey {
         self.private.to_public_key()
     }
@@ -247,6 +288,11 @@ impl AvbKeyPair {
     }
 }
 
+fn zeroize_string(s: &mut String) {
+    let mut bytes = core::mem::take(s).into_bytes();
+    bytes.fill(0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +310,26 @@ mod tests {
 
         let der = kp1.to_pkcs8_der().unwrap();
         let restored = AvbKeyPair::from_pkcs8_der(&der).unwrap();
+        let restored_from_der_auto = AvbKeyPair::from_pkcs8_bytes(&der).unwrap();
+        assert_eq!(
+            restored.public_key_sha256_fingerprint().unwrap(),
+            restored_from_der_auto
+                .public_key_sha256_fingerprint()
+                .unwrap()
+        );
+
+        let pem = kp1.to_pkcs8_pem().unwrap();
+        assert!(
+            core::str::from_utf8(pem.as_bytes_slice())
+                .unwrap()
+                .starts_with("-----BEGIN PRIVATE KEY-----\n")
+        );
+        let restored_from_pem = AvbKeyPair::from_pkcs8_bytes(&pem).unwrap();
+        assert_eq!(
+            kp1.public_key_sha256_fingerprint().unwrap(),
+            restored_from_pem.public_key_sha256_fingerprint().unwrap()
+        );
+
         let msg = b"AURA Vault AVB2 deterministic signature test";
         let sig256 = restored.sign_pkcs1v15_sha256(msg).unwrap();
         assert_eq!(sig256.len(), 256);

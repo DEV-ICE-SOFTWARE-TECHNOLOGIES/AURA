@@ -107,11 +107,17 @@ pub fn append_signed_avb_hash_footer(
             rollback_index_location: 0,
             release_string: "aura-avb 1.0".to_string(),
             min_size: 4096,
+            required_libavb_version_minor: 0,
         },
     )?;
 
-    let need = payload
+    // Align vbmeta_offset up to 4096-byte block boundary (matching AOSP avbtool add_hash_footer).
+    let vb_off = (payload
         .len()
+        .checked_add(4095)
+        .ok_or_else(|| AvbError::InvalidFormat("vbmeta offset overflow".into()))?)
+        & !4095usize;
+    let need = vb_off
         .checked_add(vbmeta_bytes.len())
         .and_then(|v| v.checked_add(AVB_FOOTER_SIZE))
         .ok_or_else(|| AvbError::InvalidFormat("footer size overflow".into()))?;
@@ -124,7 +130,6 @@ pub fn append_signed_avb_hash_footer(
 
     let mut out = vec![0u8; partition_size];
     out[..payload.len()].copy_from_slice(payload);
-    let vb_off = payload.len();
     out[vb_off..vb_off + vbmeta_bytes.len()].copy_from_slice(&vbmeta_bytes);
 
     let f_off = partition_size - AVB_FOOTER_SIZE;
@@ -162,6 +167,11 @@ pub fn parse_avb_footer(image: &[u8]) -> AvbResult<ParsedAvbFooter> {
         ])
     };
     let version_major = read_u32(4);
+    if version_major > 1 {
+        return Err(AvbError::InvalidFormat(format!(
+            "unsupported AVBf footer version_major {version_major}"
+        )));
+    }
     let version_minor = read_u32(8);
     let original_image_size = read_u64(12);
     let vbmeta_offset = read_u64(20);
@@ -239,9 +249,30 @@ mod tests {
         assert!(res.avb_footer_applied);
         let parsed = parse_avb_footer(&res.image_bytes).unwrap();
         assert_eq!(parsed.vbmeta.header.flags, 0);
+        assert_eq!(parsed.vbmeta_offset % 4096, 0);
         assert_eq!(
             parsed.vbmeta.header.algorithm_type,
             AvbAlgorithm::Sha256Rsa2048.as_u32()
         );
+    }
+
+    #[test]
+    fn append_signed_avb_hash_footer_aligns_vbmeta_offset_to_4k() {
+        let kp = AvbKeyPair::generate_with_seed(2048, [0x78u8; 32]).unwrap();
+        let unaligned_payload = vec![0x5Au8; 5000];
+        let img = append_signed_avb_hash_footer(
+            &unaligned_payload,
+            64 * 1024,
+            "init_boot",
+            &[],
+            &kp,
+            AvbAlgorithm::Sha256Rsa2048,
+            0,
+            None,
+        )
+        .unwrap();
+        let parsed = parse_avb_footer(&img).unwrap();
+        assert_eq!(parsed.original_image_size, 5000);
+        assert_eq!(parsed.vbmeta_offset, 8192);
     }
 }
