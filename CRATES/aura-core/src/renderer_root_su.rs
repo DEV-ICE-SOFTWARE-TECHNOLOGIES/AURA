@@ -1713,6 +1713,27 @@ pub(crate) fn render_root_vault(
                 );
             }
             y += bh + 10.0 * dp;
+            if ss_alpha > 0.01 && vt.stage_slug == "dry_run_flashed" && !vt.boot_id_changed {
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, bh),
+                    if is_de {
+                        "Jetzt neu starten (noch entsperrt)"
+                    } else {
+                        "Reboot Now (Still Unlocked)"
+                    },
+                    CarbonIcon::Shield,
+                    pal.support_warning,
+                    pal.support_warning,
+                    ibm::GRAY_100,
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::VaultRebootUnlocked,
+                );
+                y += bh + 10.0 * dp;
+            }
         }
         VaultWizardStep::Step4Handoff => {
             if ss_alpha > 0.01 {

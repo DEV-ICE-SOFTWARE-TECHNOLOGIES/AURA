@@ -1,24 +1,112 @@
 //! Minimal static PID 1 wrapper (`aura-init`) for AURA-SU `init_boot.img` integration.
 //!
 //! Responsibilities (strictly fail-safe):
-//!   1. Read `/etc/aura/su.pub` and `/etc/aura/boot.cfg` from early initramfs.
-//!   2. Load `/aura_su.ko` via `SYS_finit_module` with pinned Ed25519 key & boot params.
-//!   3. Log a single diagnostic line to `/dev/kmsg`.
-//!   4. Unconditionally `execv("/init.real", argv)` so stock Android always boots normally,
-//!      even if module loading fails for any reason.
+//!   1. Read `/aura_su.pub` and `/aura_boot.cfg` from early initramfs.
+//!   2. For self-contained empty-`/data` images (`aura_daemon.gz` / `aura_daemon.lz4`),
+//!      decompress the daemon strictly before `SwitchRoot`, hold unlinked read-only FDs
+//!      (`3..=8`) inside a short-lived forked child (zero writes, `SIGTERM` exit, 180 s cap),
+//!      and point `daemon_path=/proc/<holder_pid>/fd/3`.
+//!   3. Load `/aura_su.ko` via `SYS_finit_module` with pinned Ed25519 key & boot params.
+//!   4. Unconditionally restore `/init.real -> /init` and `execv("/init", argv)` so stock
+//!      Android always boots normally, even if staging or module loading fails.
+
+#[cfg(target_os = "linux")]
+static HOLDER_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+extern "C" fn holder_sigterm_handler(_sig: libc::c_int) {
+    HOLDER_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
 
 #[cfg(target_os = "linux")]
 fn linux_main() {
     use std::ffi::CString;
     use std::fs::{self, OpenOptions};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::IntoRawFd;
 
     fn kmsg(msg: &str) {
         if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/kmsg") {
             let _ = writeln!(f, "<6>aura-init: {msg}");
         }
+    }
+
+    fn open_ro_fd(path: &str) -> libc::c_int {
+        let Ok(c) = CString::new(path) else {
+            return -1;
+        };
+        // SAFETY: NUL-terminated path with O_RDONLY only.
+        unsafe { libc::open(c.as_ptr(), libc::O_RDONLY) }
+    }
+
+    fn zeroize_bytes(buf: &mut [u8]) {
+        for b in buf {
+            // SAFETY: volatile zeroization prevents compiler elision.
+            unsafe {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+    }
+
+    fn spawn_fd_holder(src_fds: [libc::c_int; 6]) -> Option<libc::pid_t> {
+        // SAFETY: fork in single-threaded early PID 1 before threads exist.
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return None;
+        }
+        if pid == 0 {
+            // Move all source FDs above slot 16 first so target slots 3..=8 never collide.
+            let mut high = [-1 as libc::c_int; 6];
+            for (i, &fd) in src_fds.iter().enumerate() {
+                if fd >= 0 {
+                    // SAFETY: valid open fd duplicated to >= 16 via F_DUPFD.
+                    let nfd = unsafe { libc::fcntl(fd, libc::F_DUPFD, 16) };
+                    if nfd >= 0 {
+                        high[i] = nfd;
+                    }
+                }
+            }
+            for &fd in &src_fds {
+                if fd >= 0 {
+                    // SAFETY: closing original descriptor after moving high.
+                    unsafe { libc::close(fd) };
+                }
+            }
+            for fd in 3..=15 {
+                // SAFETY: clearing target slots 3..=8 and low scratch FDs.
+                unsafe { libc::close(fd) };
+            }
+            for (i, &fd) in high.iter().enumerate() {
+                if fd >= 0 {
+                    let target = (3 + i) as libc::c_int;
+                    // SAFETY: moving FD cleanly into fixed slot 3..=8.
+                    unsafe {
+                        libc::dup2(fd, target);
+                        libc::close(fd);
+                    }
+                }
+            }
+            // SAFETY: installing simple async-signal-safe SIGTERM handler.
+            unsafe {
+                libc::signal(
+                    libc::SIGTERM,
+                    holder_sigterm_handler as *const () as libc::sighandler_t,
+                );
+            }
+            // Hold read-only unlinked FDs alive up to 180 s (or until aurad sends SIGTERM).
+            for _ in 0..180 {
+                if HOLDER_STOP.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                // SAFETY: sleeping 1 s in holder child process.
+                unsafe { libc::sleep(1) };
+            }
+            // SAFETY: immediate exit without running parent destructors/atexit.
+            unsafe { libc::_exit(0) };
+        }
+        Some(pid)
     }
 
     let mut pubkey_hex = fs::read_to_string("/aura_su.pub")
@@ -63,6 +151,7 @@ fn linux_main() {
 
     // Empty-/data Cold-Start Bootstrap: generate an ephemeral Ed25519 keypair in early init
     // before zygote when configured with `cold_start_bootstrap=1` and no pinned key yet.
+    let mut cold_seed_hex: Option<String> = None;
     if cold_start_bootstrap && (pubkey_hex.is_empty() || pubkey_hex == "cold_bootstrap") {
         let mut seed = [0u8; 32];
         let mut got_random = false;
@@ -71,68 +160,112 @@ fn linux_main() {
             unsafe { libc::syscall(libc::SYS_getrandom, seed.as_mut_ptr(), seed.len(), 0u32) };
         if gr_rc == 32 {
             got_random = true;
-        } else if let Ok(mut f) = fs::File::open("/dev/urandom") {
-            use std::io::Read;
-            if f.read_exact(&mut seed).is_ok() {
-                got_random = true;
-            }
+        } else if let Ok(mut f) = fs::File::open("/dev/urandom")
+            && f.read_exact(&mut seed).is_ok()
+        {
+            got_random = true;
         }
         if got_random {
-            use std::os::unix::fs::PermissionsExt;
             let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
             let pk = sk.verifying_key().to_bytes();
-            let mut seed_hex = hex::encode(seed);
+            cold_seed_hex = Some(hex::encode(seed));
             pubkey_hex = hex::encode(pk);
-            if fs::write("/dev/.aura_cold_su.key", seed_hex.as_bytes()).is_ok() {
-                let _ = fs::set_permissions(
-                    "/dev/.aura_cold_su.key",
-                    fs::Permissions::from_mode(0o600),
-                );
-                kmsg("cold-start: generated ephemeral Ed25519 su.key handoff");
-            }
-            // SAFETY: volatile zeroization prevents compiler elision.
-            unsafe {
-                for b in seed_hex.as_bytes_mut() {
-                    std::ptr::write_volatile(b, 0);
-                }
-            }
+            kmsg("cold-start: generated ephemeral Ed25519 su.key handoff");
         } else {
             kmsg("warn: cold-start CSPRNG failed; continuing without generated key");
         }
-        // SAFETY: volatile zeroization of raw seed.
-        for b in &mut seed {
-            unsafe {
-                std::ptr::write_volatile(b, 0);
+        zeroize_bytes(&mut seed);
+    }
+
+    // SwitchRoot-proof FD holder: decompress embedded daemon to `/aura_daemon.bin`, close write FD,
+    // reopen all self-contained assets read-only (`3..=8`), unlink them, and fork holder child.
+    let daemon_gz_present = std::path::Path::new("/aura_daemon.gz").is_file();
+    let daemon_lz4_present = std::path::Path::new("/aura_daemon.lz4").is_file();
+    if daemon_gz_present || daemon_lz4_present {
+        let tmp_bin = "/aura_daemon.bin";
+        let decomp_ok = if daemon_gz_present {
+            match fs::File::open("/aura_daemon.gz") {
+                Ok(src) => match fs::File::create(tmp_bin) {
+                    Ok(mut dst) => {
+                        let mut dec = flate2::read::GzDecoder::new(src);
+                        let res = std::io::copy(&mut dec, &mut dst).and_then(|_| dst.sync_all());
+                        drop(dst);
+                        res.is_ok()
+                    }
+                    Err(e) => {
+                        kmsg(&format!("warn: create {tmp_bin} failed: {e}"));
+                        false
+                    }
+                },
+                Err(e) => {
+                    kmsg(&format!("warn: open /aura_daemon.gz failed: {e}"));
+                    false
+                }
             }
+        } else {
+            match fs::read("/aura_daemon.lz4")
+                .ok()
+                .and_then(|raw| aura_su::boot_img_core::decompress_lz4_legacy(&raw).ok())
+            {
+                Some(bin) => fs::write(tmp_bin, &bin).is_ok(),
+                None => {
+                    kmsg("warn: decompress /aura_daemon.lz4 failed");
+                    false
+                }
+            }
+        };
+
+        if decomp_ok {
+            let _ = fs::set_permissions(tmp_bin, fs::Permissions::from_mode(0o700));
+            let fd_daemon = open_ro_fd(tmp_bin);
+            let _ = fs::remove_file(tmp_bin);
+
+            let fd_trigger = open_ro_fd("/aura_trigger_tpl.apk");
+            let fd_seed = if let Some(ref mut hex_seed) = cold_seed_hex {
+                let sp = "/aura_cold_su.key";
+                let ok = fs::write(sp, hex_seed.as_bytes()).is_ok();
+                zeroize_bytes(unsafe { hex_seed.as_bytes_mut() });
+                if ok {
+                    let _ = fs::set_permissions(sp, fs::Permissions::from_mode(0o600));
+                    let fd = open_ro_fd(sp);
+                    let _ = fs::remove_file(sp);
+                    fd
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            };
+            let fd_ko = open_ro_fd("/aura_su.ko");
+            let fd_init = open_ro_fd("/init");
+            let fd_dex = open_ro_fd("/aura_bridge.dex");
+
+            let fds = [fd_daemon, fd_trigger, fd_seed, fd_ko, fd_init, fd_dex];
+            if fd_daemon >= 0
+                && let Some(holder_pid) = spawn_fd_holder(fds)
+            {
+                daemon_path = Some(format!("/proc/{holder_pid}/fd/3"));
+                kmsg(&format!(
+                    "cold-start: FD holder pid={holder_pid} armed (/proc/{holder_pid}/fd/3)"
+                ));
+            } else {
+                kmsg("warn: cold-start FD holder failed to arm");
+            }
+            for fd in fds {
+                if fd >= 0 {
+                    // SAFETY: closing parent's copies after fork (or on failure).
+                    unsafe { libc::close(fd) };
+                }
+            }
+        } else {
+            let _ = fs::remove_file(tmp_bin);
+            kmsg("warn: cold-start daemon decompression failed; skipping holder");
         }
     }
 
-    // Stage optional self-contained runtime artifacts into tmpfs (`/dev/.aura_stage`, 0700)
-    // before restoring stock `/init`.
-    if std::path::Path::new("/aura_daemon.lz4").is_file()
-        || std::path::Path::new("/aura_trigger_tpl.apk").is_file()
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let stage_dir = std::path::Path::new("/dev/.aura_stage");
-        if fs::create_dir_all(stage_dir).is_ok() {
-            let _ = fs::set_permissions(stage_dir, fs::Permissions::from_mode(0o700));
-            for (src, dst, mode) in [
-                (
-                    "/aura_daemon.lz4",
-                    "/dev/.aura_stage/aura_daemon.lz4",
-                    0o600,
-                ),
-                (
-                    "/aura_trigger_tpl.apk",
-                    "/dev/.aura_stage/aura_trigger_tpl.apk",
-                    0o644,
-                ),
-            ] {
-                if std::path::Path::new(src).is_file() && fs::copy(src, dst).is_ok() {
-                    let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
-                }
-            }
-        }
+    if let Some(ref mut hex_seed) = cold_seed_hex {
+        // SAFETY: ensure seed buffer is always scrubbed even when no daemon was embedded.
+        zeroize_bytes(unsafe { hex_seed.as_bytes_mut() });
     }
 
     if skip_lkm {
@@ -173,8 +306,10 @@ fn linux_main() {
     let _ = fs::remove_file("/aura_su.ko");
     let _ = fs::remove_file("/aura_su.pub");
     let _ = fs::remove_file("/aura_boot.cfg");
+    let _ = fs::remove_file("/aura_daemon.gz");
     let _ = fs::remove_file("/aura_daemon.lz4");
     let _ = fs::remove_file("/aura_trigger_tpl.apk");
+    let _ = fs::remove_file("/aura_bridge.dex");
     let exec_path = if fs::rename("/init.real", "/init").is_ok() {
         "/init"
     } else {

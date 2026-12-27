@@ -544,6 +544,7 @@ mod tests {
             self_contained: Some(aura_su::SelfContainedPayload {
                 aura_daemon_bin: None,
                 trigger_template_apk: None,
+                bridge_dex: None,
                 cold_start_bootstrap: true,
             }),
             epoch_s: 1_760_000_000,

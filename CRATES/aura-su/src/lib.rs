@@ -90,7 +90,7 @@ pub use boot_patch::{
 #[cfg(feature = "full")]
 pub use cold_bootstrap::{
     AURA_RUNTIME_PUB_PATH, COLD_KEY_HANDOFF_PATH, COLD_STAGE_DIR, ColdStartConfig, ColdStartReport,
-    run_empty_data_cold_bootstrap,
+    parse_memfd_holder_pid, run_empty_data_cold_bootstrap,
 };
 pub use error::{RootError, RootResult};
 #[cfg(feature = "full")]

@@ -2039,6 +2039,7 @@ pub extern "C" fn aura_wasm_avb_verify_chain_demo() -> usize {
                 self_contained: Some(aura_su::SelfContainedPayload {
                     aura_daemon_bin: None,
                     trigger_template_apk: None,
+                    bridge_dex: None,
                     cold_start_bootstrap: true,
                 }),
                 enforce_pixel_8mb_budget: true,

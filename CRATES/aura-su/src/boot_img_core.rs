@@ -901,10 +901,12 @@ pub const COLD_START_AUTO_PUBKEY: &str = "cold_bootstrap";
 /// a factory reset / `fastboot flashing lock` wipe of `/data`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SelfContainedPayload<'a> {
-    /// Raw `aura` / `aurad` binary (stored LZ4-legacy compressed as `aura_daemon.lz4` `0600`).
+    /// Raw `aura` / `aurad` binary (stored gzip-compressed as `aura_daemon.gz` `0600`).
     pub aura_daemon_bin: Option<&'a [u8]>,
     /// Zero-UI `AuraTrigger.apk` stub template (stored as `aura_trigger_tpl.apk` `0644`).
     pub trigger_template_apk: Option<&'a [u8]>,
+    /// Optional `AuraBridge.dex` GPU display bridge (stored as `aura_bridge.dex` `0644`).
+    pub bridge_dex: Option<&'a [u8]>,
     /// When true, emits `cold_start_bootstrap=1` in `aura_boot.cfg` for empty-`/data` cold start.
     pub cold_start_bootstrap: bool,
 }
@@ -1104,8 +1106,10 @@ pub fn patch_init_boot_aura_su_with_strategy(
         "aura_su.ko",
         "aura_su.pub",
         "aura_boot.cfg",
+        "aura_daemon.gz",
         "aura_daemon.lz4",
         "aura_trigger_tpl.apk",
+        "aura_bridge.dex",
     ];
     entries.retain(|e| !drop_names.contains(&e.name.as_str()));
 
@@ -1147,8 +1151,9 @@ pub fn patch_init_boot_aura_su_with_strategy(
     ));
 
     let mut self_contained_payload_bytes = 0usize;
-    let mut expect_daemon_lz4 = false;
+    let mut expect_daemon_gz = false;
     let mut expect_trigger_tpl = false;
+    let mut expect_bridge_dex = false;
     if let Some(sc) = &req.self_contained {
         if let Some(daemon_bin) = sc.aura_daemon_bin {
             if daemon_bin.is_empty() {
@@ -1156,11 +1161,17 @@ pub fn patch_init_boot_aura_su_with_strategy(
                     "self_contained aura_daemon_bin must not be empty".into(),
                 ));
             }
-            let compressed = compress_lz4_legacy(daemon_bin)?;
+            use std::io::Write;
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            enc.write_all(daemon_bin)
+                .map_err(|e| RootError::Backend(format!("gzip aura_daemon_bin failed: {e}")))?;
+            let compressed = enc
+                .finish()
+                .map_err(|e| RootError::Backend(format!("gzip finalize failed: {e}")))?;
             self_contained_payload_bytes =
                 self_contained_payload_bytes.saturating_add(compressed.len());
-            entries.push(CpioEntry::new("aura_daemon.lz4", 0o100600, compressed));
-            expect_daemon_lz4 = true;
+            entries.push(CpioEntry::new("aura_daemon.gz", 0o100600, compressed));
+            expect_daemon_gz = true;
         }
         if let Some(tpl_apk) = sc.trigger_template_apk {
             if tpl_apk.is_empty() {
@@ -1176,6 +1187,16 @@ pub fn patch_init_boot_aura_su_with_strategy(
                 tpl_apk.to_vec(),
             ));
             expect_trigger_tpl = true;
+        }
+        if let Some(dex) = sc.bridge_dex {
+            if dex.is_empty() {
+                return Err(RootError::Backend(
+                    "self_contained bridge_dex must not be empty".into(),
+                ));
+            }
+            self_contained_payload_bytes = self_contained_payload_bytes.saturating_add(dex.len());
+            entries.push(CpioEntry::new("aura_bridge.dex", 0o100644, dex.to_vec()));
+            expect_bridge_dex = true;
         }
     }
 
@@ -1306,9 +1327,13 @@ pub fn patch_init_boot_aura_su_with_strategy(
             )));
         }
     }
-    if expect_daemon_lz4 && !verify_entries.iter().any(|e| e.name == "aura_daemon.lz4") {
+    if expect_daemon_gz
+        && !verify_entries
+            .iter()
+            .any(|e| e.name == "aura_daemon.gz" || e.name == "aura_daemon.lz4")
+    {
         return Err(RootError::Backend(
-            "post-patch verification failed: missing aura_daemon.lz4".into(),
+            "post-patch verification failed: missing aura_daemon.gz".into(),
         ));
     }
     if expect_trigger_tpl
@@ -1318,6 +1343,11 @@ pub fn patch_init_boot_aura_su_with_strategy(
     {
         return Err(RootError::Backend(
             "post-patch verification failed: missing aura_trigger_tpl.apk".into(),
+        ));
+    }
+    if expect_bridge_dex && !verify_entries.iter().any(|e| e.name == "aura_bridge.dex") {
+        return Err(RootError::Backend(
+            "post-patch verification failed: missing aura_bridge.dex".into(),
         ));
     }
 
@@ -2105,6 +2135,7 @@ mod tests {
             self_contained: Some(SelfContainedPayload {
                 aura_daemon_bin: Some(b"DAEMON_BIN_CONTENT_FOR_COLD_START"),
                 trigger_template_apk: Some(b"PK\x03\x04STUB"),
+                bridge_dex: Some(b"dex\n039\0STUB"),
                 cold_start_bootstrap: true,
             }),
             enforce_pixel_8mb_budget: true,

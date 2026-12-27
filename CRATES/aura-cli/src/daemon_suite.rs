@@ -1286,7 +1286,20 @@ impl SuiteDaemonState {
                 );
             }
         };
-        let pubkey_hex = resolve_existing_su_pubkey_hex();
+        let aura_bin = match std::fs::read("/data/adb/aura/bin/aura") {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[aurad][vault] dry-run missing /data/adb/aura/bin/aura: {e}");
+                return IpcResponse::err(
+                    "MISSING_ASSET",
+                    format!("missing /data/adb/aura/bin/aura: {e}"),
+                    false,
+                );
+            }
+        };
+        let trigger_apk = std::fs::read("/data/adb/aura/assets/AuraTrigger.apk").ok();
+        let bridge_dex = std::fs::read("/data/adb/aura/AuraBridge.dex").ok();
+        let pubkey_hex = "cold_bootstrap";
         #[cfg(target_os = "linux")]
         let guard = aura_su::LockedBootloaderGuard::probe(&aura_su::LinuxSessionProbeEnv);
         #[cfg(not(target_os = "linux"))]
@@ -1299,11 +1312,12 @@ impl SuiteDaemonState {
             pkmd_path: Path::new(aura_avb::VAULT_PKMD_PATH),
             aura_init_bin: &init_bin,
             aura_su_ko: &lkm_bin,
-            pubkey_hex: &pubkey_hex,
+            pubkey_hex,
             kmi: &kmi,
             self_contained: Some(aura_su::SelfContainedPayload {
-                aura_daemon_bin: None,
-                trigger_template_apk: None,
+                aura_daemon_bin: Some(&aura_bin),
+                trigger_template_apk: trigger_apk.as_deref(),
+                bridge_dex: bridge_dex.as_deref(),
                 cold_start_bootstrap: true,
             }),
             epoch_s: crate::daemon::now_epoch_s(),

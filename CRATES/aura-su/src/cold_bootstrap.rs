@@ -30,6 +30,14 @@ pub const COLD_KEY_HANDOFF_PATH: &str = "/dev/.aura_cold_su.key";
 pub const COLD_STAGE_DIR: &str = "/dev/.aura_stage";
 pub const AURA_RUNTIME_PUB_PATH: &str = "/data/adb/aura/su.pub";
 
+/// Parses the cold-start FD-holder PID from `argv[0]` formatted as `"/proc/<pid>/fd/3"`.
+pub fn parse_memfd_holder_pid(argv0: &str) -> Option<u32> {
+    let rest = argv0.strip_prefix("/proc/")?;
+    let pid_str = rest.strip_suffix("/fd/3")?;
+    let pid = pid_str.parse::<u32>().ok()?;
+    (pid > 1).then_some(pid)
+}
+
 /// Configuration driving [`run_empty_data_cold_bootstrap`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColdStartConfig {
@@ -147,12 +155,16 @@ pub fn run_empty_data_cold_bootstrap(
         && sys.is_file(src)
     {
         let raw = sys.read_bytes(src)?;
-        let is_lz4 = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("lz4"));
-        let bin_bytes = if is_lz4 {
+        let ext = src.extension().and_then(|e| e.to_str());
+        let bin_bytes = if ext.is_some_and(|e| e.eq_ignore_ascii_case("lz4")) {
             decompress_lz4_legacy(&raw)?
+        } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("gz")) {
+            use std::io::Read;
+            let mut dec = flate2::read::GzDecoder::new(raw.as_slice());
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out)
+                .map_err(|e| RootError::Backend(format!("gunzip staged daemon failed: {e}")))?;
+            out
         } else {
             raw
         };
@@ -333,5 +345,14 @@ mod tests {
         // Idempotent re-run does not re-provision trigger.
         let rep_c = run_empty_data_cold_bootstrap(&sys, &cfg_booted).unwrap();
         assert!(rep_c.trigger_provisioned.is_none());
+    }
+
+    #[test]
+    fn parse_memfd_holder_pid_validates_format() {
+        assert_eq!(parse_memfd_holder_pid("/proc/42/fd/3"), Some(42));
+        assert_eq!(parse_memfd_holder_pid("/proc/1/fd/3"), None);
+        assert_eq!(parse_memfd_holder_pid("/data/adb/aura/bin/aura"), None);
+        assert_eq!(parse_memfd_holder_pid("/proc/abc/fd/3"), None);
+        assert_eq!(parse_memfd_holder_pid("/proc/99/fd/4"), None);
     }
 }

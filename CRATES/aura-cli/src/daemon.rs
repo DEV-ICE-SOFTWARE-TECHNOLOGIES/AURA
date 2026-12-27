@@ -2688,19 +2688,6 @@ mod unix_server {
             return;
         }
 
-        *trigger_boot_checked = true;
-        let pinned_pub_opt = fs::read_to_string("/sys/module/aura_su/parameters/pubkey_hex")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let _ = aura_su::run_empty_data_cold_bootstrap(
-            sys,
-            &aura_su::ColdStartConfig {
-                pinned_pubkey_hex: pinned_pub_opt,
-                boot_completed: true,
-                ..aura_su::ColdStartConfig::default()
-            },
-        );
         let maybe_cfg = if aura_su::load_trigger_config(sys).is_some() {
             aura_su::ensure_stealth_trigger(sys).ok().flatten()
         } else if persisted_tpl.is_file() {
@@ -2714,6 +2701,7 @@ mod unix_server {
         let Some(cfg) = maybe_cfg else {
             return;
         };
+        *trigger_boot_checked = true;
         let new_auth = cfg.to_auth_config();
         if new_auth != state.current_auth_config() {
             state.update_auth_config(new_auth.clone());
@@ -2844,6 +2832,137 @@ mod unix_server {
         aura_core::AutomationConfig::from_toml_strict(&raw).ok()
     }
 
+    #[cfg(target_os = "linux")]
+    fn maybe_stage_from_holder_and_reexec(sys: &RealSys, socket_path: &Path) {
+        use std::os::unix::process::CommandExt;
+
+        let argv0 = std::env::args().next().unwrap_or_default();
+        let Some(holder_pid) = aura_su::parse_memfd_holder_pid(&argv0) else {
+            return;
+        };
+        let proc_fd = |slot: u8| PathBuf::from(format!("/proc/{holder_pid}/fd/{slot}"));
+
+        // Wait up to 30 s for `/data` to be mounted and writable after Factory Reset.
+        let mut data_ready = false;
+        for _ in 0..150 {
+            let mounted = fs::read_to_string("/proc/mounts")
+                .map(|m| m.lines().any(|l| l.contains(" /data ")))
+                .unwrap_or(false);
+            if mounted
+                && fs::create_dir_all(aura_su::AURA_RUNTIME_BIN_DIR).is_ok()
+                && fs::create_dir_all(aura_su::AURA_RUNTIME_ASSETS_DIR).is_ok()
+            {
+                let _ = fs::set_permissions(
+                    aura_su::AURA_RUNTIME_DIR,
+                    fs::Permissions::from_mode(0o700),
+                );
+                let _ = fs::set_permissions(
+                    aura_su::AURA_RUNTIME_BIN_DIR,
+                    fs::Permissions::from_mode(0o700),
+                );
+                let _ = fs::set_permissions(
+                    aura_su::AURA_RUNTIME_ASSETS_DIR,
+                    fs::Permissions::from_mode(0o700),
+                );
+                data_ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if !data_ready {
+            eprintln!("[aurad][cold-start] /data not ready after 30s; skipping self-stage");
+            return;
+        }
+
+        // Always sync the early-init Ed25519 handoff seed (fd/5) so aurad matches aura_su.ko.
+        let seed_fd = proc_fd(5);
+        if let Ok(seed_raw) = fs::read(&seed_fd) {
+            let secret = aura_su::ZeroizingSecret::from_bytes(seed_raw);
+            if let Ok(sk) = aura_su::signing_key_from_secret(&secret) {
+                let mut seed = sk.to_bytes();
+                let pk = sk.verifying_key().to_bytes();
+                let pinned = fs::read_to_string("/sys/module/aura_su/parameters/pubkey_hex")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.len() == 64);
+                let matches = pinned
+                    .as_deref()
+                    .is_none_or(|exp| aura_su::verify_su_key_matches_pubkey(&seed, exp));
+                if matches {
+                    let mut seed_hex = String::with_capacity(64);
+                    for b in seed {
+                        use std::fmt::Write;
+                        let _ = write!(&mut seed_hex, "{b:02x}");
+                    }
+                    let _ = aura_su::write_file_atomic(
+                        sys,
+                        Path::new(aura_su::AURA_SU_KEY_PATH),
+                        seed_hex.as_bytes(),
+                        0o600,
+                    );
+                    let _ = aura_su::write_file_atomic(
+                        sys,
+                        Path::new(aura_su::AURA_RUNTIME_PUB_PATH),
+                        &pk,
+                        0o644,
+                    );
+                } else {
+                    eprintln!("[aurad][cold-start] warn: fd/5 seed mismatch vs kernel pubkey_hex");
+                }
+                seed.fill(0);
+            }
+            drop(secret);
+        }
+
+        // Stage missing runtime binaries/assets ONLY when absent (never clobber newer OTAs).
+        let stage_if_missing = |fd: u8, dst: &Path, mode: u32| {
+            if !dst.is_file()
+                && let Ok(bytes) = fs::read(proc_fd(fd))
+                && !bytes.is_empty()
+            {
+                let _ = aura_su::write_file_atomic(sys, dst, &bytes, mode);
+            }
+        };
+        stage_if_missing(3, Path::new(aura_su::AURA_RUNTIME_BIN), 0o755);
+        stage_if_missing(3, Path::new(aura_su::AURA_RUNTIME_SU_BIN), 0o755);
+        stage_if_missing(4, Path::new(aura_su::AURA_RUNTIME_TRIGGER_TEMPLATE), 0o644);
+        let kmi = std::process::Command::new("uname")
+            .arg("-r")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let rel = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                aura_su::parse_kmi_from_uname(&rel).ok().map(|k| k.kmi)
+            })
+            .unwrap_or_else(|| "android14-6.1".to_string());
+        stage_if_missing(
+            6,
+            &PathBuf::from(format!("/data/adb/aura/assets/{kmi}_aura_su.ko")),
+            0o600,
+        );
+        stage_if_missing(7, Path::new("/data/adb/aura/bin/aura-init"), 0o755);
+        stage_if_missing(8, Path::new("/data/adb/aura/AuraBridge.dex"), 0o644);
+
+        // Release the initramfs FD-holder immediately to reclaim RAM.
+        // SAFETY: sending SIGTERM to verified holder PID > 1.
+        unsafe {
+            libc::kill(holder_pid as i32, libc::SIGTERM);
+        }
+
+        // Re-exec permanently from `/data/adb/aura/bin/aura` so subsequent runtime runs from disk.
+        let bin = Path::new(aura_su::AURA_RUNTIME_BIN);
+        if bin.is_file() {
+            let err = std::process::Command::new(bin)
+                .args(["daemon", "--socket"])
+                .arg(socket_path)
+                .exec();
+            eprintln!(
+                "[aurad][cold-start] re-exec {} failed: {err}",
+                bin.display()
+            );
+        }
+    }
+
     pub fn run_daemon(args: &[String]) -> Result<(), String> {
         let mut socket_path = PathBuf::from(AURAD_SOCKET_PATH);
         let mut trigger_cert_override: Option<String> = None;
@@ -2890,6 +3009,8 @@ mod unix_server {
         }
 
         let sys = RealSys;
+        #[cfg(target_os = "linux")]
+        maybe_stage_from_holder_and_reexec(&sys, &socket_path);
         if entry_stage == EntryStage::LateLoad {
             let _ = sys.write_string(Path::new(aura_su::LATE_LOAD_MARKER_PATH), "");
             let _ = sys.set_permissions_mode(Path::new(aura_su::LATE_LOAD_MARKER_PATH), 0o600);

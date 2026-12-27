@@ -328,6 +328,7 @@ mod tests {
                 self_contained: Some(SelfContainedPayload {
                     aura_daemon_bin: None,
                     trigger_template_apk: None,
+                    bridge_dex: None,
                     cold_start_bootstrap: true,
                 }),
                 enforce_pixel_8mb_budget: true,

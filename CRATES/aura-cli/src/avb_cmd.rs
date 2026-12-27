@@ -378,6 +378,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
         let sc = self_contained.then_some(SelfContainedPayload {
             aura_daemon_bin: None,
             trigger_template_apk: None,
+            bridge_dex: None,
             cold_start_bootstrap: true,
         });
         let patched = patch_init_boot_aura_su_with_strategy(
@@ -543,6 +544,7 @@ fn cmd_resign_inactive_slot(args: &[String]) -> Result<(), String> {
     let sc = self_contained.then_some(SelfContainedPayload {
         aura_daemon_bin: None,
         trigger_template_apk: None,
+        bridge_dex: None,
         cold_start_bootstrap: true,
     });
     let report = resign_inactive_slot_for_ota(
@@ -641,6 +643,7 @@ fn cmd_patch_lock_set(args: &[String]) -> Result<(), String> {
     let sc = self_contained.then_some(SelfContainedPayload {
         aura_daemon_bin: None,
         trigger_template_apk: None,
+        bridge_dex: None,
         cold_start_bootstrap: true,
     });
     let patched_ib = patch_init_boot_aura_su_with_strategy(
@@ -866,6 +869,7 @@ fn cmd_dry_run_flash(args: &[String]) -> Result<(), String> {
     let sc = self_contained.then_some(SelfContainedPayload {
         aura_daemon_bin: None,
         trigger_template_apk: None,
+        bridge_dex: None,
         cold_start_bootstrap: true,
     });
     let st = execute_dry_run_flash(
