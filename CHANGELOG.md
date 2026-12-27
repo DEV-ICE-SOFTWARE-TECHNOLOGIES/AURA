@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261272] — 2026-12-27
+
+### Changes
+- feat(aura-cli): support --daemon, --trigger, and --bridge-dex in aura avb sign (`25ada13`)
+- fix(aura-cli): enter PID 1 mount namespace for UMH/app_process64 and re-sign grants.sig on cold-start key handoff (`ae673b2`)
+
+---
+
 ## [V261271] — 2026-12-27
 
 ### Changes
