@@ -378,6 +378,34 @@
           <div class="term" id="avbLog" style="height:130px;">[aura-vault] Hard dry-run gate active. Connect to AURA via WebUSB ADB to sync verified state.</div>
         </div>
       </section>
+
+      <!-- Universal AURA Recovery: Stock-Recovery-Hijack (Zero-Import WASM) -->
+      <section class="panel" id="recoveryHijackWizard" style="margin-top:24px;">
+        <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <span>Universal AURA Recovery · Stock Hijack &amp; Donor Bridge</span>
+          <span class="mono">RECOVERY.IMG · BOOT.IMG · VENDOR_BOOT V4 · 0-IMPORT WASM</span>
+        </div>
+        <div class="panel__body">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+            <button class="cds-btn cds-btn--secondary" type="button" id="btnRecPickFile">Load Stock recovery.img / vendor_boot.img</button>
+            <input id="recFileInput" type="file" accept=".img" hidden />
+            <select id="recModeSelect" class="util-btn" aria-label="Hijack Mode">
+              <option value="auto">Mode: Auto (Stock / Donor)</option>
+              <option value="stock">Mode: Stock Hijack</option>
+              <option value="donor">Mode: Donor Bridge</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
+              <input type="checkbox" id="chkRecLegacy" checked /> Legacy fallback
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
+              <input type="checkbox" id="chkRecSplit" checked /> Split-Stage stub
+            </label>
+            <button class="cds-btn cds-btn--primary" type="button" id="btnRecHijack" disabled>Hijack in Browser RAM</button>
+            <button class="util-btn" type="button" id="btnRecDownload" disabled>Download Hijacked Image</button>
+          </div>
+          <div class="term" id="recLog" style="height:110px;">[aura-recovery] Zero-import WASM Stock-Recovery-Hijack ready. Load any stock vendor_boot.img (v4), recovery.img, or donor image (or fetch via Stage 3 OTA Range above).</div>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -1156,6 +1184,73 @@
         await fbClient.flashPartition("avb_custom_key", avbPkmdBytes);
         avbLog("[fastboot] Flashed avb_custom_key cleanly! Complete unlocked dry-run before locking.");
       } catch (e) { avbLog("[err] " + e.message); }
+    };
+
+    /* ========================================================================
+       Universal AURA Recovery: Stock-Recovery-Hijack (Zero-Import WASM)
+       ======================================================================== */
+    let recSourceBytes = null;
+    let recPatchedBytes = null;
+    let recSourceName = "aura-recovery.img";
+    const recLog = (m) => { const el = $("recLog"); el.textContent += "\n" + m; el.scrollTop = el.scrollHeight; };
+
+    $("btnRecPickFile").onclick = () => $("recFileInput").click();
+    $("recFileInput").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        recSourceBytes = new Uint8Array(await f.arrayBuffer());
+        recSourceName = `aura_hijacked_${f.name}`;
+        recPatchedBytes = null;
+        $("btnRecDownload").disabled = true;
+        const w = await ensureWpWasm();
+        const [p, l] = wpWriteBytes(w, recSourceBytes);
+        const rlen = w.inspect_recovery_image(p, l);
+        w.aura_wasm_dealloc(p, l);
+        if (!rlen) throw new Error(wpReadErr(w) || "recovery inspection failed");
+        const info = JSON.parse(wpReadResultStr(w));
+        $("btnRecHijack").disabled = false;
+        recLog(`[inspect] ${f.name}: container=${info.container.kind} compression=${info.compression} loc_save=${info.strippable_localization_bytes}B touch_ko=${info.has_touch_modules}`);
+      } catch (err) {
+        recLog("[err] " + err.message);
+      }
+    };
+    $("btnRecHijack").onclick = async () => {
+      if (!recSourceBytes) return;
+      try {
+        const w = await ensureWpWasm();
+        const randKey = crypto.getRandomValues(new Uint8Array(32));
+        const pubHex = Array.from(randKey).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const cfg = JSON.stringify({
+          mode: $("recModeSelect").value,
+          seamless_pubkey_hex: pubHex,
+          preserve_legacy_fallback: $("chkRecLegacy").checked,
+          force_split_stage: $("chkRecSplit").checked,
+          unsigned_avb: false,
+        });
+        const [ip, il] = wpWriteBytes(w, recSourceBytes);
+        const [cp, cl] = wpWriteBytes(w, new TextEncoder().encode(cfg));
+        const rc = w.hijack_recovery_image(ip, il, cp, cl);
+        w.aura_wasm_dealloc(ip, il);
+        w.aura_wasm_dealloc(cp, cl);
+        if (rc !== 0) throw new Error(wpReadErr(w) || `hijack failed (${rc})`);
+        const report = JSON.parse(wpReadResultStr(w));
+        const pp = w.aura_wasm_patched_ptr();
+        const pl = w.aura_wasm_patched_len();
+        recPatchedBytes = new Uint8Array(w.memory.buffer, pp, pl).slice();
+        $("btnRecDownload").disabled = false;
+        recLog(`[hijack] OK split_stage=${report.used_split_staging} legacy=${report.legacy_fallback_preserved} stripped=${report.stripped_localization_count} sha256=${report.output_sha256.slice(0, 16)}...`);
+      } catch (err) {
+        recLog("[err] " + err.message);
+      }
+    };
+    $("btnRecDownload").onclick = () => {
+      if (!recPatchedBytes) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([recPatchedBytes], { type: "application/octet-stream" }));
+      a.download = recSourceName;
+      a.click();
+      recLog(`[download] Saved ${recSourceName} (${recPatchedBytes.byteLength} B)`);
     };
   </script>
 </body>

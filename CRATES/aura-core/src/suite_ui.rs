@@ -53,6 +53,14 @@ pub struct RecoveryToolsUiState {
     pub medic_probe_status: String,
     pub donor_status: String,
     pub live_probed: bool,
+    #[serde(default)]
+    pub recovery_engine_mode: String,
+    #[serde(default)]
+    pub touch_hydration_status: String,
+    #[serde(default)]
+    pub fbe_status: Option<bool>,
+    #[serde(default)]
+    pub fbe_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

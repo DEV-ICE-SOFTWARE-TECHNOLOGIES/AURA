@@ -11,11 +11,11 @@
 #![forbid(unsafe_code)]
 
 use aura_pkg::sha256_hex;
+use aura_su::seamless::SEAMLESS_PUBLIC_KEY_PATH;
 use aura_su::{
     AvbDescriptorContext, AvbFooterStrategy, CpioEntry, RamdiskCompression,
-    SEAMLESS_PUBLIC_KEY_PATH, boot_img_core::append_unsigned_avb_hash_footer, build_newc_cpio,
-    parse_avb_descriptor_context, parse_newc_cpio, rebuild_boot_image_preserving_sections,
-    recompress_ramdisk,
+    boot_img_core::append_unsigned_avb_hash_footer, build_newc_cpio, parse_avb_descriptor_context,
+    parse_newc_cpio, rebuild_boot_image_preserving_sections, recompress_ramdisk,
 };
 
 use crate::converter::{

@@ -21,6 +21,8 @@ mod kiosk_runner;
 #[cfg(feature = "recovery-lite")]
 mod oem_unlock_guard;
 #[cfg(feature = "recovery-lite")]
+mod recovery_cmd;
+#[cfg(feature = "recovery-lite")]
 mod setup_cmd;
 mod su_shim;
 #[cfg(feature = "full")]
@@ -78,7 +80,7 @@ fn print_usage() {
          aura root <status|session-status|soft-reboot|doctor|schema|apply|modules|legacy|self-test|snapshots|boot-guard|boot-inspect|boot-patch|boot-inspect-file|boot-patch-file|ota-inspect|open-gui|ping> [options]\n  \
          aura seamless <status|strict-mode|handoff-verify|audit> [on|off] [--socket <path>] [--limit <n>]\n  \
          aura super <inspect|ro2rw|dfe|backup|restore> [options]\n  \
-         aura recovery <inspect|convert> --in <donor.img> [--out <aura-recovery.img>] [--pubkey <hex>] [--codename <name>]\n  \
+         aura recovery <inspect|convert|probe-dlkm> [<image>] [--mode auto|stock|donor] [--split-stage] [--legacy-fallback] [--avb-sign] [--avb-key <pem>] [--out <out.img>] [--dry-run]\n  \
          aura slot <status|switch|profile> [a|b] [--try-once]\n  \
          aura term <new|list|demo> [--profile container|root|recovery]\n  \
          aura linux <probe|profiles|sysfs> [name]\n  \
@@ -5092,118 +5094,7 @@ mod suite_cmds {
     }
 
     pub(crate) fn cmd_recovery(args: &[String]) -> Result<(), String> {
-        let sub = args.first().map(String::as_str).unwrap_or("inspect");
-        let mut in_path: Option<PathBuf> = None;
-        let mut out_path: Option<PathBuf> = None;
-        let mut pubkey: Option<String> = None;
-        let mut codename: Option<String> = None;
-        let mut aura_bin_path: Option<PathBuf> = None;
-        let mut i = 1usize;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--in" => {
-                    i += 1;
-                    in_path = args.get(i).map(PathBuf::from);
-                }
-                "--out" => {
-                    i += 1;
-                    out_path = args.get(i).map(PathBuf::from);
-                }
-                "--pubkey" => {
-                    i += 1;
-                    pubkey = args.get(i).cloned();
-                }
-                "--codename" => {
-                    i += 1;
-                    codename = args.get(i).cloned();
-                }
-                "--aura-bin" => {
-                    i += 1;
-                    aura_bin_path = args.get(i).map(PathBuf::from);
-                }
-                other => return Err(format!("unknown `aura recovery` flag '{other}'")),
-            }
-            i += 1;
-        }
-
-        match sub {
-            "inspect" => {
-                let input = in_path.ok_or("`aura recovery inspect` requires --in <donor.img>")?;
-                let bytes =
-                    fs::read(&input).map_err(|e| format!("read {}: {e}", input.display()))?;
-                let info =
-                    aura_recovery::inspect_donor_recovery(&bytes).map_err(|e| e.to_string())?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
-                );
-                Ok(())
-            }
-            "convert" => {
-                let input = in_path.ok_or("`aura recovery convert` requires --in <donor.img>")?;
-                let out = out_path.unwrap_or_else(|| PathBuf::from("aura-recovery.img"));
-                let bytes =
-                    fs::read(&input).map_err(|e| format!("read {}: {e}", input.display()))?;
-                let explicit_bin = if let Some(bin_path) = aura_bin_path {
-                    Some(
-                        fs::read(&bin_path)
-                            .map_err(|e| format!("read {}: {e}", bin_path.display()))?,
-                    )
-                } else {
-                    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-                    {
-                        fs::read("/data/adb/aura/bin/aura")
-                            .ok()
-                            .filter(|b| b.starts_with(b"\x7fELF"))
-                            .or_else(|| {
-                                std::env::current_exe()
-                                    .ok()
-                                    .and_then(|p| fs::read(p).ok())
-                                    .filter(|b| b.starts_with(b"\x7fELF"))
-                            })
-                    }
-                    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
-                    {
-                        None
-                    }
-                };
-                let report = if let Some(seamless_pubkey_hex) = pubkey {
-                    aura_recovery::convert_donor_recovery(
-                        &bytes,
-                        &aura_recovery::ConversionRequest {
-                            seamless_pubkey_hex,
-                            device_codename: codename,
-                            aura_binary_bytes: explicit_bin,
-                        },
-                    )
-                } else if explicit_bin.is_some() {
-                    aura_recovery::convert_donor_recovery_with_host_key_and_bin(
-                        &RealSys,
-                        &bytes,
-                        codename,
-                        explicit_bin,
-                    )
-                } else {
-                    aura_recovery::convert_donor_recovery_with_host_key(&RealSys, &bytes, codename)
-                }
-                .map_err(|e| e.to_string())?;
-                fs::write(&out, &report.output_bytes)
-                    .map_err(|e| format!("write {}: {e}", out.display()))?;
-                println!(
-                    "Converted {} -> {} (legacy_fallback={}, aura_bin={}, fbe_assets={}, sha256={})",
-                    report.donor_flavor.label(),
-                    out.display(),
-                    report.legacy_fallback_preserved,
-                    report.aura_binary_embedded,
-                    report.fbe_assets_preserved.len(),
-                    report.output_sha256
-                );
-                Ok(())
-            }
-            other => Err(format!(
-                "unknown `aura recovery` action '{other}' (expected inspect|convert)"
-            )),
-        }
+        crate::recovery_cmd::cmd_recovery(args)
     }
 
     pub(crate) fn cmd_slot(args: &[String]) -> Result<(), String> {

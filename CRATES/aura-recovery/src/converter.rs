@@ -5,10 +5,11 @@
 //! - Injects the AURA Recovery launcher hook and `/etc/aura/seamless.pub`.
 
 use aura_pkg::sha256_hex;
+use aura_su::seamless::{SEAMLESS_PUBLIC_KEY_PATH, ensure_seamless_keypair};
 use aura_su::{
-    BootImageHeader, CpioEntry, FsOps, SEAMLESS_PUBLIC_KEY_PATH, build_newc_cpio,
-    decompress_ramdisk, ensure_seamless_keypair, inspect_boot_image_bytes, parse_newc_cpio,
-    rebuild_boot_image_preserving_sections, recompress_ramdisk,
+    BootImageHeader, CpioEntry, FsOps, build_newc_cpio, decompress_ramdisk,
+    inspect_boot_image_bytes, parse_newc_cpio, rebuild_boot_image_preserving_sections,
+    recompress_ramdisk,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -231,7 +232,7 @@ pub fn convert_donor_recovery_with_host_key_and_bin<F: FsOps>(
 ) -> RecoveryResult<ConversionReport> {
     let pub_hex = ensure_seamless_keypair(
         fs,
-        std::path::Path::new(aura_su::SEAMLESS_PRIVATE_KEY_PATH),
+        std::path::Path::new(aura_su::seamless::SEAMLESS_PRIVATE_KEY_PATH),
         std::path::Path::new(SEAMLESS_PUBLIC_KEY_PATH),
     )?;
     convert_donor_recovery(

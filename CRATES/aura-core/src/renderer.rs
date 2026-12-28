@@ -2456,7 +2456,12 @@ fn render_trust_bar(dl: &mut DisplayList, app: &AuraApp, pal: Palette) {
         ibm::GRAY_10,
     );
 
-    let right_tag = if app.runtime_state.write_guard_active {
+    let right_tag = if mode == crate::TrustBarMode::NativeRecoveryOffline {
+        match app.recovery_tools_ui.fbe_status {
+            Some(true) => "FBE UNLOCKED",
+            Some(false) | None => "FBE LOCKED",
+        }
+    } else if app.runtime_state.write_guard_active {
         "WRITE-GUARD · AVB"
     } else if app.seamless_policy.strict_mode {
         "STRICT MODE"
@@ -3073,9 +3078,9 @@ fn render_recovery_and_seamless(
         );
         dl.draw_text(
             if app.language == Language::De {
-                "Donor-Recovery-Konverter (aura-recovery)"
+                "Universeller Recovery-Konverter (Stock-Hijack & Donor)"
             } else {
-                "Donor Recovery Converter (aura-recovery)"
+                "Universal Recovery Converter (Stock Hijack & Donor)"
             },
             donor_rect.x + 14.0 * dp,
             donor_rect.y + 12.0 * dp,
@@ -3083,18 +3088,40 @@ fn render_recovery_and_seamless(
             (14.0 * dp).round(),
             alpha_scale(pal.text_primary, ss_alpha),
         );
+        let rt_rec = &app.recovery_tools_ui;
+        let engine_lbl = if rt_rec.recovery_engine_mode.is_empty() {
+            if app.language == Language::De {
+                "Stock-Hijack / Donor-Bridge (auto)"
+            } else {
+                "Stock Hijack / Donor Bridge (auto)"
+            }
+        } else {
+            rt_rec.recovery_engine_mode.as_str()
+        };
+        let touch_lbl = if rt_rec.touch_hydration_status.is_empty() {
+            "Native / DLKM Loaded / KeyNav Fallback"
+        } else {
+            rt_rec.touch_hydration_status.as_str()
+        };
+        let fbe_lbl = match rt_rec.fbe_status {
+            Some(true) => "FBE UNLOCKED (Live-Vendor Borrow)".to_string(),
+            Some(false) if !rt_rec.fbe_reason.is_empty() => {
+                format!("FBE LOCKED ({})", rt_rec.fbe_reason)
+            }
+            _ => "FBE LOCKED (Live-Vendor Borrow ready)".to_string(),
+        };
         let dlines = [
-            "Supported Donors  : TWRP · OrangeFox · PBRP · Lineage",
-            "Legacy Fallback   : /sbin/recovery_legacy preserved",
-            "FBE Decryption    : prepdecrypt + Keymint HALs retained",
-            "Key Pairing       : /etc/aura/seamless.pub auto-injected",
-            "CLI               : aura recovery convert --in <img> --out <img>",
+            "Containers        : recovery.img · boot.img · vendor_boot v4".to_string(),
+            format!("Engine Mode       : {engine_lbl}"),
+            format!("Touch Hydration   : {touch_lbl}"),
+            format!("FBE Status        : {fbe_lbl}"),
+            "CLI               : aura recovery inspect|convert|probe-dlkm".to_string(),
         ];
         let mut dy = donor_rect.y + 38.0 * dp;
         for line in dlines {
             dl.draw_text(
                 &truncate_to_width(
-                    line,
+                    &line,
                     FontFace::PlexMonoRegular,
                     (10.0 * dp).round(),
                     cw - 28.0 * dp,

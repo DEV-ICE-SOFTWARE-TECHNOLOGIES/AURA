@@ -308,6 +308,7 @@ dependencies = [
  "aura-core",
  "aura-files",
  "aura-pkg",
+ "aura-recovery",
  "aura-su",
  "serde",
  "serde_json",

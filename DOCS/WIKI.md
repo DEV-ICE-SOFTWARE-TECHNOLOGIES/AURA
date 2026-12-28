@@ -19,7 +19,7 @@ AURA splits cleanly into thirteen modular Rust crates plus the isolated GPLv2-on
 | `CRATES/aura-platform` | Android 10–17 `AndroidBridgeDisplay`, pure-Rust Linux `DRM/KMS` Atomic + Legacy + `fbdev` Recovery backend, `evdev` MT Type-B + RAII `EVIOCGRAB`, conflict-free `HardwareKeyArbitrator`, native atomic PNG `screenshot` pipeline, Direct-ALSA / AERA audio & tactile haptics, live device telemetry |
 | `CRATES/aura-webui` | Optional loopback-only (`127.0.0.1:<port>`, default OFF) Pure-Rust HTTP/1.1 Localhost WebUI with 256-bit CSPRNG `0600` Bearer token, strict `Host`/`Origin`/`Sec-Fetch-Site` DNS-rebinding & CSRF guards, and typed `/api/v1/rpc` bridge to `aurad` |
 | `CRATES/aura-super` | Pure-Rust Android `super` (`liblp` v10.0–10.2) parser/serializer, asymmetric A/B slot sizer, honest pre-flight scanner (`EROFS`/`shared_blocks`/VAB), and clean-room RO2RW & DFE pipeline (`BuildOnly` default, `DirectFlash` gated by backup SHA-256 + unmount + `PhysicalInputGate`, `fstab`/`vbmeta` patchers) |
-| `CRATES/aura-recovery` | Pure-Rust donor recovery converter (TWRP / OrangeFox / PBRP / Lineage → AURA Recovery) preserving `/sbin/recovery_legacy`, FBE `prepdecrypt`/Keymint HALs, and auto-injecting `/etc/aura/seamless.pub` |
+| `CRATES/aura-recovery` | Universal Pure-Rust recovery engine: OS-free Stock-Recovery-Hijack (`recovery.img`, `boot.img`, `vendor_boot.img` v3/v4), donor converter (TWRP / OrangeFox / PBRP / Lineage), `vendor_dlkm` touch hydration (`dlkm_probe.state` crash blacklist), and isolated Live-Vendor FBE borrowing (never sends `early_boot_ended`) |
 | `CRATES/aura-term` | OS-free Pure-Rust VT100/ANSI/TrueColor terminal emulator, dirty-row RLE encoder (`OP_DRAW_TERMINAL_GRID` `0x0C`), Zero-Trust privilege profiles (`ContainerUser`/`HostRoot`/`RecoveryEmergency`), Rich-Blocks, Carbon OSK, and mockable PTY backend |
 | `CRATES/aura-linux` | Honest kernel/hardware capability scanner (`aura linux probe`), declarative `REGISTRY/linux-profiles.json`, loop/LUKS2 snapshots, 3 native modes (`SideBySide`, `SeamlessSoftBoot`, `AbSlotColdBoot`), and AURA-in-Linux guest bridge |
 | `CRATES/aura-files` | OS-free Pure-Rust VFS across 5 storage worlds (`user://`..`aura-peer://`), traversal/Zip-Slip guard, SHA-256 pause/resume Transfer Queue, EROFS/SELinux/FBE guards, and viewer detector |
@@ -201,10 +201,13 @@ Inside Custom Recovery (AERA, OrangeFox, TWRP, Lineage Recovery), `aura run` aut
 
 ---
 
-## Dynamic Partitions (`aura-super`), Donor Recovery (`aura-recovery`) & A/B Dual-Boot Slots
+## Dynamic Partitions (`aura-super`), Universal Recovery (`aura-recovery`) & A/B Dual-Boot Slots
 
 - **Dynamic Partitions (`CRATES/aura-super`):** Pure-Rust `liblp` v10.0–10.2 parser/serializer with overflow-safe bounds checks, asymmetric A/B slot sizer, honest preflight scanner (`EROFS`/`shared_blocks`/VAB), and clean-room RO2RW & DFE pipeline (`BuildOnly` default; `DirectFlash` gated by backup SHA-256 + unmount + `PhysicalInputGate`, `fstab`/`vbmeta` patchers). Backup/restore validates `backup_id` strictly against traversal.
-- **Donor Recovery Converter (`CRATES/aura-recovery`):** Converts donor recoveries (**TWRP / OrangeFox / PBRP / Lineage**) to AURA Recovery while preserving `/sbin/recovery_legacy`, FBE `prepdecrypt`/Keymint HALs, and auto-injecting `/etc/aura/seamless.pub`.
+- **Universal Recovery Engine (`CRATES/aura-recovery`):**
+  - *Build-Time Stock-Recovery-Hijack (OS-free, `wasm32`-ready):* Supports standalone `recovery.img` (v0–v4), shared `boot.img`, and `vendor_boot.img` v4 (`VENDOR_RAMDISK_TYPE_RECOVERY` fragment only — `PLATFORM` and `DLKM` stay byte-identical). Strips `/res/images/*_text.png` localization bitmaps, patches `init.rc`/`recovery.rc` (`seclabel u:r:recovery:s0`, `--mode=recovery-hijack`), preserves original compression (`none`/`gzip`/`lz4_legacy`/`zstd`), auto-injects `/etc/aura/seamless.pub`, supports Split-Staging fallback, and integrates `AvbFooterStrategy` (`CRATES/aura-avb` compatible).
+  - *Donor Recovery Bridge:* Converts TWRP / OrangeFox / PBRP / Lineage while preserving `/sbin/recovery_legacy` and FBE `prepdecrypt`/Keymint HALs.
+  - *Runtime Hydration (`feature = "linux-runtime"`):* KeyNav-First at T=0 ms, strict allowlist `vendor_dlkm` touchscreen loader with `/metadata/aura/dlkm_probe.state` crash blacklist, and isolated Live-Vendor FBE borrowing (`unshare(CLONE_NEWPID | CLONE_NEWNS)`, 8 s watchdog, RAII `MountGuard` teardown, never sends `early_boot_ended`).
 - **A/B Dual-Boot Slots & Shared-Root (`aura-su::slots`):** Android BCB (`BOOT_CTRL_MAGIC` + CRC32), `Try-Once` slot switching with Virtual-A/B merge guard, Shared-Root backing store (`/metadata/aura/aura_shared.img`), slot-scoped module routing (`Shared | Slot A | Slot B`), and 3-fail cross-slot Bootloop-Guard rescue.
 
 ---
@@ -316,9 +319,11 @@ aura seamless <status|strict-mode <on|off>|handoff-verify|audit> [--socket /data
 # Optional Localhost WebUI (127.0.0.1 only, default OFF)
 aura webui <start|stop|status|rotate-token|serve> [--port 8484] [--socket /data/adb/aura/aurad.sock]
 
-# Dynamic Partitions, Donor Recovery & A/B Dual-Boot Slots
+# Dynamic Partitions, Universal Recovery & A/B Dual-Boot Slots
 aura super <inspect|ro2rw|dfe|backup|restore> [options]
-aura recovery <inspect|convert> --in <donor.img> [--out <aura-recovery.img>] [--pubkey <hex>] [--codename <name>]
+aura recovery inspect <image>
+aura recovery convert <image> [--out <aura-recovery.img>] [--mode auto|stock|donor] [--split-stage] [--legacy-fallback|--no-legacy-fallback] [--avb-sign] [--avb-key <pem>] [--pubkey <hex>] [--codename <name>]
+aura recovery probe-dlkm --dry-run [--platform <soc>] [--brand <brand>] [--device <codename>]
 aura slot <status|switch|profile> [a|b] [--try-once]
 
 # Workspace Suite (Terminal, Linux & 5-World Files VFS)

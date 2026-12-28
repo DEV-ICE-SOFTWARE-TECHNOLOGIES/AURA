@@ -28,7 +28,6 @@ pub mod options_store;
 pub mod ota_range;
 #[cfg(feature = "full")]
 pub mod runtime_install;
-#[cfg(feature = "full")]
 pub mod seamless;
 pub mod session_guard;
 #[cfg(feature = "full")]
@@ -147,7 +146,6 @@ pub use runtime_install::{
     render_service_d_hook_script, run_runtime_self_test, save_trigger_config,
     uninstall_aura_completely,
 };
-#[cfg(feature = "full")]
 pub use seamless::{
     AUDIT_LOG_PATH, AuditEntry, AuditEventKind, HANDOFF_SCHEMA_VERSION, HandoffPayload, OfflineJob,
     OfflineJobKind, OfflineQueue, SEAMLESS_HANDOFF_PATH, SEAMLESS_NONCE_PATH,

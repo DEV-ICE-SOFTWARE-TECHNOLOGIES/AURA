@@ -6,8 +6,9 @@
 use std::path::Path;
 
 use aura_pkg::{sha256_hex, verify_ed25519};
-pub use aura_su::{
-    FsOps, HANDOFF_SCHEMA_VERSION, HandoffPayload, OfflineQueue, SEAMLESS_HANDOFF_PATH,
+use aura_su::FsOps;
+pub use aura_su::seamless::{
+    HANDOFF_SCHEMA_VERSION, HandoffPayload, OfflineQueue, SEAMLESS_HANDOFF_PATH,
     SEAMLESS_NONCE_PATH, SEAMLESS_PUBLIC_KEY_PATH, SEAMLESS_QUEUE_PATH, SignedHandoff,
     verify_and_consume_handoff,
 };

@@ -2393,6 +2393,128 @@ pub extern "C" fn aura_wasm_trigger_su_prompt_demo() -> u32 {
     })
 }
 
+/// Zero-import WASM export inspecting any stock or donor recovery image
+/// (`recovery.img`, `boot.img`, `vendor_boot.img` v3/v4) directly in browser RAM.
+///
+/// # Safety
+/// `ptr` must point to `len` valid bytes in WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn inspect_recovery_image(ptr: *const u8, len: usize) -> usize {
+    if ptr.is_null() || len == 0 {
+        return with_state(|st| {
+            st.last_err = "null or empty recovery image buffer".into();
+            0
+        });
+    }
+    // SAFETY: Caller guarantees `ptr..ptr+len` is valid inside WASM linear memory.
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    with_state(|st| match aura_recovery::inspect_recovery_image(bytes) {
+        Ok(inspection) => match serde_json::to_string(&inspection) {
+            Ok(json) => {
+                st.last_err.clear();
+                st.result_json = json;
+                st.result_json.len()
+            }
+            Err(e) => {
+                st.last_err = e.to_string();
+                0
+            }
+        },
+        Err(e) => {
+            st.last_err = e.to_string();
+            0
+        }
+    })
+}
+
+/// Zero-import WASM export running build-time Universal AURA Recovery hijacking
+/// (`auto` / `stock` / `donor`) directly in browser RAM.
+/// Writes the JSON report to `result_json` and patched image bytes to `patched_image`.
+///
+/// # Safety
+/// Both `(img_ptr, img_len)` and `(cfg_ptr, cfg_len)` must be valid inside WASM linear memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hijack_recovery_image(
+    img_ptr: *const u8,
+    img_len: usize,
+    cfg_ptr: *const u8,
+    cfg_len: usize,
+) -> i32 {
+    if img_ptr.is_null() || img_len == 0 || cfg_ptr.is_null() || cfg_len == 0 {
+        with_state(|st| {
+            st.last_err = "null or empty buffer passed to hijack_recovery_image".into()
+        });
+        return -1;
+    }
+    // SAFETY: Caller guarantees both ranges are valid inside WASM linear memory.
+    let img_bytes = unsafe { core::slice::from_raw_parts(img_ptr, img_len) };
+    let cfg_bytes = unsafe { core::slice::from_raw_parts(cfg_ptr, cfg_len) };
+
+    #[derive(serde::Deserialize)]
+    struct WasmHijackConfig {
+        #[serde(default)]
+        mode: aura_recovery::HijackMode,
+        seamless_pubkey_hex: String,
+        #[serde(default)]
+        device_codename: Option<String>,
+        #[serde(default = "default_true")]
+        preserve_legacy_fallback: bool,
+        #[serde(default)]
+        force_split_stage: bool,
+        #[serde(default)]
+        unsigned_avb: bool,
+    }
+    const fn default_true() -> bool {
+        true
+    }
+
+    let cfg: WasmHijackConfig = match serde_json::from_slice(cfg_bytes) {
+        Ok(c) => c,
+        Err(e) => {
+            with_state(|st| st.last_err = format!("invalid hijack config JSON: {e}"));
+            return -2;
+        }
+    };
+    let strategy = if cfg.unsigned_avb {
+        aura_su::AvbFooterStrategy::UnsignedHashOnly
+    } else {
+        aura_su::AvbFooterStrategy::PreservePayloadOnly
+    };
+    let req = aura_recovery::HijackRequest {
+        mode: cfg.mode,
+        seamless_pubkey_hex: cfg.seamless_pubkey_hex,
+        device_codename: cfg.device_codename,
+        aura_binary_bytes: None,
+        partition_budget_bytes: None,
+        preserve_legacy_fallback: cfg.preserve_legacy_fallback,
+        force_split_stage: cfg.force_split_stage,
+        avb_strategy: strategy,
+        avb_partition_name: None,
+    };
+    with_state(
+        |st| match aura_recovery::hijack_recovery_image(img_bytes, &req) {
+            Ok(report) => {
+                st.patched_image = report.output_bytes.clone();
+                match serde_json::to_string(&report) {
+                    Ok(json) => {
+                        st.last_err.clear();
+                        st.result_json = json;
+                        0
+                    }
+                    Err(e) => {
+                        st.last_err = e.to_string();
+                        -3
+                    }
+                }
+            }
+            Err(e) => {
+                st.last_err = e.to_string();
+                -4
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2931,5 +3053,80 @@ title = "Options"
         let bj: serde_json::Value = with_state(|st| serde_json::from_str(&st.result_json).unwrap());
         assert_eq!(bj["valid"], true);
         assert_eq!(bj["ready_for_lock"], false);
+    }
+
+    #[test]
+    fn wasm_inspect_and_hijack_vendor_boot_v4_roundtrip() {
+        let plat = b"PLATFORM-IMMUTABLE".to_vec();
+        let dlkm = b"DLKM-IMMUTABLE".to_vec();
+        let rec_entries = vec![
+            aura_su::CpioEntry::new("system/bin/recovery", 0o100_755, b"STOCK-REC".to_vec()),
+            aura_su::CpioEntry::new(
+                "system/etc/init/recovery.rc",
+                0o100_644,
+                b"service recovery /system/bin/recovery\n    disabled\n".to_vec(),
+            ),
+            aura_su::CpioEntry::new("res/images/error_text.png", 0o100_644, vec![0x99; 512]),
+        ];
+        let rec_raw = aura_su::build_newc_cpio(&rec_entries).unwrap();
+        let rec_gz =
+            aura_su::recompress_ramdisk(&rec_raw, aura_su::RamdiskCompression::Gzip).unwrap();
+
+        let frags = [
+            (1u32, "platform", &plat),
+            (2u32, "recovery", &rec_gz),
+            (3u32, "dlkm", &dlkm),
+        ];
+        let mut combined = Vec::new();
+        let mut table = Vec::new();
+        for (rtype, rname, data) in &frags {
+            let off = combined.len() as u32;
+            let sz = data.len() as u32;
+            combined.extend_from_slice(data);
+            let mut entry = [0u8; 108];
+            entry[0..4].copy_from_slice(&sz.to_le_bytes());
+            entry[4..8].copy_from_slice(&off.to_le_bytes());
+            entry[8..12].copy_from_slice(&rtype.to_le_bytes());
+            entry[12..12 + rname.len()].copy_from_slice(rname.as_bytes());
+            table.extend_from_slice(&entry);
+        }
+        let mut hdr = vec![0u8; 4096];
+        hdr[0..8].copy_from_slice(b"VNDRBOOT");
+        hdr[8..12].copy_from_slice(&4u32.to_le_bytes());
+        hdr[12..16].copy_from_slice(&4096u32.to_le_bytes());
+        hdr[24..28].copy_from_slice(&(combined.len() as u32).to_le_bytes());
+        hdr[2096..2100].copy_from_slice(&2128u32.to_le_bytes());
+        hdr[2112..2116].copy_from_slice(&(table.len() as u32).to_le_bytes());
+        hdr[2116..2120].copy_from_slice(&3u32.to_le_bytes());
+        hdr[2120..2124].copy_from_slice(&108u32.to_le_bytes());
+        let mut img = hdr;
+        img.extend_from_slice(&combined);
+        img.resize(img.len().div_ceil(4096) * 4096, 0);
+        img.extend_from_slice(&table);
+        img.resize(img.len().div_ceil(4096) * 4096, 0);
+
+        let rlen = unsafe { inspect_recovery_image(img.as_ptr(), img.len()) };
+        assert!(rlen > 0);
+        let insp: serde_json::Value =
+            with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(insp["container"]["kind"], "vendor_boot_v4_fragment");
+        assert_eq!(insp["strippable_localization_count"], 1);
+
+        let cfg = serde_json::json!({
+            "mode": "stock",
+            "seamless_pubkey_hex": "aa".repeat(32),
+            "preserve_legacy_fallback": true,
+            "force_split_stage": true,
+            "unsigned_avb": false
+        });
+        let cfg_bytes = serde_json::to_vec(&cfg).unwrap();
+        let rc = unsafe {
+            hijack_recovery_image(img.as_ptr(), img.len(), cfg_bytes.as_ptr(), cfg_bytes.len())
+        };
+        assert_eq!(rc, 0);
+        let rep: serde_json::Value =
+            with_state(|st| serde_json::from_str(&st.result_json).unwrap());
+        assert_eq!(rep["used_split_staging"], true);
+        assert_eq!(rep["stripped_localization_count"], 1);
     }
 }

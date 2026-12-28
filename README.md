@@ -98,6 +98,11 @@ aura root patch-init-boot \
 
 # Multi-module EROFS Schema v3 stress test (dry-run or live sandbox on device)
 aura su stress-test --dry-run --json
+
+# Universal AURA Recovery: Stock-Recovery-Hijack (vendor_boot v4, recovery.img, boot.img) & DLKM dry-run
+aura recovery inspect stock_vendor_boot.img
+aura recovery convert stock_vendor_boot.img --mode auto --split-stage --out aura-recovery.img
+aura recovery probe-dlkm --dry-run --device cheetah
 aura su stress-test --live-sandbox --slot _b --json
 
 # AURA Tune status & per-app auto-switch via aurad
