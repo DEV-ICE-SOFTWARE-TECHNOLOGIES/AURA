@@ -15,6 +15,8 @@ pub mod inspector;
 pub mod mod_resolve;
 pub mod model;
 pub mod quirks;
+#[cfg(all(target_os = "linux", feature = "linux-runtime"))]
+pub mod runtime;
 pub mod vintf_parse;
 
 pub use converter::{

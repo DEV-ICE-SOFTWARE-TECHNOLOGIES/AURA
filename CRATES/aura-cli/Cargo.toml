@@ -18,6 +18,7 @@ recovery-lite = [
     "dep:aura-avb",
     "dep:aura-files",
     "dep:aura-recovery",
+    "aura-recovery/linux-runtime",
     "dep:aura-su",
     "dep:aura-super",
     "dep:aura-term",
