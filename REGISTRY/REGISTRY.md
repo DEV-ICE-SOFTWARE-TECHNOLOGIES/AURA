@@ -1,6 +1,6 @@
 # AURA Online Hub Registry
 
-Auto-synced at `2026-12-27T10:14:48Z` · **0** active community project(s).
+Auto-synced at `2026-12-28T11:06:48Z` · **0** active community project(s).
 
 *No community packages registered yet.* AURA itself updates exclusively via its built-in Self-Updater (not listed in the Online Hub). Browse the curated starters in `REGISTRY/starter-catalog.json` while waiting for community submissions.
 
