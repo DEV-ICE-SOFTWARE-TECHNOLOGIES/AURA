@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261278] — 2026-12-28
+
+### Changes
+- feat(aura-recovery): add OS-free vendor_dlkm touch resolver, VINTF FBE borrow planner and RuntimePlatform trait (`252cb8d`)
+- feat(aura-recovery): add OS-free stock-recovery hijack inspector, vendor_boot v4 repacker and quirks matcher (`40e1dd3`)
+
+---
+
 ## [V261277] — 2026-12-27
 
 ### Changes
