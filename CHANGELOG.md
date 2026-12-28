@@ -2,6 +2,14 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261279] — 2026-12-28
+
+### Changes
+- feat(aura-recovery): wire stock-hijack CLI, Carbon UI, zero-import WASM WebPatcher and docs (`0fa879d`)
+- feat(aura-recovery): implement linux runtime vendor_dlkm touch hydration and isolated live-vendor FBE borrowing (`c59ac71`)
+
+---
+
 ## [V261278] — 2026-12-28
 
 ### Changes
