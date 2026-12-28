@@ -4,12 +4,27 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Pure-Rust donor recovery converter (TWRP/OrangeFox/PBRP/Lineage -> AURA Recovery with legacy fallback and Ed25519 key pairing)"
+description = "Universal Pure-Rust AURA Recovery engine: OS-free stock-recovery hijack (boot/recovery/vendor_boot v4), vendor_dlkm touch hydration, and isolated live-vendor FBE borrowing"
+
+[features]
+default = []
+linux-runtime = ["dep:aura-super"]
 
 [dependencies]
 aura-core = { path = "../aura-core" }
-aura-pkg = { path = "../aura-pkg" }
-aura-su = { path = "../aura-su" }
+aura-pkg = { path = "../aura-pkg", default-features = false }
+aura-su = { path = "../aura-su", default-features = false }
+aura-super = { path = "../aura-super", optional = true }
+ed25519-dalek.workspace = true
+flate2.workspace = true
+hex.workspace = true
+lz4_flex.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+toml.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

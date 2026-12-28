@@ -1,0 +1,261 @@
+//! Core OS-free types for Universal AURA Recovery (build-time hijack & runtime hydration).
+
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+
+use crate::donor::DonorFlavor;
+
+/// Detected compression format of a recovery/vendor_boot ramdisk blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RamdiskCompressionKind {
+    #[default]
+    None,
+    Gzip,
+    Lz4Legacy,
+    Zstd,
+    Unknown,
+}
+
+impl RamdiskCompressionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Gzip => "gzip",
+            Self::Lz4Legacy => "lz4_legacy",
+            Self::Zstd => "zstd",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Container format carrying a recovery ramdisk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImageContainer {
+    /// Standalone `ANDROID!` recovery image (header versions 0–4).
+    RecoveryImg { header_version: u32 },
+    /// `VNDRBOOT` v4 image containing a `VENDOR_RAMDISK_TYPE_RECOVERY` (type 2) fragment.
+    VendorBootV4Fragment {
+        fragment_index: usize,
+        fragment_count: usize,
+        fragment_name: String,
+    },
+    /// Shared ramdisk (`ANDROID!` boot image v0–v4 with first-stage init, or `VNDRBOOT` v3).
+    BootImgSharedRamdisk {
+        header_version: u32,
+        is_vendor_boot_v3: bool,
+    },
+}
+
+impl ImageContainer {
+    pub fn default_partition_name(&self) -> &'static str {
+        match self {
+            Self::RecoveryImg { .. } => "recovery",
+            Self::VendorBootV4Fragment { .. } => "vendor_boot",
+            Self::BootImgSharedRamdisk {
+                is_vendor_boot_v3: true,
+                ..
+            } => "vendor_boot",
+            Self::BootImgSharedRamdisk {
+                is_vendor_boot_v3: false,
+                ..
+            } => "boot",
+        }
+    }
+}
+
+/// Classification of the source recovery image prior to hijacking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum RecoverySourceKind {
+    /// Existing custom recovery (TWRP / OrangeFox / PBRP / Lineage).
+    DonorCustom {
+        variant: DonorFlavor,
+        has_prepdecrypt: bool,
+    },
+    /// Stock OEM recovery image or `vendor_boot` recovery fragment.
+    StockOem {
+        container: ImageContainer,
+        has_touch_modules: bool,
+    },
+}
+
+impl RecoverySourceKind {
+    pub fn is_donor(&self) -> bool {
+        matches!(self, Self::DonorCustom { .. })
+    }
+}
+
+/// Encryption state of `/data` reported honestly in Recovery UI & Trust Bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FbeState {
+    Unlocked { method: String },
+    Locked { reason: String },
+    Unencrypted,
+}
+
+impl FbeState {
+    pub fn is_unlocked(&self) -> bool {
+        matches!(self, Self::Unlocked { .. } | Self::Unencrypted)
+    }
+
+    pub fn trust_badge(&self) -> &'static str {
+        if self.is_unlocked() {
+            "FBE UNLOCKED"
+        } else {
+            "FBE LOCKED"
+        }
+    }
+}
+
+/// Conversion mode selected for `hijack_recovery_image`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HijackMode {
+    #[default]
+    Auto,
+    Stock,
+    Donor,
+}
+
+/// Summary of a single `vendor_boot` v4 ramdisk table fragment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VendorFragmentSummary {
+    pub index: usize,
+    pub ramdisk_type: u32,
+    pub name: String,
+    pub offset: u32,
+    pub size: u32,
+}
+
+/// Full OS-free inspection report for stock or donor recovery containers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryInspection {
+    pub container: ImageContainer,
+    pub source_kind: RecoverySourceKind,
+    pub compression: RamdiskCompressionKind,
+    pub input_sha256: String,
+    pub total_size: usize,
+    pub entry_count: usize,
+    pub ramdisk_compressed_size: usize,
+    pub ramdisk_uncompressed_size: usize,
+    pub estimated_free_budget_bytes: usize,
+    pub strippable_localization_count: usize,
+    pub strippable_localization_bytes: usize,
+    pub has_legacy_recovery_bin: bool,
+    pub has_fbe_decrypt_assets: bool,
+    pub has_touch_modules: bool,
+    pub has_existing_seamless_pub: bool,
+    pub has_avb_footer: bool,
+    pub vendor_fragments: Vec<VendorFragmentSummary>,
+}
+
+/// Declarative per-device `vendor_dlkm` touchscreen hydration quirks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DlkmTouchQuirk {
+    #[serde(default)]
+    pub extra_modules: Vec<String>,
+    #[serde(default)]
+    pub firmware_dir: Option<String>,
+    #[serde(default)]
+    pub load_delay_ms: Option<u64>,
+}
+
+/// Declarative per-device live-vendor FBE borrowing quirks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FbeBorrowQuirk {
+    #[serde(default)]
+    pub extra_services: Vec<String>,
+    #[serde(default)]
+    pub extra_mounts: Vec<String>,
+    #[serde(default)]
+    pub required_props: Vec<String>,
+    #[serde(default = "default_borrow_timeout_ms")]
+    pub borrow_timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub supported: bool,
+}
+
+impl Default for FbeBorrowQuirk {
+    fn default() -> Self {
+        Self {
+            extra_services: Vec::new(),
+            extra_mounts: Vec::new(),
+            required_props: Vec::new(),
+            borrow_timeout_ms: default_borrow_timeout_ms(),
+            supported: true,
+        }
+    }
+}
+
+const fn default_borrow_timeout_ms() -> u64 {
+    8000
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Device-specific recovery quirk profile parsed from `[[device]]` entries in `REGISTRY/device-quirks.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuirkProfile {
+    pub id: String,
+    #[serde(default)]
+    pub match_platform: Vec<String>,
+    #[serde(default)]
+    pub match_brand: Vec<String>,
+    #[serde(default)]
+    pub match_device: Vec<String>,
+    #[serde(default)]
+    pub dlkm_touch: DlkmTouchQuirk,
+    #[serde(default)]
+    pub fbe_borrow: FbeBorrowQuirk,
+}
+
+/// Build-time request for Universal AURA Recovery hijacking.
+pub struct HijackRequest<'a> {
+    pub mode: HijackMode,
+    pub seamless_pubkey_hex: String,
+    pub device_codename: Option<String>,
+    pub aura_binary_bytes: Option<Vec<u8>>,
+    pub partition_budget_bytes: Option<usize>,
+    pub preserve_legacy_fallback: bool,
+    pub force_split_stage: bool,
+    pub avb_strategy: aura_su::AvbFooterStrategy<'a>,
+    pub avb_partition_name: Option<String>,
+}
+
+/// Output summary produced by `hijack_recovery_image`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HijackReport {
+    pub source_kind: RecoverySourceKind,
+    pub container: ImageContainer,
+    pub compression: RamdiskCompressionKind,
+    pub input_sha256: String,
+    pub output_sha256: String,
+    pub output_size: usize,
+    pub used_split_staging: bool,
+    pub legacy_fallback_preserved: bool,
+    pub aura_binary_embedded: bool,
+    pub stripped_localization_count: usize,
+    pub stripped_localization_bytes: usize,
+    pub avb_footer_applied: bool,
+    pub injected_paths: Vec<String>,
+    #[serde(skip_serializing)]
+    pub output_bytes: Vec<u8>,
+}
+
+/// Plan summary describing what actions a hijack would take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HijackPlan {
+    pub effective_mode: HijackMode,
+    pub container: ImageContainer,
+    pub compression: RamdiskCompressionKind,
+    pub strip_localization_count: usize,
+    pub strip_localization_bytes: usize,
+    pub will_split_stage: bool,
+    pub will_preserve_legacy: bool,
+}

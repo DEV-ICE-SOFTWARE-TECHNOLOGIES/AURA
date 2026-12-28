@@ -223,9 +223,18 @@ dependencies = [
  "aura-core",
  "aura-pkg",
  "aura-su",
+ "aura-super",
+ "ed25519-dalek",
+ "flate2",
+ "hex",
+ "libc",
+ "lz4_flex",
+ "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

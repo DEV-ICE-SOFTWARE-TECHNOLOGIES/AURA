@@ -79,12 +79,12 @@ jobs:
           LITE_SZ=$(stat -c%s target/aura-recovery-lite-arm64)
           INST_LITE_SZ=$(stat -c%s target/aura-installer-lite-arm64)
           echo "### AURA ARM64 Binary Size Budget" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,291,456)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`aura-recovery-lite-arm64\`: **${LITE_SZ} bytes** (budget: 5,767,168)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,553,600)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-recovery-lite-arm64\`: **${LITE_SZ} bytes** (budget: 6,291,456)" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`aura-installer-lite-arm64\`: **${INST_LITE_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
-          test "$LITE_SZ" -le 5767168 || (echo "ERROR: recovery-lite exceeds 5.5 MB budget ($LITE_SZ)" && exit 1)
+          test "$LITE_SZ" -le 6291456 || (echo "ERROR: recovery-lite exceeds 6.0 MB budget ($LITE_SZ)" && exit 1)
           test "$INST_LITE_SZ" -le 3670016 || (echo "ERROR: installer-lite exceeds 3.5 MB budget ($INST_LITE_SZ)" && exit 1)
-          test "$FULL_SZ" -le 6291456 || (echo "ERROR: full binary exceeds 6.0 MB budget ($FULL_SZ)" && exit 1)
+          test "$FULL_SZ" -le 6553600 || (echo "ERROR: full binary exceeds 6.25 MB budget ($FULL_SZ)" && exit 1)
           ls -lh target/aura-arm64 target/aura-recovery-lite-arm64 target/aura-installer-lite-arm64
       - name: Package dual-mode flashable ZIP (AURA-arm64.zip)
         run: |

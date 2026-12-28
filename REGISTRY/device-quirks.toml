@@ -83,3 +83,63 @@ drm_panel_mode = "video_mode_atomic"
 turnip_capable = false
 hyperos_dream_bypass = false
 notes = "Dimensity SoCs use Mali/Immortalis GPUs. Prefer fbdev fallback if vendor recovery kernel omits atomic DRM plane properties."
+
+# ==============================================================================
+# Universal AURA Recovery Hydration Quirks (`[[device]]`, Schema v1 compatible)
+# Matched in priority order: match_device > match_platform > match_brand.
+# ==============================================================================
+
+[[device]]
+id = "pixel-cheetah-tensor"
+match_device = ["cheetah", "panther", "lynx", "raven", "oriole", "husky", "shiba"]
+match_platform = ["gs201", "gs101", "zuma"]
+match_brand = ["Google"]
+
+[device.dlkm_touch]
+extra_modules = ["ftm5", "goog_touch_interface", "heatmap"]
+firmware_dir = "/vendor/firmware"
+load_delay_ms = 800
+
+[device.fbe_borrow]
+extra_services = ["trusty_apploader", "storageproxyd"]
+extra_mounts = ["/mnt/vendor/persist"]
+required_props = ["ro.hardware.keystore=trusty", "ro.hardware.gatekeeper=trusty"]
+borrow_timeout_ms = 8000
+supported = true
+
+[[device]]
+id = "qualcomm-pineapple-generic"
+match_device = ["houji", "shennong", "waffle", "aurora"]
+match_platform = ["pineapple", "sm8650", "kalama", "sm8550", "sun", "sm8750"]
+match_brand = []
+
+[device.dlkm_touch]
+extra_modules = ["goodix_core", "xiaomi_touch", "focaltech_touch"]
+firmware_dir = "/vendor/firmware"
+load_delay_ms = 800
+
+[device.fbe_borrow]
+extra_services = ["qseecomd", "ssgqmigd"]
+extra_mounts = ["/mnt/vendor/persist"]
+required_props = ["ro.hardware.keystore=mdfpp"]
+borrow_timeout_ms = 8000
+supported = true
+
+[[device]]
+id = "mediatek-dimensity-generic"
+match_device = []
+match_platform = ["mt68", "mt69"]
+match_brand = []
+
+[device.dlkm_touch]
+extra_modules = ["goodix_ts_core", "ilitek_tddi", "nt36xxx"]
+firmware_dir = "/vendor/firmware"
+load_delay_ms = 1000
+
+[device.fbe_borrow]
+extra_services = ["beanpod_keymint", "mcDriverDaemon"]
+extra_mounts = ["/mnt/vendor/nvdata"]
+required_props = []
+borrow_timeout_ms = 8000
+supported = true
+
