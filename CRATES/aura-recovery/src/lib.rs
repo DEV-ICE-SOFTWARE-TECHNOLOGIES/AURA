@@ -9,10 +9,13 @@
 
 pub mod converter;
 pub mod donor;
+pub mod handoff;
 pub mod hijack;
 pub mod inspector;
+pub mod mod_resolve;
 pub mod model;
 pub mod quirks;
+pub mod vintf_parse;
 
 pub use converter::{
     AURA_RECOVERY_BIN_PATH, AURA_RECOVERY_HOOK_PATH, AURA_RECOVERY_MANIFEST_PATH,
@@ -21,6 +24,7 @@ pub use converter::{
     convert_donor_recovery_with_host_key_and_bin, flash_recovery, inspect_donor_recovery,
 };
 pub use donor::{DonorFlavor, DonorInspection, detect_donor_flavor, find_fbe_decrypt_assets};
+pub use handoff::{VerifiedHandoff, consume_recovery_handoff, verify_handoff_bytes};
 pub use hijack::{
     SPLIT_STAGE_META_PATH, STOCK_RECOVERY_BIN_PATH, STOCK_RECOVERY_RC_PATH,
     compress_zstd_raw_frame, hijack_recovery_image, recompress_any_ramdisk,
@@ -31,12 +35,23 @@ pub use inspector::{
     VENDOR_RAMDISK_TYPE_PLATFORM, VENDOR_RAMDISK_TYPE_RECOVERY, VendorRamdiskTableEntry,
     decompress_any_ramdisk, detect_compression_kind, inspect_recovery_image, parse_vendor_boot,
 };
+pub use mod_resolve::{
+    DLKM_PROBE_STATE_PATH, DlkmProbeState, ModuleAliasEntry, TouchLoadPlan, glob_match,
+    is_touch_module, normalize_mod_name, parse_modules_alias, parse_modules_dep,
+    resolve_touch_load_order,
+};
 pub use model::{
-    DlkmTouchQuirk, FbeBorrowQuirk, FbeState, HijackMode, HijackPlan, HijackReport, HijackRequest,
-    ImageContainer, QuirkProfile, RamdiskCompressionKind, RecoveryInspection, RecoverySourceKind,
-    VendorFragmentSummary,
+    BorrowHandle, BorrowPlan, BorrowServiceSpec, DirectTouchDevice, DlkmTouchQuirk, FbeBorrowQuirk,
+    FbeHydrationReport, FbeState, HijackMode, HijackPlan, HijackReport, HijackRequest,
+    ImageContainer, MountToken, QuirkProfile, RamdiskCompressionKind, RecoveryInspection,
+    RecoverySourceKind, RuntimePlatform, TouchHydrationMode, TouchHydrationReport,
+    VendorFragmentSummary, orchestrate_fbe_borrow, orchestrate_touch_hydration,
 };
 pub use quirks::{EMBEDDED_RECOVERY_QUIRKS_TOML, RecoveryQuirksDb};
+pub use vintf_parse::{
+    BuildPropFingerprint, VendorInitService, VintfHalEntry, build_fbe_borrow_plan,
+    parse_build_props, parse_init_rc_services, parse_vintf_manifest,
+};
 
 #[cfg(test)]
 mod tests {
@@ -614,5 +629,341 @@ mod tests {
                 is_vendor_boot_v3: false
             }
         ));
+    }
+
+    #[test]
+    fn mod_resolve_filters_touch_orders_deps_handles_cycles_and_blacklists() {
+        let dep_raw = "\
+            drivers/input/touchscreen/goodix_core.ko: drivers/spi/spi_helper.ko drivers/input/touchscreen/goodix_cfg.ko\n\
+            drivers/input/touchscreen/goodix_cfg.ko: drivers/spi/spi_helper.ko\n\
+            drivers/spi/spi_helper.ko:\n\
+            drivers/net/modem/rmnet.ko:\n\
+            drivers/gpu/drm/msm/msm_drm.ko:\n\
+            drivers/watchdog/qcom_wdt.ko:\n\
+            drivers/input/touchscreen/cyc_a.ko: drivers/input/touchscreen/cyc_b.ko\n\
+            drivers/input/touchscreen/cyc_b.ko: drivers/input/touchscreen/cyc_a.ko\n\
+            drivers/input/touchscreen/crash_ts.ko:\n";
+        let alias_raw = "\
+            alias spi:goodix_ts goodix_core\n\
+            alias platform:qcom_modem rmnet\n\
+            alias platform:msm_drm msm_drm\n\
+            alias i2c:wdt qcom_wdt\n\
+            alias i2c:cyc* cyc_a\n\
+            alias i2c:crash crash_ts\n";
+
+        let deps = parse_modules_dep(dep_raw);
+        let aliases = parse_modules_alias(alias_raw);
+        assert!(glob_match("i2c:cyc*", "i2c:cyc_touch_01"));
+        assert!(!glob_match("spi:goodix_*", "i2c:goodix_ts"));
+
+        // Simulate previous-boot panic while loading crash_ts
+        let mut st = DlkmProbeState::parse("IN_FLIGHT=crash_ts\n");
+        let recovered = st.recover_from_previous_boot();
+        assert_eq!(recovered.as_deref(), Some("crash_ts"));
+        assert!(st.is_blacklisted("drivers/input/touchscreen/crash_ts.ko"));
+        let roundtrip = DlkmProbeState::parse(&st.serialize());
+        assert_eq!(roundtrip.blacklisted, vec!["crash_ts"]);
+
+        let queries = vec![
+            "spi:goodix_ts".into(),
+            "platform:qcom_modem".into(),
+            "platform:msm_drm".into(),
+            "i2c:wdt".into(),
+            "i2c:cyc_0".into(),
+            "i2c:crash".into(),
+        ];
+        let plan = resolve_touch_load_order(&deps, &aliases, &queries, &[], &roundtrip);
+
+        // Non-touch modules rejected
+        assert!(plan.rejected_non_touch.contains(&"rmnet".into()));
+        assert!(plan.rejected_non_touch.contains(&"msm_drm".into()));
+        assert!(plan.rejected_non_touch.contains(&"qcom_wdt".into()));
+        // Blacklisted crashed module skipped
+        assert_eq!(plan.blacklisted_skipped, vec!["crash_ts"]);
+        // Cycle broken safely without infinite recursion
+        assert!(!plan.cycle_warnings.is_empty());
+        // Topological order: spi_helper < goodix_cfg < goodix_core
+        let pos = |needle: &str| {
+            plan.load_order
+                .iter()
+                .position(|m| m.ends_with(needle))
+                .unwrap()
+        };
+        assert!(pos("spi_helper.ko") < pos("goodix_cfg.ko"));
+        assert!(pos("goodix_cfg.ko") < pos("goodix_core.ko"));
+    }
+
+    #[test]
+    fn vintf_parse_builds_qualcomm_tensor_and_mtk_borrow_plans() {
+        let qcom_xml = r#"
+            <manifest version="1.0" type="device">
+                <hal format="aidl">
+                    <name>android.hardware.security.keymint</name>
+                    <version>3</version>
+                    <instance>default</instance>
+                </hal>
+                <hal format="aidl">
+                    <name>android.hardware.gatekeeper</name>
+                    <instance>default</instance>
+                </hal>
+                <hal format="aidl">
+                    <name>android.hardware.graphics.composer3</name>
+                    <instance>default</instance>
+                </hal>
+            </manifest>"#;
+        let qcom_rc = "\
+            service qseecomd /vendor/bin/qseecomd\n\
+                class core\n\
+                user root\n\
+            service vendor.keymint-qti /vendor/bin/hw/android.hardware.security.keymint-service-qti\n\
+                class early_hal\n\
+                user system\n\
+            service vendor.gatekeeper-qti /vendor/bin/hw/android.hardware.gatekeeper-service-qti\n\
+                class early_hal\n";
+        let props = parse_build_props(
+            "ro.build.version.release=16\nro.build.version.security_patch=2026-12-05\n",
+            "ro.vendor.build.security_patch=2026-11-05\nro.board.platform=sm8650\n",
+        );
+        let plan = build_fbe_borrow_plan(&[qcom_xml], &[qcom_rc], &props, None);
+        assert!(!plan.send_early_boot_ended);
+        assert_eq!(plan.hals.len(), 2);
+        let names: Vec<&str> = plan.services.iter().map(|s| s.name.as_str()).collect();
+        let idx_sm = names.iter().position(|&n| n == "servicemanager").unwrap();
+        let idx_qsee = names.iter().position(|&n| n == "qseecomd").unwrap();
+        let idx_km = names
+            .iter()
+            .position(|&n| n == "vendor.keymint-qti")
+            .unwrap();
+        assert!(idx_sm < idx_qsee && idx_qsee < idx_km);
+        assert!(
+            plan.sync_props
+                .contains(&"ro.build.version.security_patch=2026-12-05".into())
+        );
+        assert!(
+            plan.sync_props
+                .contains(&"ro.vendor.build.security_patch=2026-11-05".into())
+        );
+
+        // Tensor/Trusty + Weaver
+        let tensor_xml = r#"<manifest><hal format="aidl"><name>android.hardware.weaver</name><instance>default</instance></hal></manifest>"#;
+        let tensor_rc = "service trusty_apploader /vendor/bin/trusty_apploader\n    class core\nservice vendor.weaver /vendor/bin/hw/android.hardware.weaver-service.citadel\n    class early_hal\n";
+        let t_plan = build_fbe_borrow_plan(&[tensor_xml], &[tensor_rc], &props, None);
+        assert!(t_plan.services.iter().any(|s| s.name == "trusty_apploader"));
+        assert!(t_plan.services.iter().any(|s| s.name == "vendor.weaver"));
+        assert!(!t_plan.send_early_boot_ended);
+
+        // MediaTek HIDL Keymaster
+        let mtk_xml = r#"<manifest><hal format="hidl"><name>android.hardware.keymaster</name><fqname>@4.1::IKeymasterDevice/default</fqname></hal></manifest>"#;
+        let mtk_rc = "service beanpod_keymint /vendor/bin/beanpod_km\n    class core\nservice keymaster-4-1 /vendor/bin/hw/android.hardware.keymaster@4.1-service\n    class early_hal\n";
+        let m_plan = build_fbe_borrow_plan(&[mtk_xml], &[mtk_rc], &props, None);
+        assert!(m_plan.services.iter().any(|s| s.name == "hwservicemanager"));
+        assert!(m_plan.services.iter().any(|s| s.name == "beanpod_keymint"));
+        assert!(!m_plan.send_early_boot_ended);
+    }
+
+    #[test]
+    fn runtime_platform_orchestrates_touch_and_fbe_timeout_fallback() {
+        struct MockRuntime {
+            fail_borrow: bool,
+            dlkm_hotplug: bool,
+        }
+        impl RuntimePlatform for MockRuntime {
+            fn probe_direct_touch_devices(&self) -> RecoveryResult<Vec<DirectTouchDevice>> {
+                Ok(Vec::new())
+            }
+            fn read_bus_modaliases(&self) -> RecoveryResult<Vec<String>> {
+                Ok(vec!["spi:goodix_ts".into()])
+            }
+            fn mount_logical_ro(
+                &self,
+                partition_name: &str,
+                mount_point: &str,
+            ) -> RecoveryResult<MountToken> {
+                Ok(MountToken {
+                    partition_name: partition_name.into(),
+                    mount_point: mount_point.into(),
+                    dm_name: Some("aura_test".into()),
+                })
+            }
+            fn unmount_logical(&self, _token: MountToken) -> RecoveryResult<()> {
+                Ok(())
+            }
+            fn set_firmware_search_path(&self, _path: &str) -> RecoveryResult<()> {
+                Ok(())
+            }
+            fn load_kernel_module(&self, _ko_path: &str, _params: &str) -> RecoveryResult<()> {
+                Ok(())
+            }
+            fn wait_for_touch_hotplug(
+                &self,
+                _timeout_ms: u64,
+            ) -> RecoveryResult<Vec<DirectTouchDevice>> {
+                if self.dlkm_hotplug {
+                    Ok(vec![DirectTouchDevice {
+                        event_path: "/dev/input/event3".into(),
+                        name: "goodix_ts".into(),
+                        has_input_prop_direct: true,
+                        has_abs_mt_position_x: true,
+                    }])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            fn spawn_borrow_namespace(
+                &self,
+                _plan: &BorrowPlan,
+                _cred: Option<&aura_su::ZeroizingSecret>,
+            ) -> RecoveryResult<BorrowHandle> {
+                if self.fail_borrow {
+                    Err(RecoveryError::UnsupportedRamdisk(
+                        "borrow timeout (8000ms)".into(),
+                    ))
+                } else {
+                    Ok(BorrowHandle {
+                        pid: 4242,
+                        unlocked: true,
+                        method: "live_vendor_keymint".into(),
+                        failure_reason: None,
+                    })
+                }
+            }
+            fn teardown_borrow_namespace(&self, _handle: BorrowHandle) -> RecoveryResult<()> {
+                Ok(())
+            }
+        }
+
+        let plan = TouchLoadPlan {
+            load_order: vec!["drivers/input/touchscreen/goodix_core.ko".into()],
+            ..Default::default()
+        };
+        let r_touch = orchestrate_touch_hydration(
+            &MockRuntime {
+                fail_borrow: false,
+                dlkm_hotplug: true,
+            },
+            &plan,
+            Some("/vendor/firmware"),
+            800,
+            true,
+        );
+        assert_eq!(r_touch.mode, TouchHydrationMode::DlkmLoaded);
+        assert!(r_touch.keynav_ready);
+
+        let r_fallback = orchestrate_touch_hydration(
+            &MockRuntime {
+                fail_borrow: false,
+                dlkm_hotplug: false,
+            },
+            &plan,
+            None,
+            800,
+            true,
+        );
+        assert_eq!(r_fallback.mode, TouchHydrationMode::KeyNavFallback);
+
+        let mut borrow_plan = BorrowPlan {
+            supported: true,
+            borrow_timeout_ms: 8000,
+            send_early_boot_ended: false,
+            ..Default::default()
+        };
+        let ok = orchestrate_fbe_borrow(
+            &MockRuntime {
+                fail_borrow: false,
+                dlkm_hotplug: true,
+            },
+            &borrow_plan,
+            None,
+        );
+        assert!(ok.state.is_unlocked());
+        assert!(ok.teardown_completed);
+        assert!(!ok.early_boot_ended_sent);
+
+        let fail = orchestrate_fbe_borrow(
+            &MockRuntime {
+                fail_borrow: true,
+                dlkm_hotplug: true,
+            },
+            &borrow_plan,
+            None,
+        );
+        assert!(!fail.state.is_unlocked());
+        assert_eq!(fail.state.trust_badge(), "FBE LOCKED");
+        assert!(fail.teardown_completed);
+
+        // Invariant guard: send_early_boot_ended=true must be rejected
+        borrow_plan.send_early_boot_ended = true;
+        let blocked = orchestrate_fbe_borrow(
+            &MockRuntime {
+                fail_borrow: false,
+                dlkm_hotplug: true,
+            },
+            &borrow_plan,
+            None,
+        );
+        assert!(!blocked.state.is_unlocked());
+        assert!(!blocked.early_boot_ended_sent);
+    }
+
+    #[test]
+    fn handoff_bytes_verifier_accepts_valid_and_rejects_tamper_or_replay() {
+        let sys = MockSys::default();
+        let pub_hex = aura_su::ensure_seamless_keypair(
+            &sys,
+            std::path::Path::new(aura_su::SEAMLESS_PRIVATE_KEY_PATH),
+            std::path::Path::new(SEAMLESS_PUBLIC_KEY_PATH),
+        )
+        .unwrap();
+        let queue = handoff::OfflineQueue::new(Vec::new());
+        let signed = aura_su::create_signed_handoff(
+            &sys,
+            std::path::Path::new(aura_su::SEAMLESS_PRIVATE_KEY_PATH),
+            std::path::Path::new(aura_su::SEAMLESS_NONCE_PATH),
+            std::path::Path::new(aura_su::SEAMLESS_HANDOFF_PATH),
+            std::path::Path::new(aura_su::SEAMLESS_QUEUE_PATH),
+            aura_core::SeamlessTier::NativeRecovery,
+            false,
+            1_700_000_000,
+            aura_core::KineticCheckpoint {
+                chapter_id: 0,
+                t_phase_ms: 0,
+                chapter_offset: 0,
+                target_tier: aura_core::SeamlessTier::NativeRecovery,
+                nonce: 0,
+            },
+            &queue,
+            None,
+        )
+        .unwrap();
+        let handoff_toml = aura_su::FsOps::read_to_string(
+            &sys,
+            std::path::Path::new(aura_su::SEAMLESS_HANDOFF_PATH),
+        )
+        .unwrap();
+        let queue_toml = aura_su::FsOps::read_to_string(
+            &sys,
+            std::path::Path::new(aura_su::SEAMLESS_QUEUE_PATH),
+        )
+        .unwrap();
+
+        let ok = verify_handoff_bytes(&pub_hex, &handoff_toml, &queue_toml, 0).unwrap();
+        assert_eq!(ok.payload.nonce, signed.payload.nonce);
+        // Replay rejected
+        assert!(
+            verify_handoff_bytes(&pub_hex, &handoff_toml, &queue_toml, signed.payload.nonce)
+                .is_err()
+        );
+        // Tampered queue rejected
+        assert!(
+            verify_handoff_bytes(
+                &pub_hex,
+                &handoff_toml,
+                &format!("{queue_toml}\n# tamper\n"),
+                0
+            )
+            .is_err()
+        );
+        // Wrong pinned pubkey rejected
+        assert!(verify_handoff_bytes(&"11".repeat(32), &handoff_toml, &queue_toml, 0).is_err());
     }
 }

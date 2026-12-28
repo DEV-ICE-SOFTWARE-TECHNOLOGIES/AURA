@@ -259,3 +259,257 @@ pub struct HijackPlan {
     pub will_split_stage: bool,
     pub will_preserve_legacy: bool,
 }
+
+/// Detected direct touchscreen input device capability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectTouchDevice {
+    pub event_path: String,
+    pub name: String,
+    pub has_input_prop_direct: bool,
+    pub has_abs_mt_position_x: bool,
+}
+
+impl DirectTouchDevice {
+    pub fn is_direct_touch(&self) -> bool {
+        self.has_input_prop_direct && self.has_abs_mt_position_x
+    }
+}
+
+/// Opaque mount handle returned by `RuntimePlatform::mount_logical_ro`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountToken {
+    pub partition_name: String,
+    pub mount_point: String,
+    pub dm_name: Option<String>,
+}
+
+/// Opaque handle representing a live isolated FBE borrow namespace worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowHandle {
+    pub pid: i32,
+    pub unlocked: bool,
+    pub method: String,
+    pub failure_reason: Option<String>,
+}
+
+/// Single service entry scheduled inside the isolated FBE borrow namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BorrowServiceSpec {
+    pub name: String,
+    pub binary: String,
+    pub args: Vec<String>,
+    pub role: String,
+    pub user: Option<String>,
+    pub seclabel: Option<String>,
+}
+
+/// Deterministic plan executed by the Live-Vendor FBE Borrowing worker.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BorrowPlan {
+    pub services: Vec<BorrowServiceSpec>,
+    pub hals: Vec<crate::vintf_parse::VintfHalEntry>,
+    pub sync_props: Vec<String>,
+    pub extra_mounts: Vec<String>,
+    pub borrow_timeout_ms: u64,
+    pub supported: bool,
+    /// Security invariant: ALWAYS `false` (AURA Recovery never sends `early_boot_ended`).
+    pub send_early_boot_ended: bool,
+}
+
+/// How touchscreen navigation was made available during recovery boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchHydrationMode {
+    Native,
+    DlkmLoaded,
+    #[default]
+    KeyNavFallback,
+}
+
+impl TouchHydrationMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => "Native",
+            Self::DlkmLoaded => "DLKM Loaded",
+            Self::KeyNavFallback => "KeyNav Fallback",
+        }
+    }
+}
+
+/// Telemetry emitted after Phase A (`vendor_dlkm` touch hydration).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TouchHydrationReport {
+    pub mode: TouchHydrationMode,
+    pub keynav_ready: bool,
+    pub loaded_modules: Vec<String>,
+    pub skipped_blacklisted: Vec<String>,
+    pub touch_devices: Vec<DirectTouchDevice>,
+    pub notes: Vec<String>,
+}
+
+/// Telemetry emitted after Phase B (Live-Vendor FBE borrowing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FbeHydrationReport {
+    pub state: FbeState,
+    pub services_started: usize,
+    pub teardown_completed: bool,
+    pub early_boot_ended_sent: bool,
+}
+
+/// Mockable OS boundary isolating all Linux recovery runtime syscalls for zero-root tests.
+pub trait RuntimePlatform {
+    fn probe_direct_touch_devices(&self) -> crate::RecoveryResult<Vec<DirectTouchDevice>>;
+    fn read_bus_modaliases(&self) -> crate::RecoveryResult<Vec<String>>;
+    fn mount_logical_ro(
+        &self,
+        partition_name: &str,
+        mount_point: &str,
+    ) -> crate::RecoveryResult<MountToken>;
+    fn unmount_logical(&self, token: MountToken) -> crate::RecoveryResult<()>;
+    fn set_firmware_search_path(&self, path: &str) -> crate::RecoveryResult<()>;
+    fn load_kernel_module(&self, ko_path: &str, params: &str) -> crate::RecoveryResult<()>;
+    fn wait_for_touch_hotplug(
+        &self,
+        timeout_ms: u64,
+    ) -> crate::RecoveryResult<Vec<DirectTouchDevice>>;
+    fn spawn_borrow_namespace(
+        &self,
+        plan: &BorrowPlan,
+        credential: Option<&aura_su::ZeroizingSecret>,
+    ) -> crate::RecoveryResult<BorrowHandle>;
+    fn teardown_borrow_namespace(&self, handle: BorrowHandle) -> crate::RecoveryResult<()>;
+}
+
+/// OS-free Phase B orchestrator ensuring guaranteed teardown and honest `FbeState::Locked` fallback.
+pub fn orchestrate_fbe_borrow(
+    platform: &dyn RuntimePlatform,
+    plan: &BorrowPlan,
+    credential: Option<&aura_su::ZeroizingSecret>,
+) -> FbeHydrationReport {
+    if !plan.supported {
+        return FbeHydrationReport {
+            state: FbeState::Locked {
+                reason: "FBE borrowing disabled by device quirk".into(),
+            },
+            services_started: 0,
+            teardown_completed: true,
+            early_boot_ended_sent: false,
+        };
+    }
+    if plan.send_early_boot_ended {
+        return FbeHydrationReport {
+            state: FbeState::Locked {
+                reason: "security invariant violated: early_boot_ended forbidden".into(),
+            },
+            services_started: 0,
+            teardown_completed: true,
+            early_boot_ended_sent: false,
+        };
+    }
+    match platform.spawn_borrow_namespace(plan, credential) {
+        Ok(handle) => {
+            let unlocked = handle.unlocked;
+            let method = handle.method.clone();
+            let reason = handle
+                .failure_reason
+                .clone()
+                .unwrap_or_else(|| "borrow namespace did not unlock /data".into());
+            let teardown_ok = platform.teardown_borrow_namespace(handle).is_ok();
+            let state = if unlocked {
+                FbeState::Unlocked { method }
+            } else {
+                FbeState::Locked { reason }
+            };
+            FbeHydrationReport {
+                state,
+                services_started: plan.services.len(),
+                teardown_completed: teardown_ok,
+                early_boot_ended_sent: false,
+            }
+        }
+        Err(err) => FbeHydrationReport {
+            state: FbeState::Locked {
+                reason: err.to_string(),
+            },
+            services_started: 0,
+            teardown_completed: true,
+            early_boot_ended_sent: false,
+        },
+    }
+}
+
+/// OS-free Phase A orchestrator checking native touch before attempting `vendor_dlkm` hydration.
+pub fn orchestrate_touch_hydration(
+    platform: &dyn RuntimePlatform,
+    load_plan: &crate::mod_resolve::TouchLoadPlan,
+    firmware_dir: Option<&str>,
+    hotplug_timeout_ms: u64,
+    keynav_ready: bool,
+) -> TouchHydrationReport {
+    let mut report = TouchHydrationReport {
+        keynav_ready,
+        skipped_blacklisted: load_plan.blacklisted_skipped.clone(),
+        ..Default::default()
+    };
+
+    if let Ok(existing) = platform.probe_direct_touch_devices() {
+        let direct: Vec<_> = existing
+            .into_iter()
+            .filter(DirectTouchDevice::is_direct_touch)
+            .collect();
+        if !direct.is_empty() {
+            report.mode = TouchHydrationMode::Native;
+            report.touch_devices = direct;
+            return report;
+        }
+    }
+
+    if load_plan.load_order.is_empty() {
+        report.mode = TouchHydrationMode::KeyNavFallback;
+        report
+            .notes
+            .push("no allowlisted touch modules to load".into());
+        return report;
+    }
+
+    let dlkm_tok = match platform.mount_logical_ro("vendor_dlkm", "/mnt/aura_dlkm") {
+        Ok(t) => t,
+        Err(e) => {
+            report.mode = TouchHydrationMode::KeyNavFallback;
+            report.notes.push(format!("vendor_dlkm mount failed: {e}"));
+            return report;
+        }
+    };
+
+    if let Some(fw) = firmware_dir {
+        let _ = platform.set_firmware_search_path(fw);
+    }
+
+    for ko in &load_plan.load_order {
+        if platform.load_kernel_module(ko, "").is_ok() {
+            report.loaded_modules.push(ko.clone());
+        } else {
+            report.notes.push(format!("failed loading {ko}"));
+        }
+    }
+
+    let hotplug = platform
+        .wait_for_touch_hotplug(hotplug_timeout_ms)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(DirectTouchDevice::is_direct_touch)
+        .collect::<Vec<_>>();
+
+    let _ = platform.unmount_logical(dlkm_tok);
+
+    if !hotplug.is_empty() {
+        report.mode = TouchHydrationMode::DlkmLoaded;
+        report.touch_devices = hotplug;
+    } else {
+        report.mode = TouchHydrationMode::KeyNavFallback;
+        report
+            .notes
+            .push("no direct touch device appeared before hotplug timeout".into());
+    }
+    report
+}
