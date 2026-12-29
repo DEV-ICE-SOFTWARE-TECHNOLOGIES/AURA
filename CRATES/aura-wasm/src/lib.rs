@@ -394,7 +394,8 @@ impl WasmState {
             }
             FrameOutcome::WifiScan
             | FrameOutcome::WifiConnect { .. }
-            | FrameOutcome::WifiContinueOffline => None,
+            | FrameOutcome::WifiContinueOffline
+            | FrameOutcome::StartDiosFlash => None,
             FrameOutcome::FsList { uri }
             | FrameOutcome::FsInspect { uri }
             | FrameOutcome::FsDelete { uri } => {

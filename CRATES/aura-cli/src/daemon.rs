@@ -3609,7 +3609,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use aura_pkg::sha256_hex;
-    #[cfg(feature = "full")]
     use aura_su::FsOps;
     use aura_su::{CommandOutput, MockSys, build_test_v2_signed_apk};
 

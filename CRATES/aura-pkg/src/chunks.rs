@@ -633,12 +633,11 @@ pub fn write_chunk_to_dir(
     verify_and_extract_chunk(chunk_bytes, expected_sha256, compression, &mut sink)
 }
 
-/// Download a signed chunk over strict HTTPS using Pure-Rust `rustls` + `rustls-rustcrypto`.
-/// Tries primary URL and fallback mirrors in order and verifies SHA-256 before returning bytes.
+/// Fetch raw bytes over strict HTTPS using Pure-Rust `rustls` + `rustls-rustcrypto`.
+/// Tries primary URL and fallback mirrors in order; refuses non-HTTPS URLs and redirects.
 #[cfg(feature = "net")]
-pub fn download_verified_chunk(
+pub fn fetch_https_bytes(
     urls: &[String],
-    expected_sha256: &str,
     timeout_secs: u64,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, ChunkError> {
@@ -652,9 +651,7 @@ pub fn download_verified_chunk(
     });
 
     if urls.is_empty() {
-        return Err(ChunkError::Network(
-            "no chunk download URLs provided".into(),
-        ));
+        return Err(ChunkError::Network("no HTTPS URLs provided".into()));
     }
 
     let provider = Arc::new(rustls_rustcrypto::provider());
@@ -674,7 +671,7 @@ pub fn download_verified_chunk(
     let mut last_err = String::new();
     for url in urls {
         if !url.starts_with("https://") {
-            last_err = format!("refusing non-HTTPS chunk URL: {url}");
+            last_err = format!("refusing non-HTTPS URL: {url}");
             continue;
         }
         let mut resp = match agent
@@ -722,13 +719,25 @@ pub fn download_verified_chunk(
                 }
             }
         }
-        if read_failed {
-            continue;
+        if !read_failed {
+            return Ok(out);
         }
-        verify_sha256(&out, expected_sha256)?;
-        return Ok(out);
     }
     Err(ChunkError::Network(last_err))
+}
+
+/// Download a signed chunk over strict HTTPS using Pure-Rust `rustls` + `rustls-rustcrypto`.
+/// Tries primary URL and fallback mirrors in order and verifies SHA-256 before returning bytes.
+#[cfg(feature = "net")]
+pub fn download_verified_chunk(
+    urls: &[String],
+    expected_sha256: &str,
+    timeout_secs: u64,
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, ChunkError> {
+    let out = fetch_https_bytes(urls, timeout_secs, on_progress)?;
+    verify_sha256(&out, expected_sha256)?;
+    Ok(out)
 }
 
 #[cfg(test)]

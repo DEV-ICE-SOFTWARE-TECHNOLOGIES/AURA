@@ -131,7 +131,9 @@ pub fn render_shell_to_display_list(
                 );
             }
             let content_total_h = if app.kiosk_mode {
-                if let Some(setup) = &app.setup_wizard {
+                if let Some(dios) = &app.dios_setup {
+                    render_dios_setup(dl, app, dios, pal, scroll_y, clip_content, ss, &mut hits)
+                } else if let Some(setup) = &app.setup_wizard {
                     render_setup_wizard(dl, app, setup, pal, scroll_y, clip_content, ss, &mut hits)
                 } else if let Some(session) = &app.installer {
                     render_installer_wizard(
@@ -1774,7 +1776,9 @@ fn render_top_shell(
     if app.kiosk_mode {
         // Kiosk Setup / Installer header: zero Hamburger, zero SideNav, zero Command Palette
         let x1 = bar.x + 16.0 * dp;
-        let kiosk_title = if app.setup_wizard.is_some() {
+        let kiosk_title = if app.dios_setup.is_some() {
+            "AURA DIOS INSTALLER"
+        } else if app.setup_wizard.is_some() {
             app.strings().setup_header_title
         } else {
             "AURA INSTALLER"
@@ -14947,4 +14951,623 @@ fn render_recovery_wifi_card(
         y += 18.0 * dp;
     }
     y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dios_setup(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    dios: &crate::wizard::DiosSetupState,
+    pal: Palette,
+    scroll_y: f32,
+    clip: (f32, f32),
+    ss: f32,
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    use crate::wizard::{DiosGappsPreset, DiosInstallMode, DiosStep, DiosSuMode};
+
+    let m = app.metrics;
+    let dp = m.dp;
+    let pad = (16.0 * dp).round();
+    let vp = m.content_viewport;
+    let x0 = vp.x + pad;
+    let cw = (vp.w - pad * 2.0).max(160.0);
+    let (_, ss_alpha) = part_curve(ss, 0);
+    if ss_alpha <= 0.01 {
+        return 0.0;
+    }
+    let de = app.language == Language::De;
+    let card_bg = card_surface(pal, app);
+    let mut y = vp.y + pad - scroll_y;
+    let gap = (8.0 * dp).round();
+    let btn_h = (46.0 * dp).round();
+    let half_w = (cw - gap) * 0.5;
+
+    // 4-step Carbon progress bar
+    let labels = ["1 PRE-FLIGHT", "2 OPTIONS", "3 REVIEW", "4 FLASH"];
+    let cur = dios.step.index();
+    let sg = (2.0 * dp).max(1.0);
+    let sw = (cw - sg * 3.0) / 4.0;
+    for (i, lbl) in labels.iter().enumerate() {
+        let r = Rect::new(x0 + i as f32 * (sw + sg), y, sw, (34.0 * dp).round());
+        if is_visible(r, clip) {
+            let done = i < cur || (dios.completed && dios.succeeded);
+            let act = i == cur && !dios.completed;
+            dl.fill_rect(
+                r,
+                alpha_scale(if act { pal.layer_selected } else { card_bg }, ss_alpha),
+            );
+            let rail = if done {
+                pal.support_success
+            } else if act {
+                pal.interactive
+            } else {
+                pal.border_subtle
+            };
+            dl.fill_rect(
+                Rect::new(r.x, r.y, r.w, (3.0 * dp).round()),
+                alpha_scale(rail, ss_alpha),
+            );
+            let f = truncate_to_width(
+                lbl,
+                FontFace::PlexMonoRegular,
+                (9.5 * dp).round(),
+                r.w - 8.0 * dp,
+            );
+            let tw = measure_text(&f, FontFace::PlexMonoRegular, (9.5 * dp).round());
+            dl.draw_text(
+                &f,
+                r.x + ((r.w - tw) * 0.5).max(4.0),
+                r.y + 12.0 * dp,
+                FontFace::PlexMonoRegular,
+                (9.5 * dp).round(),
+                alpha_scale(
+                    if act || done {
+                        pal.text_primary
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+            );
+        }
+    }
+    y += 46.0 * dp;
+
+    let draw_row = |dl: &mut DisplayList, ry: f32, k: &str, v: &str, tag: &str, ok: bool| {
+        let r = Rect::new(x0, ry, cw, (50.0 * dp).round());
+        if is_visible(r, clip) {
+            dl.fill_rect(r, alpha_scale(card_bg, ss_alpha));
+            dl.fill_rect(
+                Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                alpha_scale(if ok { pal.support_success } else { ibm::RED_60 }, ss_alpha),
+            );
+            draw_carbon_tag(
+                dl,
+                Rect::new(r.x + r.w - 82.0 * dp, r.y + 14.0 * dp, 68.0 * dp, 22.0 * dp),
+                tag,
+                alpha_scale(if ok { pal.tag_green_bg } else { ibm::RED_60 }, ss_alpha),
+                alpha_scale(if ok { pal.tag_green_fg } else { ibm::WHITE }, ss_alpha),
+                dp,
+            );
+            dl.draw_text(
+                k,
+                r.x + 14.0 * dp,
+                r.y + 9.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    v,
+                    FontFace::PlexSansRegular,
+                    (12.5 * dp).round(),
+                    (r.w - 108.0 * dp).max(60.0),
+                ),
+                r.x + 14.0 * dp,
+                r.y + 25.0 * dp,
+                FontFace::PlexSansRegular,
+                (12.5 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            dl.fill_rect(
+                Rect::new(r.x, r.y + r.h - 1.0, r.w, 1.0),
+                alpha_scale(pal.border_subtle, ss_alpha),
+            );
+        }
+        ry + r.h
+    };
+
+    match dios.step {
+        DiosStep::Preflight => {
+            y = draw_row(
+                dl,
+                y,
+                "DEVICE ID",
+                &format!(
+                    "{} ({} · {})",
+                    dios.device_name, dios.device_id, dios.soc_platform
+                ),
+                if dios.device_verified {
+                    "MATCH"
+                } else {
+                    "BLOCK"
+                },
+                dios.device_verified,
+            );
+            y = draw_row(
+                dl,
+                y,
+                "SLOT & STORAGE",
+                &format!(
+                    "{} → {} · {} MB free",
+                    dios.active_slot, dios.target_slot, dios.free_storage_mb
+                ),
+                "READY",
+                dios.free_storage_mb >= u64::from(dios.rom_size_mb),
+            );
+            y = draw_row(
+                dl,
+                y,
+                "AURA-GAPPS",
+                &dios.gapps_source_badge,
+                if dios.online_mode { "NET" } else { "LOCAL" },
+                true,
+            );
+            if let Some(ref reason) = dios.device_mismatch_reason {
+                y += 8.0 * dp;
+                dl.draw_text(
+                    &truncate_to_width(reason, FontFace::PlexMonoRegular, (10.5 * dp).round(), cw),
+                    x0,
+                    y,
+                    FontFace::PlexMonoRegular,
+                    (10.5 * dp).round(),
+                    alpha_scale(ibm::RED_60, ss_alpha),
+                );
+                y += 18.0 * dp;
+            }
+            if dios.online_mode && app.wifi_ui.enabled {
+                y += 10.0 * dp;
+                y = render_recovery_wifi_card(dl, app, pal, x0, y, cw, dp, ss_alpha, clip, hits);
+            }
+            y += 16.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0, y, half_w, btn_h),
+                if de { "Schließen" } else { "Close" },
+                CarbonIcon::Exit,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosClose,
+            );
+            let ok = dios.can_advance_preflight();
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + half_w + gap, y, half_w, btn_h),
+                if de { "Optionen" } else { "Options" },
+                CarbonIcon::ArrowRight,
+                alpha_scale(if ok { pal.interactive } else { pal.layer_02 }, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(
+                    if ok {
+                        pal.text_on_color
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosNext,
+            );
+            y += btn_h + 24.0 * dp;
+        }
+        DiosStep::Options => {
+            dl.draw_text(
+                if de {
+                    "DIOS INSTALLATION"
+                } else {
+                    "DIOS INSTALL MODE"
+                },
+                x0,
+                y,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+            y += 20.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0, y, half_w, btn_h),
+                "Clean Install",
+                CarbonIcon::Install,
+                alpha_scale(
+                    if dios.install_mode == DiosInstallMode::CleanInstall {
+                        pal.interactive
+                    } else {
+                        pal.button_secondary
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosSetInstallMode(DiosInstallMode::CleanInstall),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + half_w + gap, y, half_w, btn_h),
+                "Dirty Update",
+                CarbonIcon::Rotate,
+                alpha_scale(
+                    if dios.install_mode == DiosInstallMode::DirtyUpdate {
+                        pal.interactive
+                    } else {
+                        pal.button_secondary
+                    },
+                    ss_alpha,
+                ),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosSetInstallMode(DiosInstallMode::DirtyUpdate),
+            );
+            y += btn_h + 14.0 * dp;
+
+            dl.draw_text(
+                "AURA-SU",
+                x0,
+                y,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+            y += 20.0 * dp;
+            let mut su_modes = vec![DiosSuMode::Vanilla, DiosSuMode::AuraFull];
+            if dios.avb_yellow_supported {
+                su_modes.push(DiosSuMode::AuraVault);
+            }
+            for sm in su_modes {
+                let r = Rect::new(x0, y, cw, (40.0 * dp).round());
+                let active = dios.su_mode == sm;
+                if is_visible(r, clip) {
+                    dl.fill_rect(
+                        r,
+                        alpha_scale(if active { pal.layer_selected } else { card_bg }, ss_alpha),
+                    );
+                    if active {
+                        dl.fill_rect(
+                            Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                            alpha_scale(pal.interactive, ss_alpha),
+                        );
+                    }
+                    dl.draw_text(
+                        sm.label(app.language),
+                        r.x + 14.0 * dp,
+                        r.y + 13.0 * dp,
+                        FontFace::PlexSansMedium,
+                        (12.5 * dp).round(),
+                        alpha_scale(pal.text_primary, ss_alpha),
+                    );
+                    hits.push((clip_rect(r, clip), UiAction::DiosSetSuMode(sm)));
+                }
+                y += r.h + 2.0 * dp;
+            }
+            if dios.su_mode == DiosSuMode::AuraFull {
+                let ar = Rect::new(x0, y + 4.0 * dp, cw, (38.0 * dp).round());
+                if is_visible(ar, clip) {
+                    dl.fill_rect(ar, alpha_scale(card_bg, ss_alpha));
+                    let lbl = if dios.anchor_partition_enabled {
+                        "[x] aura_core anchor"
+                    } else {
+                        "[ ] aura_core anchor"
+                    };
+                    dl.draw_text(
+                        lbl,
+                        ar.x + 14.0 * dp,
+                        ar.y + 12.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (11.0 * dp).round(),
+                        alpha_scale(pal.text_primary, ss_alpha),
+                    );
+                    hits.push((clip_rect(ar, clip), UiAction::DiosToggleAnchor));
+                }
+                y += ar.h + 8.0 * dp;
+            }
+            y += 10.0 * dp;
+
+            dl.draw_text(
+                &format!("AURA-GAPPS · {} MB", dios.selected_gapps_mb()),
+                x0,
+                y,
+                FontFace::PlexMonoRegular,
+                (11.0 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+            y += 20.0 * dp;
+            for preset in DiosGappsPreset::ALL {
+                let r = Rect::new(x0, y, cw, (36.0 * dp).round());
+                let active = dios.gapps_preset == preset;
+                if is_visible(r, clip) {
+                    dl.fill_rect(
+                        r,
+                        alpha_scale(if active { pal.layer_selected } else { card_bg }, ss_alpha),
+                    );
+                    if active {
+                        dl.fill_rect(
+                            Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                            alpha_scale(pal.interactive, ss_alpha),
+                        );
+                    }
+                    dl.draw_text(
+                        preset.label(app.language),
+                        r.x + 14.0 * dp,
+                        r.y + 11.0 * dp,
+                        FontFace::PlexSansRegular,
+                        (12.0 * dp).round(),
+                        alpha_scale(pal.text_primary, ss_alpha),
+                    );
+                    hits.push((clip_rect(r, clip), UiAction::DiosSetGappsPreset(preset)));
+                }
+                y += r.h + 2.0 * dp;
+            }
+            y += 8.0 * dp;
+            for (idx, gm) in dios.gapps_modules.iter().enumerate() {
+                let r = Rect::new(x0, y, cw, (40.0 * dp).round());
+                if is_visible(r, clip) {
+                    dl.fill_rect(
+                        r,
+                        alpha_scale(
+                            if gm.selected {
+                                pal.layer_selected
+                            } else {
+                                card_bg
+                            },
+                            ss_alpha,
+                        ),
+                    );
+                    let mark = if gm.selected { "[x]" } else { "[ ]" };
+                    let txt = format!("{mark} {}", gm.label);
+                    let sz_txt = format!("{} MB", gm.size_mb);
+                    let sw_txt =
+                        measure_text(&sz_txt, FontFace::PlexMonoRegular, (10.5 * dp).round());
+                    dl.draw_text(
+                        &sz_txt,
+                        r.x + r.w - sw_txt - 14.0 * dp,
+                        r.y + 13.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (10.5 * dp).round(),
+                        alpha_scale(pal.text_helper, ss_alpha),
+                    );
+                    dl.draw_text(
+                        &truncate_to_width(
+                            &txt,
+                            FontFace::PlexSansRegular,
+                            (12.0 * dp).round(),
+                            (r.w - sw_txt - 36.0 * dp).max(60.0),
+                        ),
+                        r.x + 14.0 * dp,
+                        r.y + 13.0 * dp,
+                        FontFace::PlexSansRegular,
+                        (12.0 * dp).round(),
+                        alpha_scale(pal.text_primary, ss_alpha),
+                    );
+                    hits.push((clip_rect(r, clip), UiAction::DiosToggleGappsModule(idx)));
+                }
+                y += r.h + 1.0 * dp;
+            }
+            y += 14.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0, y, half_w, btn_h),
+                if de { "Zurück" } else { "Back" },
+                CarbonIcon::ArrowLeft,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosBack,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + half_w + gap, y, half_w, btn_h),
+                "Review",
+                CarbonIcon::ArrowRight,
+                alpha_scale(pal.interactive, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosNext,
+            );
+            y += btn_h + 24.0 * dp;
+        }
+        DiosStep::Review => {
+            y = draw_row(
+                dl,
+                y,
+                "DIOS PAYLOAD",
+                &format!("{} MB → slot {}", dios.rom_size_mb, dios.target_slot),
+                "ROM",
+                true,
+            );
+            y = draw_row(
+                dl,
+                y,
+                "AURA-GAPPS",
+                &format!(
+                    "{} MB ({})",
+                    dios.selected_gapps_mb(),
+                    dios.gapps_preset.label(app.language)
+                ),
+                "ADDON",
+                true,
+            );
+            y = draw_row(
+                dl,
+                y,
+                "TOTAL",
+                &format!("{} MB", dios.total_install_mb()),
+                "SUM",
+                true,
+            );
+            y = draw_row(
+                dl,
+                y,
+                "AURA-SU",
+                dios.su_mode.label(app.language),
+                "ROOT",
+                true,
+            );
+            if dios.hw_confirm_required() {
+                y += 10.0 * dp;
+                let lbl = if dios.hw_confirmed {
+                    if de {
+                        "Hardware-Taste bestätigt"
+                    } else {
+                        "Hardware key confirmed"
+                    }
+                } else if de {
+                    "Volume+ / Power drücken (Data Format)"
+                } else {
+                    "Press Volume+ / Power (Data Format)"
+                };
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, btn_h),
+                    lbl,
+                    CarbonIcon::Shield,
+                    alpha_scale(
+                        if dios.hw_confirmed {
+                            pal.support_success
+                        } else {
+                            pal.support_warning
+                        },
+                        ss_alpha,
+                    ),
+                    alpha_scale(pal.interactive_hover, ss_alpha),
+                    alpha_scale(ibm::WHITE, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::DiosConfirmHwKey,
+                );
+                y += btn_h + 10.0 * dp;
+            }
+            y += 10.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0, y, half_w, btn_h),
+                if de { "Zurück" } else { "Back" },
+                CarbonIcon::ArrowLeft,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosBack,
+            );
+            let ok = dios.can_start_flash();
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(x0 + half_w + gap, y, half_w, btn_h),
+                if de { "Jetzt flashen" } else { "Flash DIOS" },
+                CarbonIcon::Install,
+                alpha_scale(if ok { pal.interactive } else { pal.layer_02 }, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(
+                    if ok {
+                        pal.text_on_color
+                    } else {
+                        pal.text_helper
+                    },
+                    ss_alpha,
+                ),
+                dp,
+                clip,
+                hits,
+                UiAction::DiosStartFlash,
+            );
+            y += btn_h + 24.0 * dp;
+        }
+        DiosStep::Flashing => {
+            let pct = (dios.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+            y = draw_row(
+                dl,
+                y,
+                "STATUS",
+                &dios.phase_label,
+                &format!("{pct}%"),
+                !dios.completed || dios.succeeded,
+            );
+            let bar_r = Rect::new(x0, y + 8.0 * dp, cw, (8.0 * dp).round());
+            if is_visible(bar_r, clip) {
+                dl.fill_rect(bar_r, alpha_scale(pal.layer_02, ss_alpha));
+                dl.fill_rect(
+                    Rect::new(
+                        bar_r.x,
+                        bar_r.y,
+                        (bar_r.w * dios.progress.clamp(0.0, 1.0)).round(),
+                        bar_r.h,
+                    ),
+                    alpha_scale(pal.interactive, ss_alpha),
+                );
+            }
+            y += 28.0 * dp;
+            for line in dios.logs.iter().rev().take(10).rev() {
+                dl.draw_text(
+                    &truncate_to_width(line, FontFace::PlexMonoRegular, (10.5 * dp).round(), cw),
+                    x0,
+                    y,
+                    FontFace::PlexMonoRegular,
+                    (10.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
+                );
+                y += 18.0 * dp;
+            }
+            if dios.completed {
+                y += 12.0 * dp;
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(x0, y, cw, btn_h),
+                    if de { "Fertig" } else { "Done" },
+                    CarbonIcon::Checkmark,
+                    alpha_scale(pal.interactive, ss_alpha),
+                    alpha_scale(pal.interactive_hover, ss_alpha),
+                    alpha_scale(pal.text_on_color, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::DiosClose,
+                );
+                y += btn_h + 24.0 * dp;
+            }
+        }
+    }
+
+    (y + scroll_y - vp.y).max(0.0)
 }

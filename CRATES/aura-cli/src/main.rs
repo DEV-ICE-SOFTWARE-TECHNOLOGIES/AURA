@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 #[cfg(feature = "recovery")]
 mod avb_cmd;
+mod cmd;
 #[cfg(feature = "recovery")]
 mod daemon;
 #[cfg(feature = "recovery")]
@@ -74,6 +75,7 @@ fn print_usage() {
          aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|root|modules|installer|terminal|linux|files|desk|slots|recovery|security|system] [--kiosk] [--setup-wizard] [--offline-bundle] [--step preflight|configure|review|execute|options|install] [--files-subtab worlds|backup] [--mode desk-instrument] [--scale 1.0] [--session-profile permanent|temp-root-locked-bl] [--temp-root-locked-bl]\n  \
          aura screenshot [--out <file.png>] [--width 1440] [--height 3120] [--theme g100] [--tab overview]\n  \
          aura pack <template_or_module_dir> --out <package.zip> [--profile standard|thin|standalone] [--installer-bin <path>] [--ci] [--lint-only] [--sign-key-hex <hex>] [--json]\n  \
+         aura dios merge-offline --dios <dios.zip> --gapps <gapps.zip> --out <out.zip> [--profile <id>] [--modules <a,b>] [--pubkey <hex>] [--json]\n  \
          aura registry validate [--json-file REGISTRY/registry.json] [--tsv-file REGISTRY/registry.tsv]\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
@@ -1697,6 +1699,21 @@ mod live_linux {
                     FrameOutcome::WifiContinueOffline => {
                         if let Some(ws) = wifi_session.take() {
                             ws.teardown();
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::StartDiosFlash => {
+                        if let Some(ws) = wifi_session.take() {
+                            ws.teardown();
+                        }
+                        if let Some(d) = &mut app.dios_setup {
+                            d.running = false;
+                            d.completed = true;
+                            d.succeeded = false;
+                            d.phase_label = "No verified DIOS payload mounted".into();
+                            d.logs.push(
+                                "[DIOS] Select a verified DIOS package or hub release.".into(),
+                            );
                         }
                         dirty = true;
                     }
@@ -3443,6 +3460,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut files_subtab_backup = false;
     let mut root_subtab_override: Option<aura_core::RootSubtab> = None;
     let mut kiosk_render = false;
+    let mut dios_setup_render = false;
     let mut recovery_wifi_render = false;
     let mut setup_wizard_render = false;
     let mut setup_offline_bundle = false;
@@ -3590,6 +3608,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             }
             "--kiosk" => {
                 kiosk_render = true;
+            }
+            "--dios-setup" => {
+                dios_setup_render = true;
             }
             "--recovery-wifi" => {
                 recovery_wifi_render = true;
@@ -3742,7 +3763,25 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             };
         }
     }
-    if setup_wizard_render || app.manifest.ui_mode == aura_core::UiMode::SetupWizard {
+    if dios_setup_render {
+        let mut dios = aura_core::DiosSetupState::preview_fixture(true, false);
+        if let Some(st) = setup_step {
+            dios.step = match st {
+                aura_core::SetupStep::Preflight => aura_core::DiosStep::Preflight,
+                aura_core::SetupStep::Configure => aura_core::DiosStep::Options,
+                aura_core::SetupStep::Review => aura_core::DiosStep::Review,
+                aura_core::SetupStep::Execute => aura_core::DiosStep::Flashing,
+            };
+        }
+        if recovery_wifi_render {
+            app.wifi_ui.enabled = true;
+        }
+        app.enter_dios_setup(dios);
+        if let Some(t) = theme_override {
+            app.theme = t;
+            app.theme_from = t.palette();
+        }
+    } else if setup_wizard_render || app.manifest.ui_mode == aura_core::UiMode::SetupWizard {
         let mut wiz =
             aura_core::SetupWizardState::preview_fixture(temp_root_locked_bl, setup_offline_bundle);
         if let Some(st) = setup_step {
@@ -6600,6 +6639,7 @@ fn main() -> ExitCode {
         }
         "seamless" => cmd_seamless(&args[1..]),
         "super" => cmd_super(&args[1..]),
+        "dios" => cmd::dios_bundle::cmd_dios(&args[1..]),
         "recovery" => cmd_recovery(&args[1..]),
         "slot" => cmd_slot(&args[1..]),
         "term" => cmd_term(&args[1..]),
@@ -6679,6 +6719,7 @@ fn main() -> ExitCode {
             "render" => cmd_render(&args[1..]),
             "screenshot" => cmd_screenshot(&args[1..]),
             "pack" => cmd_pack(&args[1..]),
+            "dios" => cmd::dios_bundle::cmd_dios(&args[1..]),
             "registry" => cmd_registry(&args[1..]),
             "inspect" => cmd_inspect(&args[1..]),
             "verify" => cmd_verify(&args[1..]),

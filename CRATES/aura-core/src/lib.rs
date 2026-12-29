@@ -50,6 +50,7 @@ pub mod tune_ui;
 pub mod typography;
 pub mod vault_ui;
 pub mod wifi_ui;
+pub mod wizard;
 
 pub use app::{
     AuraApp, AvailableUpdateInfo, FrameOutcome, NavTab, PostOtaBootStatus, PostOtaPromptState,
@@ -160,6 +161,9 @@ pub use tune_ui::{TuneProfileUi, TuneUiState, TuneUiStatus, cycle_optional_profi
 pub use typography::{FontFace, embedded_font_bytes};
 pub use vault_ui::{VaultKeyMode, VaultOtaStage, VaultUiState, VaultWizardStep};
 pub use wifi_ui::{RecoveryWifiUiState, WifiNetworkUi, WifiSecurityUi, WifiUiStatus};
+pub use wizard::{
+    DiosGappsModuleUi, DiosGappsPreset, DiosInstallMode, DiosSetupState, DiosStep, DiosSuMode,
+};
 
 /// Returns the compile-time AURA release tag (`AURA_RELEASE_TAG`, e.g. `"V261250"`)
 /// or falls back to `CARGO_PKG_VERSION` for local dev builds.

@@ -53,6 +53,7 @@ use crate::tiles::TileExpandState;
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
 use crate::vault_ui::VaultUiState;
 use crate::wifi_ui::{RecoveryWifiUiState, WifiSecurityUi, WifiUiStatus};
+use crate::wizard::{DiosGappsPreset, DiosInstallMode, DiosSetupState, DiosStep, DiosSuMode};
 use tiny_skia::Pixmap;
 
 /// Primary navigation routes inside AURA's grouped IBM Carbon SideNav shell.
@@ -271,6 +272,16 @@ pub enum UiAction {
     WifiTogglePasswordReveal,
     WifiConnect,
     WifiContinueOffline,
+    DiosNext,
+    DiosBack,
+    DiosClose,
+    DiosSetInstallMode(DiosInstallMode),
+    DiosSetSuMode(DiosSuMode),
+    DiosToggleAnchor,
+    DiosSetGappsPreset(DiosGappsPreset),
+    DiosToggleGappsModule(usize),
+    DiosConfirmHwKey,
+    DiosStartFlash,
     TuneCycleAppProfile(String),
     TuneRefresh,
     SetBackupUiMode(BackupUiMode),
@@ -452,6 +463,7 @@ pub enum FrameOutcome {
         security: WifiSecurityUi,
     },
     WifiContinueOffline,
+    StartDiosFlash,
     FsList {
         uri: String,
     },
@@ -571,6 +583,8 @@ pub struct AuraApp {
     pub installer: Option<InstallerSession>,
     /// Active 4-step Kiosk Setup Wizard (`aura setup` / `ui_mode = "setup-wizard"`).
     pub setup_wizard: Option<SetupWizardState>,
+    /// Active 4-step DIOS Kiosk Setup Wizard.
+    pub dios_setup: Option<DiosSetupState>,
     /// True when launched in focused `ui_mode = "installer-only"` or `"setup-wizard"` kiosk mode.
     pub kiosk_mode: bool,
     /// AURA Online Hub ecosystem projects (auto-synced from `REGISTRY/registry.tsv`).
@@ -789,6 +803,7 @@ impl AuraApp {
             su_manager_modal_anim: Tween::settled(0.0),
             installer: None,
             setup_wizard: None,
+            dios_setup: None,
             kiosk_mode: false,
             hub_projects: default_hub_projects(),
             starter_catalog: default_starter_catalog(),
@@ -1384,6 +1399,30 @@ impl AuraApp {
         self.sidenav.close_drawer(true);
         self.installer = None;
         self.setup_wizard = Some(state);
+        self.scroll.reset();
+        self.view_transition = Tween::settled(1.0);
+        self.cached_pixmap = None;
+        self.emit_sound(SoundCue::NavForward);
+    }
+
+    /// Enter focused 4-Step DIOS Kiosk Setup Wizard (hides SideNav, Hamburger, and Palette).
+    pub fn enter_dios_setup(&mut self, state: DiosSetupState) {
+        self.kiosk_mode = true;
+        self.metrics = ShellMetrics::compute_with_kiosk(
+            self.metrics.width,
+            self.metrics.height,
+            self.ui_scale,
+            true,
+        );
+        self.splash = SplashState::finished();
+        self.screensaver_active = false;
+        self.kinetic.showcase_fullscreen = false;
+        self.onboarding.active = false;
+        self.command_palette.close_palette();
+        self.sidenav.close_drawer(true);
+        self.installer = None;
+        self.setup_wizard = None;
+        self.dios_setup = Some(state);
         self.scroll.reset();
         self.view_transition = Tween::settled(1.0);
         self.cached_pixmap = None;
@@ -1988,6 +2027,15 @@ impl AuraApp {
                 }
             }
             InputEvent::KeyPress(KeyCode::VolumeUp) => {
+                if let Some(d) = &mut self.dios_setup
+                    && d.step == DiosStep::Review
+                    && d.hw_confirm_required()
+                    && !d.hw_confirmed
+                {
+                    d.hw_confirmed = true;
+                    self.emit_sound(SoundCue::ActionConfirm);
+                    return FrameOutcome::Redraw;
+                }
                 if let Some(pending) = self.grants_ui.pending_hw_gate.take() {
                     self.emit_sound(SoundCue::ActionConfirm);
                     return FrameOutcome::UapiSetGrant {
@@ -2018,6 +2066,15 @@ impl AuraApp {
                 return FrameOutcome::Redraw;
             }
             InputEvent::KeyPress(KeyCode::Power) => {
+                if let Some(d) = &mut self.dios_setup
+                    && d.step == DiosStep::Review
+                    && d.hw_confirm_required()
+                    && !d.hw_confirmed
+                {
+                    d.hw_confirmed = true;
+                    self.emit_sound(SoundCue::ActionConfirm);
+                    return FrameOutcome::Redraw;
+                }
                 if self.splash.active {
                     self.splash.skip_to_exit();
                     return FrameOutcome::Redraw;
@@ -3647,6 +3704,93 @@ impl AuraApp {
                 self.wifi_ui.status_note = None;
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::WifiContinueOffline
+            }
+            UiAction::DiosNext => {
+                if let Some(d) = &mut self.dios_setup {
+                    if d.step == DiosStep::Preflight && !d.can_advance_preflight() {
+                        return FrameOutcome::Redraw;
+                    }
+                    d.step = d.step.next();
+                    self.scroll.reset();
+                    self.trigger_feature_transition(1.0, 0.45);
+                    self.emit_sound(SoundCue::NavForward);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosBack => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.step = d.step.prev();
+                    self.scroll.reset();
+                    self.trigger_feature_transition(-1.0, 0.45);
+                    self.emit_sound(SoundCue::NavBack);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosClose => {
+                self.close_osk();
+                self.wifi_ui.clear_secret();
+                if let Some(d) = &self.dios_setup
+                    && !d.running
+                {
+                    if d.completed {
+                        return FrameOutcome::Exit;
+                    }
+                    self.request_exit_modal();
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosSetInstallMode(mode) => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.set_install_mode(mode);
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosSetSuMode(mode) => {
+                if let Some(d) = &mut self.dios_setup {
+                    let _ = d.set_su_mode(mode);
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosToggleAnchor => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.anchor_partition_enabled = !d.anchor_partition_enabled;
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosSetGappsPreset(preset) => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.select_gapps_preset(preset);
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosToggleGappsModule(idx) => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.toggle_gapps_module(idx);
+                    self.emit_sound(SoundCue::TouchPluck);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosConfirmHwKey => {
+                if let Some(d) = &mut self.dios_setup {
+                    d.hw_confirmed = true;
+                    self.emit_sound(SoundCue::ActionConfirm);
+                }
+                FrameOutcome::Redraw
+            }
+            UiAction::DiosStartFlash => {
+                if let Some(d) = &mut self.dios_setup
+                    && d.can_start_flash()
+                {
+                    d.begin_flash();
+                    self.scroll.reset();
+                    self.emit_sound(SoundCue::ActionConfirm);
+                    return FrameOutcome::StartDiosFlash;
+                }
+                FrameOutcome::Redraw
             }
             UiAction::VaultRebootUnlocked => {
                 self.emit_sound(SoundCue::ActionConfirm);

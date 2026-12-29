@@ -79,12 +79,12 @@ jobs:
           REC_SZ=$(stat -c%s target/aura-recovery-arm64)
           INST_SZ=$(stat -c%s target/aura-installer-arm64)
           echo "### AURA ARM64 Binary Size Budget" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,553,600)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,815,744)" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`aura-recovery-arm64\`: **${REC_SZ} bytes** (budget: 6,553,600)" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`aura-installer-arm64\`: **${INST_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
           test "$REC_SZ" -le 6553600 || (echo "ERROR: recovery exceeds 6.25 MB budget ($REC_SZ)" && exit 1)
           test "$INST_SZ" -le 3670016 || (echo "ERROR: installer exceeds 3.5 MB budget ($INST_SZ)" && exit 1)
-          test "$FULL_SZ" -le 6553600 || (echo "ERROR: full binary exceeds 6.25 MB budget ($FULL_SZ)" && exit 1)
+          test "$FULL_SZ" -le 6815744 || (echo "ERROR: full binary exceeds 6.5 MB budget ($FULL_SZ)" && exit 1)
           ls -lh target/aura-arm64 target/aura-recovery-arm64 target/aura-installer-arm64
       - name: Package dual-mode flashable ZIP (AURA-arm64.zip)
         run: |
@@ -146,6 +146,6 @@ jobs:
         run: |
           ls -lh target/wasm32-unknown-unknown/release/aura_wasm.wasm
           WASM_SZ=$(stat -c%s target/wasm32-unknown-unknown/release/aura_wasm.wasm)
-          echo "- \`aura_wasm.wasm\`: **${WASM_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
-          test "$WASM_SZ" -le 3670016 || (echo "ERROR: aura_wasm.wasm exceeds 3.5 MB budget ($WASM_SZ)" && exit 1)
+          echo "- \`aura_wasm.wasm\`: **${WASM_SZ} bytes** (budget: 3,801,088)" >> "$GITHUB_STEP_SUMMARY"
+          test "$WASM_SZ" -le 3801088 || (echo "ERROR: aura_wasm.wasm exceeds 3.625 MB budget ($WASM_SZ)" && exit 1)
           node -e "const fs=require('fs'); const m=new WebAssembly.Module(fs.readFileSync('target/wasm32-unknown-unknown/release/aura_wasm.wasm')); const imps=WebAssembly.Module.imports(m); console.log('WASM imports:', imps.length); if(imps.length) { console.error(imps); process.exit(1); }"

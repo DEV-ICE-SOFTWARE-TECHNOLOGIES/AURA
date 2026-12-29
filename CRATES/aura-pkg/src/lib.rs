@@ -8,6 +8,9 @@ pub mod apk_stealth;
 pub mod archive;
 pub mod chunks;
 pub mod deploy;
+pub mod device_compat;
+pub mod dios_manifest;
+pub mod gapps_bridge;
 pub mod gapps_gates;
 #[cfg(feature = "archive")]
 pub mod installer;
@@ -16,6 +19,8 @@ pub mod lazy_payload;
 pub mod module_v3;
 pub mod registry_validate;
 pub mod resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod stream_flash;
 pub mod verify;
 
 #[cfg(feature = "apk-signer")]
@@ -27,17 +32,37 @@ pub use apk_stealth::{
 };
 #[cfg(feature = "archive")]
 pub use archive::{ArchiveError, PackageArchive};
-#[cfg(feature = "net")]
-pub use chunks::download_verified_chunk;
 pub use chunks::{
     CatalogChunkEntry, ChunkCatalog, ChunkCompression, ChunkError, ChunkExtractReport, ChunkSink,
     MemoryChunkSink, build_tar_bytes, build_tar_lz4_chunk, detect_compression, extract_tar_stream,
     validate_safe_chunk_path, validate_safe_symlink_target, verify_and_extract_chunk,
     verify_and_parse_catalog, write_chunk_to_dir,
 };
+#[cfg(feature = "net")]
+pub use chunks::{download_verified_chunk, fetch_https_bytes};
 pub use deploy::{
     DeployError, DeployPlan, DeployReport, DeployRoots, build_dry_run_plan, execute_chunked_deploy,
     generate_addon_d_v2,
+};
+pub use device_compat::{
+    DIOS_DEVICES_INDEX_DOMAIN, DIOS_MANIFEST_DOMAIN, DeviceCompatError, DiosDeviceEntry,
+    DiosDevicesIndex, DiosPayloadChunk, DiosReleaseLatest, GappsUpstreamRef, HardwareIdentity,
+    match_device_in_index, sign_domain_ed25519, verify_and_parse_devices_index,
+    verify_device_against_manifest, verify_domain_ed25519,
+};
+pub use dios_manifest::{
+    DiosAddonsSection, DiosAuraSuSection, DiosCompatSection, DiosGappsAddonSection, DiosGappsMode,
+    DiosManifestError, DiosPackageManifest, DiosPayloadEntry, parse_dios_manifest,
+    verify_and_parse_dios_manifest,
+};
+pub use gapps_bridge::{
+    GappsBridgeError, GappsCatalogProvider, GappsProfilePreset, GappsSourceTier,
+    ResolvedGappsSource, compute_chunks_size, glob_matches_filename, resolve_gapps_source,
+    select_chunks_for_profile,
+};
+#[cfg(feature = "archive")]
+pub use gapps_bridge::{
+    LocalZipGappsProvider, MergeOfflineOptions, MergeOfflineReport, merge_offline_dios_bundle,
 };
 pub use gapps_gates::{
     slice_privapp_permissions_xml, verify_apk_has_classes_dex, verify_elf64_dt_needed,
@@ -69,5 +94,10 @@ pub use registry_validate::{
 pub use resolver::{
     DeviceStorageState, InstallStrategy, PartitionBudget, PartitionFsKind, ResolutionReport,
     apply_selection_change, detect_dependency_cycles, resolve_plan,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use stream_flash::{
+    DiosFlashReport, DiosSuReattachAction, StreamChunkMetrics, StreamFlashError,
+    execute_dios_atomic_flash, stream_verify_and_decompress_zstd,
 };
 pub use verify::{VerifyError, sha256_hex, sign_ed25519, verify_ed25519, verify_sha256};
