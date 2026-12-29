@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261281] — 2026-12-29
+
+### Changes
+- feat(aurad,recovery): add DIOS IPC v2 role matrix, dios_hw probes, theme.toml sync and remove lite naming (`948117c`)
+
+---
+
 ## [V261280] — 2026-12-28
 
 ### Changes
