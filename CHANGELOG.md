@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261284] — 2026-12-29
+
+### Changes
+- feat(aura-pkg,aura-core): add DIOS kiosk setup with dynamic online and 1-pass offline AURA-GApps (`1448864`)
+
+---
+
 ## [V261283] — 2026-12-29
 
 ### Changes
