@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261283] — 2026-12-29
+
+### Changes
+- feat(aura-recovery): add vendor-borrowed recovery wifi with pure-rust wpa_ctrl, dhcpv4 and sntp (`72cb887`)
+
+---
+
 ## [V261282] — 2026-12-29
 
 ### Changes
