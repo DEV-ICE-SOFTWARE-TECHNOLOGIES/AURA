@@ -110,10 +110,59 @@ pub struct DiosGappsModuleUi {
     pub depends: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiosLaunchPath {
+    #[default]
+    LiveInactiveSlot,
+    RecoveryHandoff,
+}
+
+/// Verified DIOS release summary surfaced in the AURA Online Hub (no `serde` for WASM compactness).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiosHubCard {
+    pub device_key: String,
+    pub device_name: String,
+    pub soc_platform: String,
+    pub version: String,
+    pub release_tag: String,
+    pub total_size_mb: u64,
+    pub avb_yellow_supported: bool,
+    pub default_gapps_profile: String,
+    pub gapps_repo: String,
+    pub manifest_url: String,
+    pub manifest_sig_url: String,
+    pub recovery_url: String,
+    pub recovery_sha256: String,
+    pub chunk_count: usize,
+}
+
+impl DiosHubCard {
+    /// Preview fixture strictly for `--dios-hub-card` visual renders and unit tests.
+    pub fn preview_myron() -> Self {
+        Self {
+            device_key: "myron".into(),
+            device_name: "POCO F8 Ultra".into(),
+            soc_platform: "sm8850".into(),
+            version: "17.0-20261229-BETA".into(),
+            release_tag: "myron-20261229".into(),
+            total_size_mb: 2840,
+            avb_yellow_supported: false,
+            default_gapps_profile: "profile_dios_snapdragon".into(),
+            gapps_repo: "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps".into(),
+            manifest_url: "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/DIOS-Releases/releases/download/myron-20261229/dios-myron-manifest.toml".into(),
+            manifest_sig_url: "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/DIOS-Releases/releases/download/myron-20261229/dios-myron-manifest.toml.sig".into(),
+            recovery_url: "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/DIOS-Releases/releases/download/myron-20261229/aura-recovery-myron.img".into(),
+            recovery_sha256: "bb".repeat(32),
+            chunk_count: 2,
+        }
+    }
+}
+
 /// Complete state of the unified 4-Step DIOS Kiosk Setup Wizard.
 #[derive(Debug, Clone)]
 pub struct DiosSetupState {
     pub step: DiosStep,
+    pub launch_path: DiosLaunchPath,
     // Step 1: Pre-Flight
     pub device_id: String,
     pub device_name: String,
@@ -244,9 +293,51 @@ impl DiosSetupState {
         ));
     }
 
+    pub fn from_hub_card(
+        card: &DiosHubCard,
+        active_slot: &str,
+        target_slot: &str,
+        free_storage_mb: u64,
+        existing_dios_detected: bool,
+        launch_path: DiosLaunchPath,
+    ) -> Self {
+        let mut st = Self::preview_fixture(true, card.avb_yellow_supported);
+        st.launch_path = launch_path;
+        st.device_id = card.device_key.clone();
+        st.device_name = card.device_name.clone();
+        st.soc_platform = card.soc_platform.clone();
+        st.device_verified = true;
+        st.device_mismatch_reason = None;
+        st.active_slot = active_slot.to_string();
+        st.target_slot = target_slot.to_string();
+        st.free_storage_mb = free_storage_mb;
+        st.rom_size_mb = u32::try_from(card.total_size_mb).unwrap_or(u32::MAX);
+        st.online_mode = true;
+        st.gapps_source_badge = "ONLINE · STREAM".into();
+        st.existing_dios_detected = existing_dios_detected;
+        st.install_mode = if existing_dios_detected {
+            DiosInstallMode::DirtyUpdate
+        } else {
+            DiosInstallMode::CleanInstall
+        };
+        let prof = card.default_gapps_profile.to_ascii_lowercase();
+        let preset = if prof.contains("microg") {
+            DiosGappsPreset::MicroG
+        } else if prof.contains("vanilla") || prof == "none" {
+            DiosGappsPreset::Vanilla
+        } else if prof.contains("core") {
+            DiosGappsPreset::Core
+        } else {
+            DiosGappsPreset::DiosPixelGemini
+        };
+        st.select_gapps_preset(preset);
+        st
+    }
+
     pub fn preview_fixture(device_verified: bool, avb_yellow: bool) -> Self {
         Self {
             step: DiosStep::Preflight,
+            launch_path: DiosLaunchPath::LiveInactiveSlot,
             device_id: if device_verified {
                 "myron".into()
             } else {

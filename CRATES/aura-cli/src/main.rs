@@ -865,18 +865,72 @@ mod live_linux {
                         dirty = true;
                     }
                     FrameOutcome::RefreshOnlineHub => {
+                        let dios_summary = sync_dios_hub_for_device(&mut app);
                         match fetch_online_hub_registry() {
                             Ok(projects) => {
                                 let count = projects.len();
                                 app.hub_projects = projects;
                                 app.hub_synced_online = true;
-                                app.status_banner =
-                                    Some(format!("Online Hub synced: {count} project(s)"));
+                                app.status_banner = Some(match dios_summary {
+                                    Some(ds) => format!("Online Hub synced: {count} pkg(s) · {ds}"),
+                                    None => format!("Online Hub synced: {count} project(s)"),
+                                });
                             }
                             Err(err) => {
-                                app.status_banner =
-                                    Some(format!("Online Hub offline (cached): {err}"));
+                                app.status_banner = Some(match dios_summary {
+                                    Some(ds) => {
+                                        format!("Online Hub offline (cached): {err} · {ds}")
+                                    }
+                                    None => format!("Online Hub offline (cached): {err}"),
+                                });
                             }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::PrepareDiosHubInstall(card) => {
+                        let gp = |k: &str| {
+                            std::process::Command::new("getprop")
+                                .arg(k)
+                                .output()
+                                .ok()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        let active_slot = match gp("ro.boot.slot_suffix").as_str() {
+                            "_b" => "_b",
+                            _ => "_a",
+                        };
+                        let target_slot = if active_slot == "_a" { "_b" } else { "_a" };
+                        let in_recovery = exec_ctx == ExecutionContext::CustomRecovery;
+                        let unlocked = !app.session_capabilities().write_guard_active;
+                        if let Some(d) = &mut app.dios_setup {
+                            let route = aura_pkg::select_dios_launch_route(
+                                in_recovery,
+                                unlocked,
+                                d.install_mode == aura_core::DiosInstallMode::CleanInstall,
+                            );
+                            d.active_slot = active_slot.to_string();
+                            d.target_slot = target_slot.to_string();
+                            d.launch_path = match route {
+                                aura_pkg::DiosLaunchRoute::LiveInactiveSlot => {
+                                    aura_core::DiosLaunchPath::LiveInactiveSlot
+                                }
+                                aura_pkg::DiosLaunchRoute::RecoveryHandoff { .. } => {
+                                    aura_core::DiosLaunchPath::RecoveryHandoff
+                                }
+                            };
+                            app.status_banner = Some(format!(
+                                "DIOS {} ready for {} ({})",
+                                card.version,
+                                card.device_key,
+                                match d.launch_path {
+                                    aura_core::DiosLaunchPath::LiveInactiveSlot =>
+                                        "Path A · Live A/B",
+                                    aura_core::DiosLaunchPath::RecoveryHandoff => {
+                                        "Path C · Recovery Handoff"
+                                    }
+                                }
+                            ));
                         }
                         dirty = true;
                     }
@@ -1707,13 +1761,87 @@ mod live_linux {
                             ws.teardown();
                         }
                         if let Some(d) = &mut app.dios_setup {
-                            d.running = false;
-                            d.completed = true;
-                            d.succeeded = false;
-                            d.phase_label = "No verified DIOS payload mounted".into();
-                            d.logs.push(
-                                "[DIOS] Select a verified DIOS package or hub release.".into(),
-                            );
+                            if d.launch_path == aura_core::DiosLaunchPath::RecoveryHandoff {
+                                let wifi_ticket =
+                                    app.wifi_ui.active_ssid.as_ref().and_then(|ssid| {
+                                        let trimmed = ssid.trim();
+                                        if trimmed.is_empty() || trimmed.len() > 32 {
+                                            return None;
+                                        }
+                                        let psk_raw = app.wifi_ui.password_input.trim();
+                                        let (security, psk) = if psk_raw.is_empty() {
+                                            (aura_su::WifiSecurityKind::Open, None)
+                                        } else {
+                                            (
+                                                aura_su::WifiSecurityKind::Wpa2Wpa3,
+                                                Some(psk_raw.to_string()),
+                                            )
+                                        };
+                                        let t = aura_su::EphemeralWifiTicket {
+                                            ssid: trimmed.to_string(),
+                                            psk,
+                                            security,
+                                        };
+                                        t.validate().ok().map(|_| t)
+                                    });
+                                let strict_mode = aura_su::read_strict_mode(
+                                    &RealSys,
+                                    Path::new(aura_su::SEAMLESS_STRICT_MODE_PATH),
+                                );
+                                let queue = aura_su::OfflineQueue::new(Vec::new());
+                                let checkpoint = aura_core::KineticCheckpoint {
+                                    chapter_id: 1,
+                                    t_phase_ms: 0,
+                                    chapter_offset: 0,
+                                    target_tier: aura_core::SeamlessTier::NativeRecovery,
+                                    nonce: 0,
+                                };
+                                let has_wifi = wifi_ticket.is_some();
+                                let res = aura_su::create_signed_handoff_with_wifi(
+                                    &RealSys,
+                                    Path::new(aura_su::SEAMLESS_PRIVATE_KEY_PATH),
+                                    Path::new(aura_su::SEAMLESS_NONCE_PATH),
+                                    Path::new(aura_su::SEAMLESS_HANDOFF_PATH),
+                                    Path::new(aura_su::SEAMLESS_QUEUE_PATH),
+                                    aura_core::SeamlessTier::NativeRecovery,
+                                    strict_mode,
+                                    now_epoch_s(),
+                                    checkpoint,
+                                    &queue,
+                                    None,
+                                    wifi_ticket,
+                                );
+                                app.wifi_ui.clear_secret();
+                                d.running = false;
+                                d.completed = true;
+                                match res {
+                                    Ok(signed) => {
+                                        d.succeeded = true;
+                                        d.progress = 1.0;
+                                        d.phase_label =
+                                            "Signed handoff written (no auto-reboot)".into();
+                                        d.logs.push(format!(
+                                            "[DIOS] Path C handoff ready: {} (nonce={}, wifi={})",
+                                            aura_su::SEAMLESS_HANDOFF_PATH,
+                                            signed.payload.nonce,
+                                            has_wifi
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        d.succeeded = false;
+                                        d.phase_label = "Recovery handoff failed".into();
+                                        d.logs.push(format!("[DIOS] handoff error: {err}"));
+                                    }
+                                }
+                            } else {
+                                d.running = false;
+                                d.completed = true;
+                                d.succeeded = false;
+                                d.phase_label = "No verified DIOS payload mounted".into();
+                                d.logs.push(
+                                    "[DIOS] Select a verified DIOS package or hub release.".into(),
+                                );
+                            }
                         }
                         dirty = true;
                     }
@@ -3174,6 +3302,86 @@ mod live_linux {
         }
     }
 
+    fn probe_hardware_identity() -> aura_pkg::HardwareIdentity {
+        let gp = |k: &str| {
+            std::process::Command::new("getprop")
+                .arg(k)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let api = gp("ro.build.version.sdk").and_then(|s| s.parse::<u32>().ok());
+        aura_pkg::HardwareIdentity::from_android_props(
+            gp("ro.product.vendor.device").as_deref(),
+            gp("ro.boot.hardware.sku").as_deref(),
+            gp("ro.product.odm.device").as_deref(),
+            gp("ro.board.platform").as_deref(),
+            api,
+        )
+    }
+
+    fn sync_dios_hub_for_device(app: &mut aura_core::AuraApp) -> Option<String> {
+        let hw = probe_hardware_identity();
+        let idx_url = std::env::var("AURA_DIOS_INDEX_URL").ok();
+        let sig_url = std::env::var("AURA_DIOS_INDEX_SIG_URL").ok();
+        let pub_hex = std::env::var("AURA_DIOS_PUBKEY_HEX").ok();
+        match aura_pkg::fetch_and_evaluate_dios_hub(
+            &hw,
+            idx_url.as_deref(),
+            sig_url.as_deref(),
+            pub_hex.as_deref(),
+        ) {
+            Ok(aura_pkg::DiosHubFilterOutcome::Available(offer)) => {
+                let summary = format!("DIOS {} ready", offer.version);
+                app.dios_hub_status_note = None;
+                app.dios_hub_offer = Some(aura_core::DiosHubCard {
+                    manifest_url: offer.release_asset_url(&offer.manifest_asset),
+                    manifest_sig_url: offer.release_asset_url(&offer.manifest_sig_asset),
+                    recovery_url: offer.release_asset_url(&offer.recovery_asset),
+                    avb_yellow_supported: offer.supports_avb_yellow(),
+                    device_key: offer.device_key,
+                    device_name: offer.device_name,
+                    soc_platform: offer.soc_platform,
+                    version: offer.version,
+                    release_tag: offer.release_tag,
+                    total_size_mb: offer.total_size_mb,
+                    default_gapps_profile: offer.default_gapps_profile,
+                    gapps_repo: offer.gapps_repo,
+                    recovery_sha256: offer.recovery_sha256,
+                    chunk_count: offer.chunk_count,
+                });
+                Some(summary)
+            }
+            Ok(aura_pkg::DiosHubFilterOutcome::NotPublishedYet { device_key, .. }) => {
+                app.dios_hub_offer = None;
+                let msg = if app.language == aura_core::Language::De {
+                    format!("DIOS ({device_key}): Noch kein signiertes Release veröffentlicht")
+                } else {
+                    format!("DIOS ({device_key}): No signed release published yet")
+                };
+                app.dios_hub_status_note = Some(msg.clone());
+                Some(msg)
+            }
+            Ok(aura_pkg::DiosHubFilterOutcome::UnsupportedDevice) => {
+                app.dios_hub_offer = None;
+                app.dios_hub_status_note = None;
+                None
+            }
+            Ok(aura_pkg::DiosHubFilterOutcome::VerificationFailed(err)) => {
+                app.dios_hub_offer = None;
+                let msg = format!("DIOS catalog rejected: {err}");
+                app.dios_hub_status_note = Some(msg.clone());
+                Some(msg)
+            }
+            Err(err) => {
+                app.dios_hub_offer = None;
+                app.dios_hub_status_note = Some(format!("DIOS catalog offline: {err}"));
+                None
+            }
+        }
+    }
+
     fn fetch_online_hub_registry() -> Result<Vec<aura_core::HubProject>, String> {
         let url = std::env::var("AURA_HUB_URL")
             .unwrap_or_else(|_| aura_core::ONLINE_HUB_TSV_URL.to_owned());
@@ -3193,11 +3401,7 @@ mod live_linux {
             ));
         }
         let body = String::from_utf8_lossy(&output.stdout);
-        let parsed = aura_core::parse_registry_tsv(&body);
-        if parsed.is_empty() {
-            return Err("empty registry response".into());
-        }
-        Ok(parsed)
+        Ok(aura_core::parse_registry_tsv(&body))
     }
 
     fn download_hub_project(proj: &aura_core::HubProject) -> Result<String, String> {
@@ -3461,6 +3665,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut root_subtab_override: Option<aura_core::RootSubtab> = None;
     let mut kiosk_render = false;
     let mut dios_setup_render = false;
+    let mut dios_hub_card_render = false;
     let mut recovery_wifi_render = false;
     let mut setup_wizard_render = false;
     let mut setup_offline_bundle = false;
@@ -3612,6 +3817,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "--dios-setup" => {
                 dios_setup_render = true;
             }
+            "--dios-hub-card" => {
+                dios_hub_card_render = true;
+            }
             "--recovery-wifi" => {
                 recovery_wifi_render = true;
             }
@@ -3761,6 +3969,16 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                 ]),
                 live_probed: true,
             };
+        }
+    }
+    if dios_hub_card_render {
+        app.switch_tab(aura_core::NavTab::Rescue);
+        app.installer_hub_expanded = true;
+        app.dios_hub_offer = Some(aura_core::DiosHubCard::preview_myron());
+        app.hub_synced_online = true;
+        if let Some(t) = theme_override {
+            app.theme = t;
+            app.theme_from = t.palette();
         }
     }
     if dios_setup_render {

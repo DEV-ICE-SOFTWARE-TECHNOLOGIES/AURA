@@ -53,7 +53,10 @@ use crate::tiles::TileExpandState;
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
 use crate::vault_ui::VaultUiState;
 use crate::wifi_ui::{RecoveryWifiUiState, WifiSecurityUi, WifiUiStatus};
-use crate::wizard::{DiosGappsPreset, DiosInstallMode, DiosSetupState, DiosStep, DiosSuMode};
+use crate::wizard::{
+    DiosGappsPreset, DiosHubCard, DiosInstallMode, DiosLaunchPath, DiosSetupState, DiosStep,
+    DiosSuMode,
+};
 use tiny_skia::Pixmap;
 
 /// Primary navigation routes inside AURA's grouped IBM Carbon SideNav shell.
@@ -183,6 +186,7 @@ pub enum UiAction {
     ToggleInstallerSection(InstallerSection),
     RefreshOnlineHub,
     InstallHubProject(usize),
+    LaunchDiosHubInstall,
     InstallerClose,
     InstallerNext,
     InstallerBack,
@@ -377,6 +381,7 @@ pub enum FrameOutcome {
     OpenZipPackage(String),
     RefreshOnlineHub,
     DownloadHubProject(HubProject),
+    PrepareDiosHubInstall(Box<DiosHubCard>),
     ExecuteLiveInstall {
         zip_path: String,
         manifest: Box<WizardManifest>,
@@ -589,6 +594,10 @@ pub struct AuraApp {
     pub kiosk_mode: bool,
     /// AURA Online Hub ecosystem projects (auto-synced from `REGISTRY/registry.tsv`).
     pub hub_projects: Vec<HubProject>,
+    /// Verified DIOS release offer for this exact hardware identity (hidden when `None`).
+    pub dios_hub_offer: Option<DiosHubCard>,
+    /// Honest DIOS catalog status note (unpublished device or signature rejection; no CTA).
+    pub dios_hub_status_note: Option<String>,
     /// Curated Online Hub starter catalog (templates, ITTK automations, Linux profiles).
     pub starter_catalog: Vec<StarterCatalogItem>,
     /// True once the Online Hub has been refreshed live over the network in this session.
@@ -806,6 +815,8 @@ impl AuraApp {
             dios_setup: None,
             kiosk_mode: false,
             hub_projects: default_hub_projects(),
+            dios_hub_offer: None,
+            dios_hub_status_note: None,
             starter_catalog: default_starter_catalog(),
             hub_synced_online: false,
             onboarding: OnboardingState::default(),
@@ -1427,6 +1438,19 @@ impl AuraApp {
         self.view_transition = Tween::settled(1.0);
         self.cached_pixmap = None;
         self.emit_sound(SoundCue::NavForward);
+    }
+
+    /// Opens the unified 4-Step DIOS Kiosk Setup Wizard directly from the verified Hub offer.
+    pub fn launch_dios_hub_offer(&mut self) -> Option<DiosHubCard> {
+        let card = self.dios_hub_offer.clone()?;
+        let launch_path = if self.root_schema.context == ExecutionContext::CustomRecovery {
+            DiosLaunchPath::LiveInactiveSlot
+        } else {
+            DiosLaunchPath::RecoveryHandoff
+        };
+        let state = DiosSetupState::from_hub_card(&card, "_a", "_b", 0, false, launch_path);
+        self.enter_dios_setup(state);
+        Some(card)
     }
 
     /// Exits the 4-Step Kiosk Setup Wizard into the full 12-tab AURA suite (Live Session or post-install).
@@ -2679,6 +2703,23 @@ impl AuraApp {
                         proj.name, proj.tag, proj.size_mb
                     ));
                     return FrameOutcome::DownloadHubProject(proj);
+                }
+                FrameOutcome::Idle
+            }
+            UiAction::LaunchDiosHubInstall => {
+                if let Some(badge) = self
+                    .capability_availability(CapabilityId::CustomRomKernelGsiInstall)
+                    .badge()
+                {
+                    self.status_banner = Some(if self.language == Language::De {
+                        format!("DIOS-Installation gesperrt ({})", badge.label())
+                    } else {
+                        format!("DIOS install blocked ({})", badge.label())
+                    });
+                    return FrameOutcome::Redraw;
+                }
+                if let Some(card) = self.launch_dios_hub_offer() {
+                    return FrameOutcome::PrepareDiosHubInstall(Box::new(card));
                 }
                 FrameOutcome::Idle
             }
@@ -4853,6 +4894,43 @@ mod tests {
             y: (hub_rect.y + hub_rect.h * 0.5) as i32,
         });
         assert!(app.installer_hub_expanded);
+    }
+
+    #[test]
+    fn dios_hub_card_hidden_when_none_and_launches_kiosk_when_verified() {
+        let mut app = AuraApp::new(WizardManifest::builtin_demo(), 1440, 3120);
+        app.switch_tab(NavTab::Rescue);
+        app.installer_hub_expanded = true;
+
+        // Default None -> zero LaunchDiosHubInstall hit targets (Zero-Noise)
+        let _ = app.render_display_list();
+        assert!(
+            !app.hit_regions
+                .iter()
+                .any(|(_, a)| *a == UiAction::LaunchDiosHubInstall)
+        );
+
+        // Verified matching offer -> card visible and launches DIOS Kiosk Setup
+        app.dios_hub_offer = Some(DiosHubCard::preview_myron());
+        app.cached_pixmap = None;
+        let _ = app.render_display_list();
+        let launch_rect = app
+            .hit_regions
+            .iter()
+            .find(|(_, a)| *a == UiAction::LaunchDiosHubInstall)
+            .expect("DIOS Hub install CTA")
+            .0;
+
+        let outcome = app.handle_event(InputEvent::TouchUp {
+            x: (launch_rect.x + launch_rect.w * 0.5) as i32,
+            y: (launch_rect.y + launch_rect.h * 0.5) as i32,
+        });
+        assert!(matches!(outcome, FrameOutcome::PrepareDiosHubInstall(_)));
+        let dios = app.dios_setup.as_ref().expect("dios_setup opened");
+        assert!(dios.device_verified);
+        assert!(dios.online_mode);
+        assert_eq!(dios.device_id, "myron");
+        assert_eq!(dios.gapps_preset, DiosGappsPreset::DiosPixelGemini);
     }
 
     #[test]

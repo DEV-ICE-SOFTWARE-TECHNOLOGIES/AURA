@@ -9017,12 +9017,13 @@ fn render_rescue(
     // ── Section 1: AURA Online Hub (Ecosystem Registry — top, collapsed by default) ─
     let acc_h = (48.0 * dp).round();
     let hub_hdr = Rect::new(x0 + g_slide * (vp.w * 0.65), y, cw, acc_h);
+    let hub_item_count = app.hub_projects.len() + usize::from(app.dios_hub_offer.is_some());
     y = draw_installer_accordion_header(
         dl,
         app,
         hub_hdr,
         s.installer_hub_section,
-        app.hub_projects.len(),
+        hub_item_count,
         app.installer_hub_expanded,
         InstallerSection::OnlineHub,
         pal,
@@ -9105,7 +9106,171 @@ fn render_rescue(
     }
 
     if app.installer_hub_expanded {
-        if app.hub_projects.is_empty() {
+        if let Some(ref offer) = app.dios_hub_offer {
+            let dios_h = (92.0 * dp).round();
+            let card = Rect::new(x0, y, cw, dios_h);
+            let dios_badge = app
+                .capability_availability(CapabilityId::CustomRomKernelGsiInstall)
+                .badge();
+            let dios_disabled = dios_badge.is_some();
+            if g_fade > 0.01 && is_visible(card, clip) {
+                dl.fill_rect(
+                    card,
+                    alpha_scale(
+                        if dios_disabled {
+                            pal.surface_disabled
+                        } else {
+                            card_bg
+                        },
+                        g_fade,
+                    ),
+                );
+                dl.fill_rect(
+                    Rect::new(card.x, card.y, (3.0 * dp).max(2.0), card.h),
+                    alpha_scale(
+                        if dios_disabled {
+                            pal.text_disabled
+                        } else {
+                            pal.interactive
+                        },
+                        g_fade,
+                    ),
+                );
+                dl.fill_rect(
+                    Rect::new(
+                        card.x,
+                        card.y + card.h - (1.0 * dp).max(1.0),
+                        card.w,
+                        (1.0 * dp).max(1.0),
+                    ),
+                    alpha_scale(pal.border_subtle, g_fade),
+                );
+
+                let btn_w = if dios_disabled {
+                    (88.0 * dp).round()
+                } else {
+                    (92.0 * dp).round()
+                };
+                let btn_h = (32.0 * dp).round();
+                let btn = Rect::new(
+                    card.x + card.w - btn_w - 12.0 * dp,
+                    card.y + ((card.h - btn_h) * 0.5).round(),
+                    btn_w,
+                    btn_h,
+                );
+                let text_w = (btn.x - card.x - 24.0 * dp).max(80.0);
+
+                let title = if app.language == Language::De {
+                    format!("DIOS für {} verfügbar", offer.device_name)
+                } else {
+                    format!("DIOS available for {}", offer.device_name)
+                };
+                let meta = format!(
+                    "{} · {} MB · {}",
+                    offer.version, offer.total_size_mb, offer.device_key
+                );
+                let sub = if app.language == Language::De {
+                    format!(
+                        "{} · {} Chunks · Dynamische GApps",
+                        offer.soc_platform, offer.chunk_count
+                    )
+                } else {
+                    format!(
+                        "{} · {} chunks · Dynamic GApps",
+                        offer.soc_platform, offer.chunk_count
+                    )
+                };
+
+                dl.draw_text(
+                    &truncate_to_width(
+                        &title,
+                        FontFace::PlexSansMedium,
+                        (14.0 * dp).round(),
+                        text_w,
+                    ),
+                    card.x + 16.0 * dp,
+                    card.y + 16.0 * dp,
+                    FontFace::PlexSansMedium,
+                    (14.0 * dp).round(),
+                    alpha_scale(
+                        if dios_disabled {
+                            pal.text_disabled
+                        } else {
+                            pal.text_primary
+                        },
+                        g_fade,
+                    ),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &meta,
+                        FontFace::PlexMonoRegular,
+                        (10.0 * dp).round(),
+                        text_w,
+                    ),
+                    card.x + 16.0 * dp,
+                    card.y + 42.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    alpha_scale(pal.text_secondary, g_fade),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &sub,
+                        FontFace::PlexSansRegular,
+                        (10.5 * dp).round(),
+                        text_w,
+                    ),
+                    card.x + 16.0 * dp,
+                    card.y + 62.0 * dp,
+                    FontFace::PlexSansRegular,
+                    (10.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, g_fade),
+                );
+
+                if let Some(badge) = dios_badge {
+                    draw_carbon_tag(
+                        dl,
+                        btn,
+                        badge.label(),
+                        alpha_scale(pal.layer_02, g_fade),
+                        alpha_scale(pal.text_disabled, g_fade),
+                        dp,
+                    );
+                } else {
+                    let pressed =
+                        app.pressed_action.as_ref() == Some(&UiAction::LaunchDiosHubInstall);
+                    dl.fill_rect(
+                        btn,
+                        alpha_scale(
+                            if pressed {
+                                pal.interactive_hover
+                            } else {
+                                pal.interactive
+                            },
+                            g_fade,
+                        ),
+                    );
+                    let cta = if app.language == Language::De {
+                        "Installieren"
+                    } else {
+                        "Install"
+                    };
+                    let cw_txt = measure_text(cta, FontFace::PlexSansMedium, (12.0 * dp).round());
+                    dl.draw_text(
+                        cta,
+                        btn.x + ((btn.w - cw_txt) * 0.5).round(),
+                        btn.y + (9.0 * dp).round(),
+                        FontFace::PlexSansMedium,
+                        (12.0 * dp).round(),
+                        alpha_scale(pal.text_on_color, g_fade),
+                    );
+                    hits.push((clip_rect(btn, clip), UiAction::LaunchDiosHubInstall));
+                }
+            }
+            y += dios_h + 6.0 * dp;
+        }
+        if app.hub_projects.is_empty() && app.dios_hub_offer.is_none() {
             let empty_h = (64.0 * dp).round();
             let empty_r = Rect::new(x0, y, cw, empty_h);
             if g_fade > 0.01 && is_visible(empty_r, clip) {
@@ -9152,6 +9317,31 @@ fn render_rescue(
                 );
             }
             y += empty_h + 6.0 * dp;
+            if let Some(ref note) = app.dios_hub_status_note {
+                let note_h = (42.0 * dp).round();
+                let note_r = Rect::new(x0, y, cw, note_h);
+                if g_fade > 0.01 && is_visible(note_r, clip) {
+                    dl.fill_rect(note_r, alpha_scale(pal.layer_02, g_fade));
+                    dl.fill_rect(
+                        Rect::new(note_r.x, note_r.y, (3.0 * dp).max(2.0), note_r.h),
+                        alpha_scale(pal.support_warning, g_fade),
+                    );
+                    dl.draw_text(
+                        &truncate_to_width(
+                            note,
+                            FontFace::PlexMonoRegular,
+                            (10.5 * dp).round(),
+                            (note_r.w - 32.0 * dp).max(80.0),
+                        ),
+                        note_r.x + 16.0 * dp,
+                        note_r.y + 14.0 * dp,
+                        FontFace::PlexMonoRegular,
+                        (10.5 * dp).round(),
+                        alpha_scale(pal.text_secondary, g_fade),
+                    );
+                }
+                y += note_h + 6.0 * dp;
+            }
         }
         let hub_row_h = (82.0 * dp).round();
         for (idx, proj) in app.hub_projects.iter().enumerate() {

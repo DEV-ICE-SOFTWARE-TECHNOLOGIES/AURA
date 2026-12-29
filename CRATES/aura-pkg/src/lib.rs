@@ -12,6 +12,7 @@ pub mod device_compat;
 pub mod dios_manifest;
 pub mod gapps_bridge;
 pub mod gapps_gates;
+pub mod hub_dios;
 #[cfg(feature = "archive")]
 pub mod installer;
 #[cfg(feature = "archive")]
@@ -67,6 +68,14 @@ pub use gapps_bridge::{
 pub use gapps_gates::{
     slice_privapp_permissions_xml, verify_apk_has_classes_dex, verify_elf64_dt_needed,
     verify_uses_library_deps,
+};
+#[cfg(feature = "net")]
+pub use hub_dios::fetch_and_evaluate_dios_hub;
+pub use hub_dios::{
+    DIOS_RELEASES_INDEX_SIG_URL, DIOS_RELEASES_INDEX_URL, DIOS_RELEASES_PUBKEY_HEX,
+    DIOS_RELEASES_REPO, DiosHubFilterOutcome, DiosHubOffer, DiosLaunchRoute,
+    evaluate_dios_hub_index, evaluate_dios_hub_index_pinned, filter_dios_hub_offer,
+    select_dios_launch_route,
 };
 #[cfg(feature = "archive")]
 pub use installer::{

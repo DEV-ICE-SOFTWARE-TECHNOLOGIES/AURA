@@ -5,5 +5,6 @@
 pub mod dios_setup;
 
 pub use dios_setup::{
-    DiosGappsModuleUi, DiosGappsPreset, DiosInstallMode, DiosSetupState, DiosStep, DiosSuMode,
+    DiosGappsModuleUi, DiosGappsPreset, DiosHubCard, DiosInstallMode, DiosLaunchPath,
+    DiosSetupState, DiosStep, DiosSuMode,
 };

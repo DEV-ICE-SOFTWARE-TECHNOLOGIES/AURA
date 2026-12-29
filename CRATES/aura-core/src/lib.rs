@@ -162,7 +162,8 @@ pub use typography::{FontFace, embedded_font_bytes};
 pub use vault_ui::{VaultKeyMode, VaultOtaStage, VaultUiState, VaultWizardStep};
 pub use wifi_ui::{RecoveryWifiUiState, WifiNetworkUi, WifiSecurityUi, WifiUiStatus};
 pub use wizard::{
-    DiosGappsModuleUi, DiosGappsPreset, DiosInstallMode, DiosSetupState, DiosStep, DiosSuMode,
+    DiosGappsModuleUi, DiosGappsPreset, DiosHubCard, DiosInstallMode, DiosLaunchPath,
+    DiosSetupState, DiosStep, DiosSuMode,
 };
 
 /// Returns the compile-time AURA release tag (`AURA_RELEASE_TAG`, e.g. `"V261250"`)
