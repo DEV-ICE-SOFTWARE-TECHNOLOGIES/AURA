@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261288] — 2026-12-29
+
+### Changes
+- fix(aura-recovery,aura-su): resolve absolute modules.dep paths for dlkm touch/wifi and accept versioned platform_app peer domains (`6d0c07b`)
+
+---
+
 ## [V261287] — 2026-12-29
 
 ### Changes
