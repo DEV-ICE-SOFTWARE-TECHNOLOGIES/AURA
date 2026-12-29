@@ -976,8 +976,26 @@ impl DaemonState {
                     "seamless": seamless,
                 }))
             }
-            IpcRequest::GetTelemetry => match IpcResponse::ok_serialize(&collect_telemetry(120)) {
-                Ok(resp) => resp,
+            IpcRequest::GetTelemetry => match serde_json::to_value(collect_telemetry(120)) {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let sample = aura_platform::desk_daemon::sample_live_desk_telemetry();
+                            obj.insert("cpu_percent".into(), serde_json::json!(sample.cpu_pct));
+                            let zram_enabled = std::fs::read_to_string("/proc/swaps")
+                                .map(|s| s.contains("zram"))
+                                .unwrap_or(false);
+                            obj.insert("zram_enabled".into(), serde_json::json!(zram_enabled));
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            obj.insert("cpu_percent".into(), serde_json::json!(0.0));
+                            obj.insert("zram_enabled".into(), serde_json::json!(false));
+                        }
+                    }
+                    IpcResponse::ok(val)
+                }
                 Err(err) => IpcResponse::err("SERIALIZE", err.to_string(), true),
             },
             IpcRequest::GetSettingsSchema { context } => {
@@ -2798,24 +2816,50 @@ mod unix_server {
     }
 
     #[cfg(target_os = "linux")]
-    fn spawn_android_init_socket_listener(
-        state: Arc<DaemonState>,
-    ) -> Option<std::thread::JoinHandle<()>> {
-        use std::io::ErrorKind;
-        use std::os::unix::io::FromRawFd;
+    pub(super) fn parse_android_init_socket_fd(raw: Option<&str>) -> Option<i32> {
+        raw?.trim().parse::<i32>().ok().filter(|&fd| fd >= 0)
+    }
 
-        let fd: i32 = std::env::var("ANDROID_SOCKET_aurad").ok()?.parse().ok()?;
-        if fd < 0 {
-            return None;
-        }
+    pub(super) fn select_daemon_lock_path(
+        socket_path: &Path,
+        socket_explicit: bool,
+        has_init_socket: bool,
+    ) -> (PathBuf, Option<PathBuf>) {
+        let primary = socket_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("aurad.lock"))
+            .unwrap_or_else(|| PathBuf::from(aura_su::AURAD_LOCK_PATH));
+        let fallback = if has_init_socket && !socket_explicit {
+            Some(PathBuf::from("/metadata/aura/aurad.lock"))
+        } else {
+            None
+        };
+        (primary, fallback)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_android_init_listener(fd: i32) -> UnixListener {
+        use std::os::unix::io::FromRawFd;
         // SAFETY: `ANDROID_SOCKET_aurad` is an open listening stream socket fd inherited from Android `init`.
         let listener = unsafe { UnixListener::from_raw_fd(fd) };
         let _ = listener.set_nonblocking(true);
+        listener
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_android_init_socket_listener(
+        state: Arc<DaemonState>,
+        fd: i32,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::ErrorKind;
+
+        let listener = open_android_init_listener(fd);
         eprintln!(
             "aurad listening on {} (init fd={fd})",
             aura_su::AURAD_ANDROID_SOCKET_PATH
         );
-        Some(std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let sys = RealSys;
             while !STOP_DAEMON.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -2833,7 +2877,7 @@ mod unix_server {
                     }
                 }
             }
-        }))
+        })
     }
 
     fn extract_peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, String> {
@@ -3093,6 +3137,7 @@ mod unix_server {
 
     pub fn run_daemon(args: &[String]) -> Result<(), String> {
         let mut socket_path = PathBuf::from(AURAD_SOCKET_PATH);
+        let mut socket_explicit = false;
         let mut trigger_cert_override: Option<String> = None;
         let mut once = false;
         let mut is_start_subcmd = false;
@@ -3108,6 +3153,7 @@ mod unix_server {
                 "--socket" => {
                     i += 1;
                     socket_path = PathBuf::from(args.get(i).ok_or("--socket requires a path")?);
+                    socket_explicit = true;
                 }
                 "--trigger-cert-sha256" => {
                     i += 1;
@@ -3136,23 +3182,40 @@ mod unix_server {
             i += 1;
         }
 
+        #[cfg(target_os = "linux")]
+        let init_socket_fd =
+            parse_android_init_socket_fd(std::env::var("ANDROID_SOCKET_aurad").ok().as_deref());
+        #[cfg(not(target_os = "linux"))]
+        let init_socket_fd: Option<i32> = None;
+        let has_android_init_socket = init_socket_fd.is_some();
+        #[cfg(target_os = "linux")]
+        let has_aura_su_lkm = Path::new("/sys/module/aura_su").is_dir();
+        #[cfg(not(target_os = "linux"))]
+        let has_aura_su_lkm = false;
+        let manage_legacy_root_paths =
+            !has_android_init_socket || socket_explicit || has_aura_su_lkm;
+
         let sys = RealSys;
         #[cfg(target_os = "linux")]
-        maybe_stage_from_holder_and_reexec(&sys, &socket_path);
+        if !has_android_init_socket {
+            maybe_stage_from_holder_and_reexec(&sys, &socket_path);
+        }
         #[cfg(target_os = "linux")]
-        if !once && unsafe { libc::geteuid() } == 0 {
+        if !once && !has_android_init_socket && unsafe { libc::geteuid() } == 0 {
             enter_pid1_mount_namespace();
         }
-        if entry_stage == EntryStage::LateLoad {
-            let _ = sys.write_string(Path::new(aura_su::LATE_LOAD_MARKER_PATH), "");
-            let _ = sys.set_permissions_mode(Path::new(aura_su::LATE_LOAD_MARKER_PATH), 0o600);
-        } else if entry_stage == EntryStage::SesameHandoff {
-            let _ = aura_su::write_file_atomic(
-                &sys,
-                Path::new(aura_su::SESAME_HANDOFF_MARKER_PATH),
-                b"sesame-handoff\n",
-                0o600,
-            );
+        if manage_legacy_root_paths {
+            if entry_stage == EntryStage::LateLoad {
+                let _ = sys.write_string(Path::new(aura_su::LATE_LOAD_MARKER_PATH), "");
+                let _ = sys.set_permissions_mode(Path::new(aura_su::LATE_LOAD_MARKER_PATH), 0o600);
+            } else if entry_stage == EntryStage::SesameHandoff {
+                let _ = aura_su::write_file_atomic(
+                    &sys,
+                    Path::new(aura_su::SESAME_HANDOFF_MARKER_PATH),
+                    b"sesame-handoff\n",
+                    0o600,
+                );
+            }
         }
 
         if let Some(cfg) = load_persisted_automations() {
@@ -3179,26 +3242,43 @@ mod unix_server {
             }
         }
 
-        if let Some(parent) = socket_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-
         // Single-instance flock guard (daemon invariant).
-        let lock_path = socket_path
-            .parent()
-            .map(|p| p.join("aurad.lock"))
-            .unwrap_or_else(|| PathBuf::from(aura_su::AURAD_LOCK_PATH));
-        let _flock_guard = {
-            let lock_file = fs::OpenOptions::new()
+        // Under Android `init` (`u:r:aurad:s0`), `/data/adb/aura` may be intentionally denied by SELinux;
+        // fall back cleanly to `/metadata/aura/aurad.lock` when `ANDROID_SOCKET_aurad` is present.
+        let (primary_lock_path, fallback_lock_path) =
+            select_daemon_lock_path(&socket_path, socket_explicit, has_android_init_socket);
+        let open_lock = |lp: &Path| -> Result<fs::File, String> {
+            if let Some(parent) = lp.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+            fs::OpenOptions::new()
                 .create(true)
                 .read(true)
                 .write(true)
                 .truncate(false)
-                .open(&lock_path)
-                .map_err(|e| format!("open lock `{}` failed: {e}", lock_path.display()))?;
+                .open(lp)
+                .map_err(|e| format!("open lock `{}` failed: {e}", lp.display()))
+        };
+        let (lock_path, lock_file) = match open_lock(&primary_lock_path) {
+            Ok(f) => (primary_lock_path, f),
+            Err(primary_err) => {
+                if let Some(fb) = fallback_lock_path {
+                    eprintln!(
+                        "aurad: primary lock unavailable ({primary_err}); falling back to {}",
+                        fb.display()
+                    );
+                    let f = open_lock(&fb)?;
+                    (fb, f)
+                } else {
+                    return Err(primary_err);
+                }
+            }
+        };
+        let _flock_guard = {
             let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 if is_start_subcmd {
@@ -3213,20 +3293,59 @@ mod unix_server {
             lock_file
         };
 
-        if socket_path.exists() {
-            let _ = fs::remove_file(&socket_path);
-        }
-
-        let listener = UnixListener::bind(&socket_path)
-            .map_err(|e| format!("bind `{}` failed: {e}", socket_path.display()))?;
-        let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660));
-        let _ = listener.set_nonblocking(true);
+        let mut using_primary_init_socket = false;
+        let mut secondary_init_fd: Option<i32> = init_socket_fd;
+        let listener = {
+            let bind_result = (|| -> Result<UnixListener, String> {
+                if let Some(parent) = socket_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+                if socket_path.exists() {
+                    let _ = fs::remove_file(&socket_path);
+                }
+                let l = UnixListener::bind(&socket_path)
+                    .map_err(|e| format!("bind `{}` failed: {e}", socket_path.display()))?;
+                let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660));
+                let _ = l.set_nonblocking(true);
+                Ok(l)
+            })();
+            match bind_result {
+                Ok(l) => l,
+                Err(bind_err) => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(fd) = init_socket_fd
+                        && !socket_explicit
+                    {
+                        eprintln!(
+                            "aurad: using Android init socket {} as primary listener (fd={fd}; fs bind skipped: {bind_err})",
+                            aura_su::AURAD_ANDROID_SOCKET_PATH
+                        );
+                        using_primary_init_socket = true;
+                        secondary_init_fd = None;
+                        socket_path = PathBuf::from(aura_su::AURAD_ANDROID_SOCKET_PATH);
+                        open_android_init_listener(fd)
+                    } else {
+                        return Err(bind_err);
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        return Err(bind_err);
+                    }
+                }
+            }
+        };
 
         let pid_path = Path::new(AURAD_PID_PATH);
-        if let Some(parent) = pid_path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if !using_primary_init_socket {
+            if let Some(parent) = pid_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(pid_path, format!("{}\n", std::process::id()));
         }
-        let _ = fs::write(pid_path, format!("{}\n", std::process::id()));
 
         STOP_DAEMON.store(false, Ordering::SeqCst);
         unsafe {
@@ -3246,7 +3365,7 @@ mod unix_server {
             auth_cfg,
             Box::new(DefaultGuiLauncher::default()),
         );
-        {
+        if manage_legacy_root_paths {
             let env = state.session_env.lock().expect("session_env lock");
             let _ = init_or_load_ephemeral_state(
                 &sys,
@@ -3262,8 +3381,10 @@ mod unix_server {
         let mut active_trigger_socket: Option<String> = None;
         #[cfg(target_os = "linux")]
         if !once {
-            patch_live_selinux_trigger_policy();
-            if state.euid == 0 {
+            if !has_android_init_socket {
+                patch_live_selinux_trigger_policy();
+            }
+            if state.euid == 0 && (!has_android_init_socket || has_aura_su_lkm) {
                 bootstrap_and_verify_uapi(&state, &sys);
                 {
                     let pol = crate::daemon_su_prompt::SuPromptPolicyFile::load_or_default(
@@ -3384,12 +3505,15 @@ mod unix_server {
                     &STOP_DAEMON,
                 );
             }
-            if let Some(handle) = spawn_abstract_trigger_listener(Arc::clone(&state)) {
+            if !using_primary_init_socket
+                && (!has_android_init_socket || has_aura_su_lkm)
+                && let Some(handle) = spawn_abstract_trigger_listener(Arc::clone(&state))
+            {
                 active_trigger_socket = Some(state.current_auth_config().socket_name);
                 trigger_handles.push(handle);
             }
-            if let Some(handle) = spawn_android_init_socket_listener(Arc::clone(&state)) {
-                trigger_handles.push(handle);
+            if let Some(fd) = secondary_init_fd {
+                trigger_handles.push(spawn_android_init_socket_listener(Arc::clone(&state), fd));
             }
         }
 
@@ -3419,7 +3543,11 @@ mod unix_server {
                     .poll_auto_switch_tick();
             }
             #[cfg(target_os = "linux")]
-            if !once && state.euid == 0 && last_trigger_poll.elapsed() >= Duration::from_secs(5) {
+            if !once
+                && state.euid == 0
+                && (!has_android_init_socket || has_aura_su_lkm)
+                && last_trigger_poll.elapsed() >= Duration::from_secs(5)
+            {
                 last_trigger_poll = std::time::Instant::now();
                 sync_trigger_launcher(
                     &state,
@@ -3458,8 +3586,11 @@ mod unix_server {
             let _ = handle.join();
         }
 
-        let _ = fs::remove_file(&socket_path);
-        let _ = fs::remove_file(pid_path);
+        // Android `init` owns `/dev/socket/aurad`; only unlink filesystem sockets we bound ourselves.
+        if !using_primary_init_socket {
+            let _ = fs::remove_file(&socket_path);
+            let _ = fs::remove_file(pid_path);
+        }
         Ok(())
     }
 }
@@ -4521,5 +4652,37 @@ ttl_secs = 0
         }
         assert!(aura_su::verify_grants_manifest(&pk_hex, payload, &sig_hex));
         assert_eq!(sys.get_permissions_mode(sig_path).unwrap(), 0o600);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn android_init_socket_fd_and_lock_fallback_logic() {
+        assert_eq!(unix_server::parse_android_init_socket_fd(None), None);
+        assert_eq!(unix_server::parse_android_init_socket_fd(Some("")), None);
+        assert_eq!(unix_server::parse_android_init_socket_fd(Some("-1")), None);
+        assert_eq!(unix_server::parse_android_init_socket_fd(Some("abc")), None);
+        assert_eq!(
+            unix_server::parse_android_init_socket_fd(Some("7\n")),
+            Some(7)
+        );
+
+        let (p, fb) = unix_server::select_daemon_lock_path(
+            Path::new("/data/adb/aura/aurad.sock"),
+            false,
+            true,
+        );
+        assert_eq!(p, PathBuf::from("/data/adb/aura/aurad.lock"));
+        assert_eq!(fb, Some(PathBuf::from("/metadata/aura/aurad.lock")));
+
+        let (_, fb_explicit) =
+            unix_server::select_daemon_lock_path(Path::new("/tmp/custom.sock"), true, true);
+        assert_eq!(fb_explicit, None);
+
+        let (_, fb_no_init) = unix_server::select_daemon_lock_path(
+            Path::new("/data/adb/aura/aurad.sock"),
+            false,
+            false,
+        );
+        assert_eq!(fb_no_init, None);
     }
 }

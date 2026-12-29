@@ -109,7 +109,8 @@ pub fn handle_dios_request(
             })))
         }
         IpcRequest::DiosHwSetTouchFeature { feature, enabled } => {
-            let (applied, message) = apply_touch_feature(sysroot, feature, *enabled);
+            let dry_run = std::env::var("AURA_DIOS_HW_DRY_RUN").as_deref() == Ok("1");
+            let (applied, message) = apply_touch_feature(sysroot, feature, *enabled, dry_run);
             Some(IpcResponse::ok(serde_json::json!({
                 "feature": feature,
                 "enabled": enabled,

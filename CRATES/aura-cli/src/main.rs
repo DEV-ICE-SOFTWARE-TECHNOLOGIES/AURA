@@ -150,6 +150,23 @@ fn parse_tab(s: &str) -> Result<NavTab, String> {
     }
 }
 
+/// Returns true when `argv[0]` indicates direct execution as Android recovery.
+fn is_recovery_argv0(argv0: Option<&std::ffi::OsStr>) -> bool {
+    argv0
+        .and_then(|s| Path::new(s).file_name())
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| matches!(name, "recovery" | "aura_recovery"))
+}
+
+/// Normalizes `--mode=recovery-hijack` / `--mode recovery-hijack` flags for `live_linux::run`.
+fn is_recovery_hijack_invocation(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("--mode=recovery-hijack")
+    ) || (args.first().map(String::as_str) == Some("--mode")
+        && args.get(1).map(String::as_str) == Some("recovery-hijack"))
+}
+
 #[cfg(all(target_os = "linux", feature = "recovery"))]
 mod live_linux {
     use std::path::Path;
@@ -356,6 +373,7 @@ mod live_linux {
         let mut setup_zip: Option<String> = None;
         let mut prompt_only = false;
         let mut prompt_request_id: Option<u64> = None;
+        let mut recovery_hijack_mode = false;
 
         let mut i = 0;
         while i < args.len() {
@@ -389,6 +407,23 @@ mod live_linux {
                         .get(i)
                         .ok_or("--backend requires auto|android|recovery")?
                         .to_ascii_lowercase();
+                }
+                "--mode=recovery-hijack" => {
+                    backend_req = String::from("recovery");
+                    recovery_hijack_mode = true;
+                }
+                "--mode" => {
+                    i += 1;
+                    let mode_val = args
+                        .get(i)
+                        .ok_or("--mode requires recovery-hijack")?
+                        .to_ascii_lowercase();
+                    if mode_val == "recovery-hijack" {
+                        backend_req = String::from("recovery");
+                        recovery_hijack_mode = true;
+                    } else {
+                        return Err(format!("unknown --mode '{mode_val}' (use recovery-hijack)"));
+                    }
                 }
                 "--kiosk-install" => {
                     i += 1;
@@ -475,6 +510,25 @@ mod live_linux {
         let (log_w, log_h) = display.dimensions();
         let hz = display.refresh_hz();
         let (vol_cur, vol_max) = display.volume_state();
+
+        if is_recovery {
+            let hydration =
+                aura_recovery::runtime::RecoveryRuntimeOrchestrator::hydrate(None, false, None);
+            eprintln!(
+                "[aura-recovery] hydrate complete: mode={} touch_mode={:?} keynav_ready={} touch_devs={} loaded={} blacklisted={} handoff={}",
+                if recovery_hijack_mode {
+                    "recovery-hijack"
+                } else {
+                    "recovery"
+                },
+                hydration.touch.mode,
+                hydration.touch.keynav_ready,
+                hydration.touch.touch_devices.len(),
+                hydration.touch.loaded_modules.len(),
+                hydration.touch.skipped_blacklisted.len(),
+                hydration.handoff_verified
+            );
+        }
 
         let mut input = LinuxEvdevInput::open(phys_w, phys_h, true);
         input.set_rotation(rotation);
@@ -6302,12 +6356,25 @@ fn main() -> ExitCode {
         return code;
     }
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() && is_recovery_argv0(env::args_os().next().as_deref()) {
+        let rec_args = vec!["--backend".to_string(), "recovery".to_string()];
+        return match live_linux::run(&rec_args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return ExitCode::SUCCESS;
     };
 
-    let res = match cmd {
+    let res = if is_recovery_hijack_invocation(&args) {
+        live_linux::run(&args)
+    } else {
+        match cmd {
         "setup" => {
             let mut setup_args = vec!["--setup-wizard".to_string()];
             setup_args.extend_from_slice(&args[1..]);
@@ -6387,6 +6454,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         other => Err(format!("unknown subcommand '{other}' (try `aura help`)")),
+    }
     };
 
     match res {
@@ -6404,34 +6472,48 @@ fn main() -> ExitCode {
         return code;
     }
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() && is_recovery_argv0(env::args_os().next().as_deref()) {
+        let rec_args = vec!["--backend".to_string(), "recovery".to_string()];
+        return match live_linux::run(&rec_args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return ExitCode::SUCCESS;
     };
-    let res = match cmd {
-        "setup" => {
-            let mut setup_args = vec!["--setup-wizard".to_string()];
-            setup_args.extend_from_slice(&args[1..]);
-            live_linux::run(&setup_args)
+    let res = if is_recovery_hijack_invocation(&args) {
+        live_linux::run(&args)
+    } else {
+        match cmd {
+            "setup" => {
+                let mut setup_args = vec!["--setup-wizard".to_string()];
+                setup_args.extend_from_slice(&args[1..]);
+                live_linux::run(&setup_args)
+            }
+            "run" => live_linux::run(&args[1..]),
+            "render" => cmd_render(&args[1..]),
+            "screenshot" => cmd_screenshot(&args[1..]),
+            "pack" => cmd_pack(&args[1..]),
+            "registry" => cmd_registry(&args[1..]),
+            "inspect" => cmd_inspect(&args[1..]),
+            "verify" => cmd_verify(&args[1..]),
+            "version" | "--version" | "-V" => {
+                println!("aura-installer {}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
+            "help" | "--help" | "-h" => {
+                print_usage();
+                Ok(())
+            }
+            other => Err(format!(
+                "subcommand '{other}' is disabled in aura-installer builds; use the full aura binary"
+            )),
         }
-        "run" => live_linux::run(&args[1..]),
-        "render" => cmd_render(&args[1..]),
-        "screenshot" => cmd_screenshot(&args[1..]),
-        "pack" => cmd_pack(&args[1..]),
-        "registry" => cmd_registry(&args[1..]),
-        "inspect" => cmd_inspect(&args[1..]),
-        "verify" => cmd_verify(&args[1..]),
-        "version" | "--version" | "-V" => {
-            println!("aura-installer {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        "help" | "--help" | "-h" => {
-            print_usage();
-            Ok(())
-        }
-        other => Err(format!(
-            "subcommand '{other}' is disabled in aura-installer builds; use the full aura binary"
-        )),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -6439,5 +6521,38 @@ fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_entrypoint_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn detects_recovery_argv0_and_hijack_flags() {
+        assert!(is_recovery_argv0(Some(OsStr::new("/system/bin/recovery"))));
+        assert!(is_recovery_argv0(Some(OsStr::new(
+            "/system/bin/aura_recovery"
+        ))));
+        assert!(is_recovery_argv0(Some(OsStr::new("aura_recovery"))));
+        assert!(!is_recovery_argv0(Some(OsStr::new(
+            "/system_ext/bin/aurad"
+        ))));
+        assert!(!is_recovery_argv0(Some(OsStr::new("aura"))));
+        assert!(!is_recovery_argv0(None));
+
+        assert!(is_recovery_hijack_invocation(&[
+            "--mode=recovery-hijack".to_string()
+        ]));
+        assert!(is_recovery_hijack_invocation(&[
+            "--mode".to_string(),
+            "recovery-hijack".to_string()
+        ]));
+        assert!(!is_recovery_hijack_invocation(&[
+            "--mode".to_string(),
+            "other".to_string()
+        ]));
+        assert!(!is_recovery_hijack_invocation(&["run".to_string()]));
     }
 }

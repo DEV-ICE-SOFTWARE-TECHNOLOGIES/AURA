@@ -39,6 +39,110 @@ const LED_PULSE_CANDIDATES: &[&str] = &[
     "sys/class/leds/notification/brightness",
 ];
 
+/// Verified `xiaomi_touch.ko` IOCTL command: `_IOWR('T', 0, CommonData)`.
+/// `size_of::<CommonData>() == 0x408 (1032)`.
+pub const XIAOMI_TOUCH_IOCTL_COMMON_DATA: u64 = 0xC408_5400;
+
+/// Set current touch mode value command.
+pub const TOUCH_CMD_SET_CUR_VALUE: u8 = 0;
+
+/// ABI-matched payload for `/dev/xiaomi-touch` common-data ioctl (`0x408` bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CommonData {
+    pub touch_id: i8,
+    pub cmd: u8,
+    pub mode: u16,
+    pub data_len: u16,
+    pub _pad: u16,
+    pub data_buf: [i32; 256],
+}
+
+const _: () = assert!(core::mem::size_of::<CommonData>() == 0x408);
+
+impl CommonData {
+    /// Constructs a `SET_CUR_VALUE` request carrying a single integer parameter.
+    pub fn set_value(touch_id: i8, mode: u16, value: i32) -> Self {
+        let mut data_buf = [0i32; 256];
+        data_buf[0] = value;
+        Self {
+            touch_id,
+            cmd: TOUCH_CMD_SET_CUR_VALUE,
+            mode,
+            data_len: 1,
+            _pad: 0,
+            data_buf,
+        }
+    }
+}
+
+/// Supported Xiaomi touch panel features exposed over `aurad` IPC v2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchFeature {
+    /// Double-Tap-to-Wake (`Touch_Doubletap_Mode`).
+    Dt2w,
+    /// Single-Tap-to-Wake / AOD tap (`Touch_Aod_Enable`).
+    St2w,
+    /// Screen-Off Fingerprint-on-Display (`Touch_Fod_Enable`).
+    Sofod,
+    /// High Touch Sampling Rate (`Touch_Report_Rate`).
+    Htsr,
+}
+
+impl TouchFeature {
+    /// Verified `xiaomi_touch` mode identifier for this feature.
+    pub fn mode_id(self) -> u16 {
+        match self {
+            TouchFeature::Dt2w => 14,
+            TouchFeature::St2w => 11,
+            TouchFeature::Sofod => 10,
+            TouchFeature::Htsr => 9,
+        }
+    }
+
+    /// Parses a feature name case-insensitively (`dt2w`, `st2w`, `sofod`, `htsr`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "dt2w" => Some(TouchFeature::Dt2w),
+            "st2w" => Some(TouchFeature::St2w),
+            "sofod" => Some(TouchFeature::Sofod),
+            "htsr" => Some(TouchFeature::Htsr),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn apply_xiaomi_touch_ioctl(sysroot: &Path, feature: TouchFeature, enabled: bool) -> bool {
+    use std::os::unix::io::AsRawFd;
+
+    let dev_path = sysroot.join("dev/xiaomi-touch");
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&dev_path)
+    else {
+        return false;
+    };
+
+    let mut payload = CommonData::set_value(0, feature.mode_id(), i32::from(enabled));
+    // SAFETY: `file` is a valid open fd to `/dev/xiaomi-touch` and `payload` is a
+    // properly aligned, ABI-matched `CommonData` struct of size `0x408` bytes.
+    let rc = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            XIAOMI_TOUCH_IOCTL_COMMON_DATA as _,
+            &mut payload as *mut CommonData,
+        )
+    };
+    rc == 0
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn apply_xiaomi_touch_ioctl(_sysroot: &Path, _feature: TouchFeature, _enabled: bool) -> bool {
+    false
+}
+
 fn first_existing(sysroot: &Path, rel_paths: &[&str]) -> Option<PathBuf> {
     for rel in rel_paths {
         let p = sysroot.join(rel);
@@ -344,23 +448,49 @@ pub fn apply_led_pulse(
     }
 }
 
-/// Checks touch feature availability without issuing unsafe vendor ioctls.
-pub fn apply_touch_feature(sysroot: &Path, feature: &str, enabled: bool) -> (bool, String) {
-    let allowed = matches!(feature, "dt2w" | "st2w" | "sofod" | "htsr");
-    if !allowed {
+/// Applies a Xiaomi touch panel feature toggle via `/dev/xiaomi-touch` ioctl (`0xC408_5400`).
+/// Returns `(false, reason)` cleanly when the node is absent, unsupported, or refuses the ioctl.
+pub fn apply_touch_feature(
+    sysroot: &Path,
+    feature: &str,
+    enabled: bool,
+    dry_run: bool,
+) -> (bool, String) {
+    let Some(parsed) = TouchFeature::from_name(feature) else {
         return (false, format!("unsupported touch feature '{feature}'"));
-    }
-    let has_node = sysroot.join("dev/xiaomi-touch").exists();
-    if !has_node {
+    };
+    if !sysroot.join("dev/xiaomi-touch").exists() {
         return (
             false,
             format!("touch feature '{feature}' unavailable (no /dev/xiaomi-touch)"),
         );
     }
-    (
-        true,
-        format!("touch feature '{feature}'={enabled} accepted"),
-    )
+    if dry_run {
+        return (
+            true,
+            format!(
+                "touch feature '{feature}'={enabled} (mode={}) dry-run accepted",
+                parsed.mode_id()
+            ),
+        );
+    }
+    if apply_xiaomi_touch_ioctl(sysroot, parsed, enabled) {
+        (
+            true,
+            format!(
+                "touch feature '{feature}'={enabled} (mode={}) applied via ioctl",
+                parsed.mode_id()
+            ),
+        )
+    } else {
+        (
+            false,
+            format!(
+                "touch feature '{feature}'={enabled} (mode={}) ioctl failed on /dev/xiaomi-touch",
+                parsed.mode_id()
+            ),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -457,5 +587,34 @@ mod tests {
         assert!(!caps.bypass_charging);
         assert!(!caps.fastrpc_hexagon_npu);
         assert!(caps.zram_algorithms.is_empty());
+    }
+
+    #[test]
+    fn xiaomi_touch_abi_layout_dry_run_and_missing_node() {
+        assert_eq!(core::mem::size_of::<CommonData>(), 0x408);
+        let payload = CommonData::set_value(0, TouchFeature::Dt2w.mode_id(), 1);
+        assert_eq!(payload.touch_id, 0);
+        assert_eq!(payload.cmd, TOUCH_CMD_SET_CUR_VALUE);
+        assert_eq!(payload.mode, 14);
+        assert_eq!(payload.data_len, 1);
+        assert_eq!(payload.data_buf[0], 1);
+        assert_eq!(TouchFeature::St2w.mode_id(), 11);
+        assert_eq!(TouchFeature::Sofod.mode_id(), 10);
+        assert_eq!(TouchFeature::Htsr.mode_id(), 9);
+        assert_eq!(TouchFeature::from_name("DT2W"), Some(TouchFeature::Dt2w));
+        assert_eq!(TouchFeature::from_name("bogus"), None);
+
+        let tmp = std::env::temp_dir().join(format!("aura_dios_touch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(!apply_touch_feature(&tmp, "dt2w", true, true).0);
+        assert!(!apply_touch_feature(&tmp, "bogus", true, true).0);
+
+        fs::create_dir_all(tmp.join("dev")).unwrap();
+        fs::write(tmp.join("dev/xiaomi-touch"), "").unwrap();
+        assert!(apply_touch_feature(&tmp, "dt2w", true, true).0);
+        assert!(apply_touch_feature(&tmp, "htsr", false, true).0);
+        // A regular file cannot satisfy the kernel ioctl — must fail closed (no fake green).
+        assert!(!apply_touch_feature(&tmp, "dt2w", true, false).0);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
