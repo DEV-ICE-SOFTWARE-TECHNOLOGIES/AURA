@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261282] — 2026-12-29
+
+### Changes
+- fix(aurad,recovery,platform): support init-socket aurad startup, recovery-hijack CLI mode, real xiaomi_touch ioctl and telemetry parity (`f7877ad`)
+
+---
+
 ## [V261281] — 2026-12-29
 
 ### Changes
