@@ -17,6 +17,7 @@ pub mod model;
 pub mod quirks;
 #[cfg(all(target_os = "linux", feature = "linux-runtime"))]
 pub mod runtime;
+pub mod theme_sync;
 pub mod vintf_parse;
 
 pub use converter::{
@@ -50,6 +51,7 @@ pub use model::{
     VendorFragmentSummary, orchestrate_fbe_borrow, orchestrate_touch_hydration,
 };
 pub use quirks::{EMBEDDED_RECOVERY_QUIRKS_TOML, RecoveryQuirksDb};
+pub use theme_sync::{load_recovery_theme, load_recovery_theme_from_bytes};
 pub use vintf_parse::{
     BuildPropFingerprint, VendorInitService, VintfHalEntry, build_fbe_borrow_plan,
     parse_build_props, parse_init_rc_services, parse_vintf_manifest,

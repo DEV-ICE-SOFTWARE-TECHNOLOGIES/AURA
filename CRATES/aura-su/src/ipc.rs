@@ -15,17 +15,21 @@ use zip::ZipArchive;
 use crate::error::{RootError, RootResult};
 use crate::sys::{FsOps, SysEnv};
 
-pub const IPC_PROTOCOL_VERSION: u32 = 1;
+pub const IPC_PROTOCOL_VERSION_V1: u32 = 1;
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 pub const AURAD_DIR: &str = "/data/adb/aura";
 pub const AURAD_SOCKET_PATH: &str = "/data/adb/aura/aurad.sock";
+pub const AURAD_ANDROID_SOCKET_PATH: &str = "/dev/socket/aurad";
 pub const AURAD_LOCK_PATH: &str = "/data/adb/aura/aurad.lock";
 pub const AURAD_TRIGGER_ABSTRACT_NAME: &str = "dev.ice.aura.trigger";
 pub const AURAD_PID_PATH: &str = "/data/adb/aura/aurad.pid";
 pub const AURAD_STATE_PATH: &str = "/data/adb/aura/state.json";
 pub const TRIGGER_CERT_PIN_PATH: &str = "/data/adb/aura/trigger.cert.sha256";
 pub const AURA_TRIGGER_PACKAGE: &str = "dev.ice.aura.trigger";
+pub const DIOS_BRIDGE_PACKAGE: &str = "org.dios.bridge";
+pub const DIOS_SHELL_PACKAGE: &str = "org.dios.shell";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcEnvelope<T> {
@@ -36,8 +40,12 @@ pub struct IpcEnvelope<T> {
 
 impl<T> IpcEnvelope<T> {
     pub fn new(request_id: u64, payload: T) -> Self {
+        Self::with_version(IPC_PROTOCOL_VERSION, request_id, payload)
+    }
+
+    pub fn with_version(protocol_version: u32, request_id: u64, payload: T) -> Self {
         Self {
-            protocol_version: IPC_PROTOCOL_VERSION,
+            protocol_version,
             request_id,
             payload,
         }
@@ -395,6 +403,63 @@ pub enum IpcRequest {
         #[serde(default)]
         ttl_secs: u32,
     },
+    /// Probe hardware capabilities for DIOS Settings gating (`RootUid0`, `DiosBridgeSystem`, `DiosShellReadOnly`).
+    DiosHwProbeCapabilities,
+    /// Apply power/charging/thermal policy for DIOS (`RootUid0`, `DiosBridgeSystem`).
+    DiosHwSetPowerPolicy {
+        #[serde(default)]
+        bypass_charging: Option<bool>,
+        #[serde(default)]
+        charge_limit_pct: Option<u8>,
+        #[serde(default)]
+        slow_charge: Option<bool>,
+        #[serde(default)]
+        thermal_profile: Option<String>,
+    },
+    /// Apply display refresh/dimming/color policy for DIOS (`RootUid0`, `DiosBridgeSystem`).
+    DiosHwSetDisplayPolicy {
+        #[serde(default)]
+        min_hz: Option<u32>,
+        #[serde(default)]
+        max_hz: Option<u32>,
+        #[serde(default)]
+        dc_dimming: Option<bool>,
+        #[serde(default)]
+        hdr_mode: Option<String>,
+        #[serde(default)]
+        color_profile: Option<String>,
+        #[serde(default)]
+        kelvin: Option<u32>,
+        #[serde(default)]
+        extra_dim: Option<bool>,
+    },
+    /// Toggle a device touch feature (`dt2w|st2w|sofod|htsr`) (`RootUid0`, `DiosBridgeSystem`).
+    DiosHwSetTouchFeature {
+        feature: String,
+        enabled: bool,
+    },
+    /// Configure dimmed notification LED pulse (`RootUid0`, `DiosBridgeSystem`).
+    DiosHwSetLedPulse {
+        enabled: bool,
+        #[serde(default)]
+        strength_pct: Option<u8>,
+    },
+    /// Set DIOS device mode (`Normal|Dnd|Bedtime|Focus|Gaming|Cinema`) (`RootUid0`, `DiosBridgeSystem`).
+    DiosHwSetDeviceMode {
+        mode: String,
+    },
+    /// Atomically sync accent color, Carbon theme, and locale to `/metadata/aura/theme.toml` (`RootUid0`, `DiosBridgeSystem`).
+    DiosThemeSyncAccent {
+        accent_hex: String,
+        theme_id: String,
+        locale: String,
+    },
+    /// Delegate a recovery handoff request through the Ed25519 Seamless pipeline (`RootUid0`, `DiosBridgeSystem`).
+    DiosRecoveryRequestHandoff {
+        action: String,
+        #[serde(default)]
+        payload_toml: String,
+    },
 }
 
 fn default_true() -> bool {
@@ -475,7 +540,7 @@ pub fn write_frame<W: Write, T: Serialize>(
     Ok(())
 }
 
-/// Reads and validates a length-prefixed UTF-8 JSON IPC frame (`protocol_version == 1`).
+/// Reads and validates a length-prefixed UTF-8 JSON IPC frame (`protocol_version` 1 or 2).
 pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> RootResult<IpcEnvelope<T>> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf)?;
@@ -489,26 +554,60 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> RootResult<Ip
     let mut payload = vec![0u8; len];
     reader.read_exact(&mut payload)?;
     let envelope: IpcEnvelope<T> = serde_json::from_slice(&payload)?;
-    if envelope.protocol_version != IPC_PROTOCOL_VERSION {
+    if envelope.protocol_version != IPC_PROTOCOL_VERSION_V1
+        && envelope.protocol_version != IPC_PROTOCOL_VERSION
+    {
         return Err(RootError::Ipc(format!(
-            "unsupported IPC protocol version {} (expected {IPC_PROTOCOL_VERSION})",
+            "unsupported IPC protocol version {} (expected {IPC_PROTOCOL_VERSION_V1} or {IPC_PROTOCOL_VERSION})",
             envelope.protocol_version
         )));
     }
     Ok(envelope)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerCredentials {
     pub pid: i32,
     pub uid: u32,
     pub gid: u32,
+    pub selinux_context: Option<String>,
+}
+
+impl PeerCredentials {
+    pub fn new(pid: i32, uid: u32, gid: u32) -> Self {
+        Self {
+            pid,
+            uid,
+            gid,
+            selinux_context: None,
+        }
+    }
+
+    pub fn with_selinux_context(mut self, ctx: impl Into<String>) -> Self {
+        self.selinux_context = Some(ctx.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerRole {
-    RootFull,
-    TriggerOpenGuiOnly,
+    RootUid0,
+    DiosBridgeSystem,
+    DiosShellReadOnly,
+    AuraTriggerOpenGuiOnly,
+    Denied,
+}
+
+impl PeerRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RootUid0 => "root_uid0",
+            Self::DiosBridgeSystem => "dios_bridge_system",
+            Self::DiosShellReadOnly => "dios_shell_read_only",
+            Self::AuraTriggerOpenGuiOnly => "aura_trigger_open_gui_only",
+            Self::Denied => "denied",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -865,15 +964,54 @@ fn extract_v1_jar_cert_sha256(apk_bytes: &[u8]) -> Option<String> {
     None
 }
 
-/// Authorizes an incoming Unix socket connection using kernel `SO_PEERCRED` credentials,
-/// `/data/system/packages.list` UID mapping, and pinned APK signing certificate verification.
+fn selinux_base_domain(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_end_matches('\0');
+    let mut colons = 0usize;
+    for (idx, b) in trimmed.bytes().enumerate() {
+        if b == b':' {
+            colons += 1;
+            if colons == 4 {
+                return &trimmed[..idx];
+            }
+        }
+    }
+    trimmed
+}
+
+/// Authorizes an incoming Unix socket connection using kernel `SO_PEERCRED` + `SO_PEERSEC`
+/// credentials, `/data/system/packages.list` UID mapping, and pinned APK certificate verification.
 pub fn authorize_peer(
     sys: &dyn SysEnv,
     creds: PeerCredentials,
     auth: &TriggerAuthConfig,
 ) -> RootResult<PeerRole> {
     if creds.uid == 0 {
-        return Ok(PeerRole::RootFull);
+        return Ok(PeerRole::RootUid0);
+    }
+
+    // Check DIOS system domains via SO_PEERSEC first (never grant DIOS roles to untrusted_app).
+    let pkgs = resolve_packages_for_uid(sys, creds.uid);
+    if let Some(raw_ctx) = creds.selinux_context.as_deref() {
+        let base = selinux_base_domain(raw_ctx);
+        if base == "u:r:dios_bridge:s0"
+            && (creds.uid == 1000 || pkgs.iter().any(|p| p == DIOS_BRIDGE_PACKAGE))
+        {
+            return Ok(PeerRole::DiosBridgeSystem);
+        }
+        if base == "u:r:dios_shell:s0" && pkgs.iter().any(|p| p == DIOS_SHELL_PACKAGE) {
+            return Ok(PeerRole::DiosShellReadOnly);
+        }
+        if matches!(
+            base,
+            "u:r:priv_app:s0" | "u:r:platform_app:s0" | "u:r:system_app:s0"
+        ) {
+            if pkgs.iter().any(|p| p == DIOS_BRIDGE_PACKAGE) {
+                return Ok(PeerRole::DiosBridgeSystem);
+            }
+            if pkgs.iter().any(|p| p == DIOS_SHELL_PACKAGE) {
+                return Ok(PeerRole::DiosShellReadOnly);
+            }
+        }
     }
 
     if creds.uid < 10_000 {
@@ -883,7 +1021,6 @@ pub fn authorize_peer(
         )));
     }
 
-    let pkgs = resolve_packages_for_uid(sys, creds.uid);
     if !pkgs.iter().any(|p| p == &auth.expected_package) {
         return Err(RootError::PermissionDenied(format!(
             "EACCES: uid={} (pid={}) does not own `{}`",
@@ -924,20 +1061,56 @@ pub fn authorize_peer(
         )));
     }
 
-    Ok(PeerRole::TriggerOpenGuiOnly)
+    Ok(PeerRole::AuraTriggerOpenGuiOnly)
 }
 
-/// Enforces strict per-role opcode gating (`TriggerOpenGuiOnly` may ONLY send `OpenGui`).
-pub fn authorize_request(role: PeerRole, req: &IpcRequest) -> RootResult<()> {
+/// Central OS-free IPC v2 role authorization matrix.
+pub fn authorize_opcode(role: PeerRole, req: &IpcRequest) -> RootResult<()> {
     match role {
-        PeerRole::RootFull => Ok(()),
-        PeerRole::TriggerOpenGuiOnly => match req {
+        PeerRole::RootUid0 => Ok(()),
+        PeerRole::DiosBridgeSystem => match req {
+            IpcRequest::Ping
+            | IpcRequest::GetTelemetry
+            | IpcRequest::SentinelStatus
+            | IpcRequest::CheckSelfUpdate { .. }
+            | IpcRequest::DiosHwProbeCapabilities
+            | IpcRequest::DiosHwSetPowerPolicy { .. }
+            | IpcRequest::DiosHwSetDisplayPolicy { .. }
+            | IpcRequest::DiosHwSetTouchFeature { .. }
+            | IpcRequest::DiosHwSetLedPulse { .. }
+            | IpcRequest::DiosHwSetDeviceMode { .. }
+            | IpcRequest::DiosThemeSyncAccent { .. }
+            | IpcRequest::DiosRecoveryRequestHandoff { .. } => Ok(()),
+            _ => Err(RootError::PermissionDenied(format!(
+                "EACCES: role `{}` may not invoke requested opcode",
+                role.as_str()
+            ))),
+        },
+        PeerRole::DiosShellReadOnly => match req {
+            IpcRequest::Ping
+            | IpcRequest::GetTelemetry
+            | IpcRequest::DiosHwProbeCapabilities
+            | IpcRequest::OpenGui => Ok(()),
+            _ => Err(RootError::PermissionDenied(format!(
+                "EACCES: role `{}` may only invoke read-only telemetry/capability or OpenGui",
+                role.as_str()
+            ))),
+        },
+        PeerRole::AuraTriggerOpenGuiOnly => match req {
             IpcRequest::OpenGui => Ok(()),
             _ => Err(RootError::PermissionDenied(
                 "EACCES: AuraTrigger peer may only invoke OpenGui".into(),
             )),
         },
+        PeerRole::Denied => Err(RootError::PermissionDenied(
+            "EACCES: denied peer may not invoke any opcode".into(),
+        )),
     }
+}
+
+/// Backwards-compatible alias for [`authorize_opcode`].
+pub fn authorize_request(role: PeerRole, req: &IpcRequest) -> RootResult<()> {
+    authorize_opcode(role, req)
 }
 
 /// Builds a minimal ZIP + APK Signature Scheme v2 signed blob containing `cert_der`
@@ -1119,17 +1292,8 @@ mod tests {
         };
 
         // 1. uid == 0 gets full access
-        let root_role = authorize_peer(
-            &sys,
-            PeerCredentials {
-                pid: 100,
-                uid: 0,
-                gid: 0,
-            },
-            &auth,
-        )
-        .unwrap();
-        assert_eq!(root_role, PeerRole::RootFull);
+        let root_role = authorize_peer(&sys, PeerCredentials::new(100, 0, 0), &auth).unwrap();
+        assert_eq!(root_role, PeerRole::RootUid0);
         assert!(
             authorize_request(
                 root_role,
@@ -1141,18 +1305,10 @@ mod tests {
             .is_ok()
         );
 
-        // 2. AuraTrigger with matching UID + pinned cert gets TriggerOpenGuiOnly
-        let trigger_role = authorize_peer(
-            &sys,
-            PeerCredentials {
-                pid: 2222,
-                uid: 10123,
-                gid: 10123,
-            },
-            &auth,
-        )
-        .unwrap();
-        assert_eq!(trigger_role, PeerRole::TriggerOpenGuiOnly);
+        // 2. AuraTrigger with matching UID + pinned cert gets AuraTriggerOpenGuiOnly
+        let trigger_role =
+            authorize_peer(&sys, PeerCredentials::new(2222, 10123, 10123), &auth).unwrap();
+        assert_eq!(trigger_role, PeerRole::AuraTriggerOpenGuiOnly);
         assert!(authorize_request(trigger_role, &IpcRequest::OpenGui).is_ok());
 
         // Every privileged opcode must be denied with EACCES
@@ -1206,15 +1362,7 @@ mod tests {
             socket_name: AURAD_TRIGGER_ABSTRACT_NAME.into(),
         };
         assert!(matches!(
-            authorize_peer(
-                &sys,
-                PeerCredentials {
-                    pid: 2222,
-                    uid: 10123,
-                    gid: 10123
-                },
-                &wrong_auth
-            ),
+            authorize_peer(&sys, PeerCredentials::new(2222, 10123, 10123), &wrong_auth),
             Err(RootError::PermissionDenied(_))
         ));
 
@@ -1223,30 +1371,209 @@ mod tests {
         assert!(matches!(
             authorize_peer(
                 &sys,
-                PeerCredentials {
-                    pid: 2222,
-                    uid: 10123,
-                    gid: 10123
-                },
+                PeerCredentials::new(2222, 10123, 10123),
                 &unpinned_auth
             ),
             Err(RootError::PermissionDenied(_))
         ));
 
-        // 5. Foreign app UID and ADB shell UID (2000) rejected
+        // 5. Foreign app UID and ADB shell UID (2000) and unverified uid=1000 rejected
         for bad_uid in [10456u32, 2000u32, 1000u32] {
             assert!(matches!(
-                authorize_peer(
-                    &sys,
-                    PeerCredentials {
-                        pid: 3333,
-                        uid: bad_uid,
-                        gid: bad_uid
-                    },
-                    &auth
-                ),
+                authorize_peer(&sys, PeerCredentials::new(3333, bad_uid, bad_uid), &auth),
                 Err(RootError::PermissionDenied(_))
             ));
         }
+    }
+
+    #[test]
+    fn ipc_v1_and_v2_roundtrip_and_reject_unknown_version() {
+        let v1_env = IpcEnvelope::with_version(1, 7, IpcRequest::Ping);
+        let mut buf1 = Vec::new();
+        write_frame(&mut buf1, &v1_env).unwrap();
+        let dec1: IpcEnvelope<IpcRequest> = read_frame(&mut Cursor::new(&buf1)).unwrap();
+        assert_eq!(dec1.protocol_version, 1);
+
+        let v2_env = IpcEnvelope::new(8, IpcRequest::DiosHwProbeCapabilities);
+        assert_eq!(v2_env.protocol_version, 2);
+        let mut buf2 = Vec::new();
+        write_frame(&mut buf2, &v2_env).unwrap();
+        let dec2: IpcEnvelope<IpcRequest> = read_frame(&mut Cursor::new(&buf2)).unwrap();
+        assert_eq!(dec2.protocol_version, 2);
+        assert_eq!(dec2.payload, IpcRequest::DiosHwProbeCapabilities);
+
+        let bad_ver = br#"{"protocol_version":3,"request_id":1,"payload":{"op":"ping"}}"#;
+        let mut bad_buf = Vec::new();
+        bad_buf.extend_from_slice(&(bad_ver.len() as u32).to_be_bytes());
+        bad_buf.extend_from_slice(bad_ver);
+        assert!(read_frame::<_, IpcRequest>(&mut Cursor::new(&bad_buf)).is_err());
+    }
+
+    #[test]
+    fn dios_role_matrix_enforces_peersec_and_strict_opcodes() {
+        let sys = MockSys::new().with_file(
+            "/data/system/packages.list",
+            "org.dios.bridge 1000 0 /data/user_de/0/org.dios.bridge platform\n\
+             org.dios.shell 10001 0 /data/user_de/0/org.dios.shell platform\n\
+             com.evil.untrusted 10200 0 /data/user/0/com.evil.untrusted default\n",
+        );
+        let auth = TriggerAuthConfig::default();
+
+        // DIOSBridge via u:r:dios_bridge:s0 and via priv_app + org.dios.bridge package
+        let bridge_role = authorize_peer(
+            &sys,
+            PeerCredentials::new(400, 1000, 1000).with_selinux_context("u:r:dios_bridge:s0:c1,c2"),
+            &auth,
+        )
+        .unwrap();
+        assert_eq!(bridge_role, PeerRole::DiosBridgeSystem);
+
+        let bridge_priv = authorize_peer(
+            &sys,
+            PeerCredentials::new(401, 1000, 1000).with_selinux_context("u:r:priv_app:s0"),
+            &auth,
+        )
+        .unwrap();
+        assert_eq!(bridge_priv, PeerRole::DiosBridgeSystem);
+
+        // DIOSShell via u:r:dios_shell:s0
+        let shell_role = authorize_peer(
+            &sys,
+            PeerCredentials::new(402, 10001, 10001).with_selinux_context("u:r:dios_shell:s0"),
+            &auth,
+        )
+        .unwrap();
+        assert_eq!(shell_role, PeerRole::DiosShellReadOnly);
+
+        // untrusted_app is strictly denied even if uid=1000 claimed
+        assert!(
+            authorize_peer(
+                &sys,
+                PeerCredentials::new(403, 10200, 10200)
+                    .with_selinux_context("u:r:untrusted_app:s0"),
+                &auth,
+            )
+            .is_err()
+        );
+
+        // Allowed DIOSBridge opcodes
+        for allowed in [
+            IpcRequest::Ping,
+            IpcRequest::GetTelemetry,
+            IpcRequest::SentinelStatus,
+            IpcRequest::CheckSelfUpdate { channel: None },
+            IpcRequest::DiosHwProbeCapabilities,
+            IpcRequest::DiosHwSetPowerPolicy {
+                bypass_charging: Some(true),
+                charge_limit_pct: Some(80),
+                slow_charge: None,
+                thermal_profile: None,
+            },
+            IpcRequest::DiosHwSetDisplayPolicy {
+                min_hz: Some(10),
+                max_hz: Some(120),
+                dc_dimming: Some(true),
+                hdr_mode: None,
+                color_profile: None,
+                kelvin: None,
+                extra_dim: None,
+            },
+            IpcRequest::DiosHwSetTouchFeature {
+                feature: "dt2w".into(),
+                enabled: true,
+            },
+            IpcRequest::DiosHwSetLedPulse {
+                enabled: true,
+                strength_pct: Some(3),
+            },
+            IpcRequest::DiosHwSetDeviceMode {
+                mode: "Normal".into(),
+            },
+            IpcRequest::DiosThemeSyncAccent {
+                accent_hex: "#0F62FE".into(),
+                theme_id: "g100".into(),
+                locale: "de".into(),
+            },
+            IpcRequest::DiosRecoveryRequestHandoff {
+                action: "reboot_recovery".into(),
+                payload_toml: String::new(),
+            },
+        ] {
+            assert!(
+                authorize_opcode(PeerRole::DiosBridgeSystem, &allowed).is_ok(),
+                "expected DiosBridgeSystem allowed for {allowed:?}"
+            );
+        }
+
+        // Forbidden DIOSBridge opcodes (RootGrant, DirectFlash, SeamlessExec, etc.)
+        for forbidden in [
+            IpcRequest::OpenGui,
+            IpcRequest::UapiStatus,
+            IpcRequest::RevokeAppGrant { uid: 10200 },
+            IpcRequest::UninstallAura,
+            IpcRequest::VaultDryRunRestore,
+            IpcRequest::PatchBootImage {
+                method: RootFamily::Magisk,
+                variant: RootVariant::MagiskOfficial,
+                input_image: None,
+                target_slot: None,
+                superkey: None,
+                kpm_paths: vec![],
+                allow_ors_handover: false,
+            },
+            IpcRequest::InstallModuleZip {
+                zip_path: "/sdcard/m.zip".into(),
+                expected_sha256: None,
+                ed25519_pubkey: None,
+                ed25519_sig: None,
+                selected_props: vec![],
+                selected_dirs: vec![],
+            },
+            IpcRequest::TermKill {
+                session_id: "s1".into(),
+            },
+            IpcRequest::FsDelete {
+                uri: "/data/x".into(),
+            },
+            IpcRequest::LinuxStopInstance {
+                profile_id: "debian".into(),
+            },
+        ] {
+            assert!(
+                authorize_opcode(PeerRole::DiosBridgeSystem, &forbidden).is_err(),
+                "expected DiosBridgeSystem EACCES for {forbidden:?}"
+            );
+        }
+
+        // DIOSShellReadOnly matrix
+        for allowed in [
+            IpcRequest::Ping,
+            IpcRequest::GetTelemetry,
+            IpcRequest::DiosHwProbeCapabilities,
+            IpcRequest::OpenGui,
+        ] {
+            assert!(authorize_opcode(PeerRole::DiosShellReadOnly, &allowed).is_ok());
+        }
+        for forbidden in [
+            IpcRequest::DiosThemeSyncAccent {
+                accent_hex: "#0F62FE".into(),
+                theme_id: "g100".into(),
+                locale: "en".into(),
+            },
+            IpcRequest::DiosHwSetPowerPolicy {
+                bypass_charging: Some(true),
+                charge_limit_pct: None,
+                slow_charge: None,
+                thermal_profile: None,
+            },
+            IpcRequest::UapiStatus,
+            IpcRequest::UninstallAura,
+        ] {
+            assert!(authorize_opcode(PeerRole::DiosShellReadOnly, &forbidden).is_err());
+        }
+
+        // Denied role refuses everything
+        assert!(authorize_opcode(PeerRole::Denied, &IpcRequest::Ping).is_err());
+        assert!(authorize_opcode(PeerRole::Denied, &IpcRequest::OpenGui).is_err());
     }
 }

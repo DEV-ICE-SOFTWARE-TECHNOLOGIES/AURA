@@ -769,17 +769,17 @@ HOST_AURA=/data/adb/modules/aura/system/bin/aura
 if [ -x "$HOST_AURA" ]; then
   exec "$HOST_AURA" run --kiosk-install "$ZIPFILE"
 fi
-LITE="$MODPATH/aura-installer-lite"
-if [ -x "$LITE" ]; then
-  exec "$LITE" run --kiosk-install "$ZIPFILE"
+INST_BIN="$MODPATH/aura-installer"
+if [ -x "$INST_BIN" ]; then
+  exec "$INST_BIN" run --kiosk-install "$ZIPFILE"
 fi
-echo "Install AURA runtime or use the standalone-lite ZIP."
+echo "Install AURA runtime or use the standalone ZIP."
 exit 1
 `;
 
-    async function tryFetchLiteRuntime() {
+    async function tryFetchInstallerRuntime() {
       try {
-        const r = await fetch("releases/aura-installer-lite-arm64");
+        const r = await fetch("releases/aura-installer-arm64");
         if (!r.ok) return null;
         return new Uint8Array(await r.arrayBuffer());
       } catch {
@@ -799,10 +799,10 @@ exit 1
         if (state.catalogRaw) entries.push({ name: "catalog.toml", data: state.catalogRaw, mode: 0o644 });
         if (state.catalogSig) entries.push({ name: "catalog.toml.sig", data: state.catalogSig + "\n", mode: 0o644 });
 
-        const lite = await tryFetchLiteRuntime();
-        if (lite) {
-          entries.push({ name: "aura-installer-lite", data: lite, mode: 0o755 });
-          log(`Embedded aura-installer-lite (${(lite.length / (1024 * 1024)).toFixed(2)} MB).`);
+        const installerBin = await tryFetchInstallerRuntime();
+        if (installerBin) {
+          entries.push({ name: "aura-installer", data: installerBin, mode: 0o755 });
+          log(`Embedded aura-installer (${(installerBin.length / (1024 * 1024)).toFixed(2)} MB).`);
         }
 
         if (mode === "offline") {

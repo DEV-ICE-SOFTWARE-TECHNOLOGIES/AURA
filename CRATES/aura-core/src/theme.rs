@@ -320,6 +320,16 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Applies a custom accent override (e.g. from DIOS `/metadata/aura/theme.toml`).
+    pub fn with_accent(mut self, accent: Rgba) -> Self {
+        let darken = |c: u8| -> u8 { ((c as f32) * 0.80).round().clamp(0.0, 255.0) as u8 };
+        self.interactive = accent;
+        self.interactive_hover = Rgba::rgb(darken(accent.r), darken(accent.g), darken(accent.b));
+        self.link_primary = accent;
+        self.support_info = accent;
+        self
+    }
+
     /// Smoothly interpolate every IBM Carbon semantic token between two palettes.
     pub fn lerp(from: Self, to: Self, t: f32) -> Self {
         if t <= 0.0 {

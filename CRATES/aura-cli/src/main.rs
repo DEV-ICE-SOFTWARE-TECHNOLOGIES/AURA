@@ -3,36 +3,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod avb_cmd;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod daemon;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
+mod daemon_dios;
+#[cfg(feature = "recovery")]
 mod daemon_su_prompt;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod daemon_su_tune;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod daemon_suite;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod dev_watch;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod ipc_client;
 mod kiosk_runner;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod oem_unlock_guard;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod recovery_cmd;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod setup_cmd;
 mod su_shim;
 #[cfg(feature = "full")]
 mod tune_cmd;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod uapi_cmd;
 
-#[cfg(not(feature = "recovery-lite"))]
+#[cfg(not(feature = "recovery"))]
 use aura_core::AuraApp;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use aura_core::{AuraApp, ExecutionContext, RootFamily, RootVariant, SettingValue};
 use aura_core::{NavTab, ThemeId, WizardManifest};
 use aura_pkg::{
@@ -41,22 +43,22 @@ use aura_pkg::{
 };
 use aura_platform::headless::save_pixmap_png;
 use aura_platform::telemetry::collect_telemetry;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use aura_su::{
     AURA_MODULE_DIR, AURAD_SOCKET_PATH, BootPatchArtifacts, BootPatchRequest, IpcResponse, RealSys,
     TakeoverConfig, TriggerAuthConfig, boot_guard, detect_legacy_managers, inspect_boot_target,
     modules, patch_boot_image, probe_backend, run_self_test, run_takeover,
 };
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use crate::daemon::{LiveDaemonControl, current_euid, now_epoch_s};
-#[cfg(not(feature = "recovery-lite"))]
+#[cfg(not(feature = "recovery"))]
 fn now_epoch_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use crate::ipc_client::IpcClient;
 
 fn print_usage() {
@@ -71,7 +73,7 @@ fn print_usage() {
          aura run [--theme g100|g90|g10|white] [--rot 0|90|180|270] [--backend auto|android|recovery] [--bridge-dex <path>] [--kiosk-install <pkg.zip>] [--setup-wizard] [--zip <setup.zip>]\n  \
          aura render [--manifest <file>] --out <out.png> [--width 1440] [--height 3120] [--theme g100] [--tab overview|root|modules|installer|terminal|linux|files|desk|slots|recovery|security|system] [--kiosk] [--setup-wizard] [--offline-bundle] [--step preflight|configure|review|execute|options|install] [--files-subtab worlds|backup] [--mode desk-instrument] [--scale 1.0] [--session-profile permanent|temp-root-locked-bl] [--temp-root-locked-bl]\n  \
          aura screenshot [--out <file.png>] [--width 1440] [--height 3120] [--theme g100] [--tab overview]\n  \
-         aura pack <template_or_module_dir> --out <package.zip> [--profile standard|thin|standalone-lite] [--lite-bin <path>] [--ci] [--lint-only] [--sign-key-hex <hex>] [--json]\n  \
+         aura pack <template_or_module_dir> --out <package.zip> [--profile standard|thin|standalone] [--installer-bin <path>] [--ci] [--lint-only] [--sign-key-hex <hex>] [--json]\n  \
          aura registry validate [--json-file REGISTRY/registry.json] [--tsv-file REGISTRY/registry.tsv]\n  \
          aura inspect <manifest.json|manifest.toml|package.zip>\n  \
          aura verify <file> [--sha256 <hex>] [--pubkey <hex> --sig <hex>]\n  \
@@ -148,7 +150,7 @@ fn parse_tab(s: &str) -> Result<NavTab, String> {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "recovery-lite"))]
+#[cfg(all(target_os = "linux", feature = "recovery"))]
 mod live_linux {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -530,6 +532,14 @@ mod live_linux {
         app.sidenav.key_nav_active = input.key_nav_active();
         app.theme = theme;
         app.theme_from = theme.palette();
+        if is_recovery
+            && theme_override.is_none()
+            && let Some(dios_theme) =
+                aura_recovery::load_recovery_theme(Path::new(aura_core::DIOS_THEME_TOML_PATH))
+        {
+            app.apply_dios_theme(&dios_theme);
+        }
+        let theme = app.theme;
         app.rotation = rotation;
         app.set_volume_state(vol_cur, vol_max);
         if setup_wizard_mode {
@@ -3117,7 +3127,7 @@ mod live_linux {
     }
 }
 
-#[cfg(all(not(target_os = "linux"), feature = "recovery-lite"))]
+#[cfg(all(not(target_os = "linux"), feature = "recovery"))]
 mod live_linux {
     pub fn run(_args: &[String]) -> Result<(), String> {
         Err(
@@ -3127,7 +3137,7 @@ mod live_linux {
     }
 }
 
-#[cfg(not(feature = "recovery-lite"))]
+#[cfg(not(feature = "recovery"))]
 mod live_linux {
     pub fn run(args: &[String]) -> Result<(), String> {
         crate::kiosk_runner::run_kiosk(args)
@@ -3607,7 +3617,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let mut json_out = false;
     let mut sign_key_hex: Option<String> = None;
     let mut profile = PackProfile::Standard;
-    let mut lite_bin_path: Option<PathBuf> = None;
+    let mut installer_bin_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -3636,17 +3646,17 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
                 ci_mode = true;
                 let raw = args
                     .get(i)
-                    .ok_or("--profile requires standard|thin|standalone-lite")?;
+                    .ok_or("--profile requires standard|thin|standalone")?;
                 profile = PackProfile::from_slug(raw).ok_or_else(|| {
-                    format!("unknown --profile '{raw}' (use standard|thin|standalone-lite)")
+                    format!("unknown --profile '{raw}' (use standard|thin|standalone)")
                 })?;
             }
-            "--lite-bin" => {
+            "--installer-bin" => {
                 i += 1;
                 ci_mode = true;
-                lite_bin_path = Some(PathBuf::from(
+                installer_bin_path = Some(PathBuf::from(
                     args.get(i)
-                        .ok_or("--lite-bin requires a binary file path")?,
+                        .ok_or("--installer-bin requires a binary file path")?,
                 ));
             }
             other => return Err(format!("unknown option '{other}'")),
@@ -3675,7 +3685,7 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
                 lint_only,
                 ed25519_secret_hex: sign_key_hex,
                 profile,
-                lite_bin_path,
+                installer_bin_path,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -3833,7 +3843,7 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 mod suite_cmds {
     use super::*;
 
@@ -4726,7 +4736,7 @@ mod suite_cmds {
 
     #[cfg(not(feature = "full"))]
     pub(crate) fn cmd_webui(_args: &[String]) -> Result<(), String> {
-        Err("webui is disabled in recovery-lite builds; use the full aura binary".into())
+        Err("webui is disabled in recovery builds; use the full aura binary".into())
     }
 
     #[cfg(feature = "full")]
@@ -5210,7 +5220,7 @@ mod suite_cmds {
     #[cfg(not(feature = "full"))]
     pub(crate) fn cmd_linux(_args: &[String]) -> Result<(), String> {
         Err(
-            "linux container manager is disabled in recovery-lite builds; use the full aura binary"
+            "linux container manager is disabled in recovery builds; use the full aura binary"
                 .into(),
         )
     }
@@ -6283,10 +6293,10 @@ mod suite_cmds {
     }
 }
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use suite_cmds::*;
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 fn main() -> ExitCode {
     if let Some(code) = su_shim::maybe_exec_su_shim() {
         return code;
@@ -6318,13 +6328,13 @@ fn main() -> ExitCode {
         "takeover" => cmd_takeover(&args[1..]),
         "root" => cmd_root(&args[1..]),
         "avb" => {
-            #[cfg(feature = "recovery-lite")]
+            #[cfg(feature = "recovery")]
             {
                 avb_cmd::cmd_avb(&args[1..])
             }
-            #[cfg(not(feature = "recovery-lite"))]
+            #[cfg(not(feature = "recovery"))]
             {
-                Err("`aura avb` requires the recovery-lite or full build profile".into())
+                Err("`aura avb` requires the recovery or full build profile".into())
             }
         }
         "su" => match args.get(1).map(String::as_str) {
@@ -6388,7 +6398,7 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(feature = "recovery-lite"))]
+#[cfg(not(feature = "recovery"))]
 fn main() -> ExitCode {
     if let Some(code) = su_shim::maybe_exec_su_shim() {
         return code;
@@ -6412,7 +6422,7 @@ fn main() -> ExitCode {
         "inspect" => cmd_inspect(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "version" | "--version" | "-V" => {
-            println!("aura-installer-lite {}", env!("CARGO_PKG_VERSION"));
+            println!("aura-installer {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "help" | "--help" | "-h" => {
@@ -6420,7 +6430,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         other => Err(format!(
-            "subcommand '{other}' is disabled in aura-installer-lite builds; use the full aura binary"
+            "subcommand '{other}' is disabled in aura-installer builds; use the full aura binary"
         )),
     };
     match res {

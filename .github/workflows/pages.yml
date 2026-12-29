@@ -59,8 +59,8 @@ jobs:
           cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-arm64
           grep -a -q "Ldev/ice/aura/AuraBridge;" _site/releases/aura-arm64 || (echo "ERROR: AuraBridge DEX missing from _site/releases/aura-arm64!" && exit 1)
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
-            cargo build --release -p aura-cli --no-default-features --features installer-lite --target aarch64-unknown-linux-musl
-          cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-installer-lite-arm64
+            cargo build --release -p aura-cli --no-default-features --features installer --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/aura _site/releases/aura-installer-arm64
           python3 - << 'PY'
           import zipfile
           from pathlib import Path

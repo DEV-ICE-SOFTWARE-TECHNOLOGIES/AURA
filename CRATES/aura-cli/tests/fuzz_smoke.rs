@@ -1,4 +1,4 @@
-#![cfg(feature = "recovery-lite")]
+#![cfg(feature = "recovery")]
 //! Stable-Rust deterministic smoke-fuzz suite mirroring all 6 `FUZZ/fuzz_targets/*.rs` harnesses.
 //! Runs on every `cargo test --workspace` to guarantee zero panics on corrupted/malformed inputs.
 

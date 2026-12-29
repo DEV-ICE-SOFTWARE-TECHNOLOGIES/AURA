@@ -679,7 +679,7 @@ pub fn download_verified_chunk(
         }
         let mut resp = match agent
             .get(url)
-            .header("User-Agent", "AURA-Installer-Lite/0.1 (Pure-Rust; rustls)")
+            .header("User-Agent", "AURA-Installer/0.1 (Pure-Rust; rustls)")
             .call()
         {
             Ok(r) => r,

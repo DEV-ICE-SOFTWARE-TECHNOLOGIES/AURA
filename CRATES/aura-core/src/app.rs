@@ -515,6 +515,8 @@ pub struct AuraApp {
     pub theme: ThemeId,
     pub theme_from: Palette,
     pub theme_morph: Tween,
+    /// Optional accent override loaded from `/metadata/aura/theme.toml` (defaults to `None`).
+    pub accent_override: Option<crate::theme::Rgba>,
     pub language: Language,
     pub rotation: Rotation,
     pub ui_scale: f32,
@@ -743,6 +745,7 @@ impl AuraApp {
             theme,
             theme_from: theme.palette(),
             theme_morph: Tween::settled(1.0),
+            accent_override: None,
             language: Language::En,
             rotation: Rotation::Deg0,
             ui_scale: 1.0,
@@ -1114,8 +1117,29 @@ impl AuraApp {
 
     /// Current effective palette (smoothly interpolated during IBM theme morphs).
     pub fn active_palette(&self) -> Palette {
-        let target = self.theme.palette();
+        let target = match self.accent_override {
+            Some(accent) => self.theme.palette().with_accent(accent),
+            None => self.theme.palette(),
+        };
         Palette::lerp(self.theme_from, target, self.theme_morph.value())
+    }
+
+    /// Applies a validated DIOS theme sync configuration (silent fallback on invalid fields).
+    pub fn apply_dios_theme(&mut self, cfg: &crate::dios_ipc::DiosThemeConfig) {
+        if let Some(theme) = cfg.resolved_theme() {
+            self.theme = theme;
+        }
+        if let Some(accent) = crate::dios_ipc::DiosThemeConfig::parse_hex_rgba(&cfg.accent_hex) {
+            self.accent_override = Some(accent);
+        }
+        if let Some(lang) = cfg.resolved_language() {
+            self.language = lang;
+        }
+        self.theme_from = match self.accent_override {
+            Some(accent) => self.theme.palette().with_accent(accent),
+            None => self.theme.palette(),
+        };
+        self.theme_morph = Tween::settled(1.0);
     }
 
     pub fn set_theme_animated(&mut self, next: ThemeId) {

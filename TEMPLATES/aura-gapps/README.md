@@ -1,6 +1,6 @@
 # AURA GApps Zero-Blob Recipes
 
-Declarative recipe blueprints for the **AURA GApps Kiosk-Installer** (`aura-installer-lite`, Schema v2 `ui_mode = "installer-only"`).
+Declarative recipe blueprints for the **AURA GApps Kiosk-Installer** (`aura-installer`, Schema v2 `ui_mode = "installer-only"`).
 
 - **Zero-Blob Guarantee:** This directory contains **no** proprietary `.apk`, `.jar`, `.so`, or keybox files.
 - **Anti-Bootloop Gates (`CRATES/aura-pkg/src/gapps_gates.rs`):**

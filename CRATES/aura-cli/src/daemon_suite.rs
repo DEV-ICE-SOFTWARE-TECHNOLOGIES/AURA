@@ -5,31 +5,31 @@
 //! - Sentinel & Ghost (`sentinel_hw`, `ghost_probe`), Slots/Super/DNA, Blackbox, ITTK Automation,
 //!   Recovery Tools & AURA Vault pre-lock checks.
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use std::collections::BTreeMap;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use std::path::Path;
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use std::sync::Mutex;
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use aura_core::{
     FileEntryUi, FilePreviewUi, SecurityHwUiState, SlotsStorageUiState, TermRowUi, TermSpanUi,
 };
 #[cfg(feature = "full")]
 use aura_core::{LinuxProbeRowUi, LinuxProfileUi};
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 use aura_su::{IpcRequest, IpcResponse};
 
 /// Persistent PTY session slot keeping VT100 grid state alive across UI reconnects.
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 struct ManagedPtySlot {
     grid: aura_term::TerminalGrid,
     profile: aura_term::PrivilegeProfile,
 }
 
 /// Shared suite subsystem state stored inside `DaemonState`.
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 #[derive(Default)]
 pub struct SuiteDaemonState {
     #[cfg(target_os = "linux")]
@@ -43,7 +43,7 @@ pub struct SuiteDaemonState {
     automations_cache: Mutex<Vec<String>>,
 }
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 impl SuiteDaemonState {
     pub fn handle_suite_request(&self, req: IpcRequest) -> Option<IpcResponse> {
         match req {
@@ -1530,7 +1530,7 @@ impl SuiteDaemonState {
 
 /// Reads `ro.boot.vbmeta.<part>.digest` for every `HashDescriptor` embedded in `vbmeta_bytes`
 /// without doing any partition block I/O.
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 pub(crate) fn probe_boot_vbmeta_digests(vbmeta_bytes: &[u8]) -> Vec<(String, String)> {
     let Ok(parsed) = aura_avb::parse_vbmeta(vbmeta_bytes) else {
         return Vec::new();
@@ -1553,7 +1553,7 @@ pub(crate) fn probe_boot_vbmeta_digests(vbmeta_bytes: &[u8]) -> Vec<(String, Str
 /// Probes whether OEM Unlocking is enabled on Android 10–17:
 /// checks `getprop sys.oem_unlock_allowed` first, then falls back to
 /// `dumpsys persistent_data_block` (authoritative on Pixel Android 17).
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 pub(crate) fn probe_oem_unlock_allowed() -> bool {
     if std::process::Command::new("getprop")
         .arg("sys.oem_unlock_allowed")
@@ -1571,7 +1571,7 @@ pub(crate) fn probe_oem_unlock_allowed() -> bool {
 }
 
 /// Resolves the on-device `aura_su.ko` path preferring KMI-versioned assets.
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 pub(crate) fn resolve_aura_su_lkm_path(kmi: &str) -> Option<std::path::PathBuf> {
     let candidates = [
         format!("/data/adb/aura/assets/{kmi}_aura_su.ko"),
@@ -1586,7 +1586,7 @@ pub(crate) fn resolve_aura_su_lkm_path(kmi: &str) -> Option<std::path::PathBuf> 
 
 /// Reuses the existing `/data/adb/aura/su.pub` Ed25519 key during unlocked dry-run
 /// reboots so `aurad` remains authenticated immediately; falls back to `"cold_bootstrap"`.
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 pub(crate) fn resolve_existing_su_pubkey_hex() -> String {
     if let Ok(raw) = std::fs::read("/data/adb/aura/su.pub") {
         if raw.len() == 32 {
@@ -1602,7 +1602,7 @@ pub(crate) fn resolve_existing_su_pubkey_hex() -> String {
     "cold_bootstrap".to_string()
 }
 
-#[cfg(all(feature = "recovery-lite", target_os = "linux"))]
+#[cfg(all(feature = "recovery", target_os = "linux"))]
 fn snapshot_grid_rows(grid: &aura_term::TerminalGrid) -> Vec<TermRowUi> {
     let mut rows = Vec::new();
     let default_fg = [244u8, 244, 244];
@@ -1662,7 +1662,7 @@ fn snapshot_grid_rows(grid: &aura_term::TerminalGrid) -> Vec<TermRowUi> {
     rows
 }
 
-#[cfg(feature = "recovery-lite")]
+#[cfg(feature = "recovery")]
 fn generate_ephemeral_hex_token() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
@@ -1673,7 +1673,7 @@ fn generate_ephemeral_hex_token() -> String {
     format!("{nanos:032x}{pid:08x}")
 }
 
-#[cfg(all(test, feature = "recovery-lite"))]
+#[cfg(all(test, feature = "recovery"))]
 mod tests {
     use super::*;
 

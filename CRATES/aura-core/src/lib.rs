@@ -11,6 +11,7 @@ pub mod cloud_backup;
 pub mod command_palette;
 pub mod damage;
 pub mod desk_instrument;
+pub mod dios_ipc;
 pub mod display_list;
 pub mod dna;
 pub mod files_ui;
@@ -80,6 +81,10 @@ pub use desk_instrument::{
     DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_RING_CAPACITY, DeskInstrumentState, DeskLayout, DeskSample,
     DeskTriggerMode, ScreensaverStyle, TelemetryRingBuffer, compute_night_dim_factor,
     compute_pixel_shift, compute_watt_scale_max, format_net_rate, format_watt_status,
+};
+pub use dios_ipc::{
+    DIOS_THEME_TOML_PATH, DiosAuthError, DiosDisplayPolicy, DiosHwCapabilities, DiosPowerPolicy,
+    DiosRecoveryHandoffRequest, DiosThemeConfig,
 };
 pub use display_list::{DisplayList, TerminalGridSpan, encode_terminal_grid_rows};
 pub use dna::{

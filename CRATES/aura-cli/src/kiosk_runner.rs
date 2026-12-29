@@ -1,4 +1,4 @@
-//! Focused Kiosk Installer runtime & live Linux storage prober (`installer-lite` & `--kiosk-install`).
+//! Focused Kiosk Installer runtime & live Linux storage prober (`installer` & `--kiosk-install`).
 
 use aura_core::{DeviceStorageState, WizardManifest};
 
@@ -145,8 +145,8 @@ fn dir_size_bytes(path: &std::path::Path) -> u64 {
     sum
 }
 
-/// Minimal pure-Rust Kiosk GUI launcher used by `aura-installer-lite` builds.
-#[cfg(all(target_os = "linux", not(feature = "recovery-lite")))]
+/// Minimal pure-Rust Kiosk GUI launcher used by `aura-installer` builds.
+#[cfg(all(target_os = "linux", not(feature = "recovery")))]
 pub fn run_kiosk(args: &[String]) -> Result<(), String> {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -390,7 +390,7 @@ pub fn run_kiosk(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(all(not(target_os = "linux"), not(feature = "recovery-lite")))]
+#[cfg(all(not(target_os = "linux"), not(feature = "recovery")))]
 pub fn run_kiosk(_args: &[String]) -> Result<(), String> {
     Err("`aura run` requires Linux/Android hardware (use `aura render` on desktop hosts)".into())
 }

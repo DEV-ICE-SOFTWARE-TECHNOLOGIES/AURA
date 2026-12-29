@@ -6,6 +6,7 @@ pub mod aera_audio;
 pub mod android_bridge;
 pub mod desk_daemon;
 pub mod device_quirks;
+pub mod dios_hw;
 pub mod doctor;
 pub mod ghost_probe;
 pub mod headless;

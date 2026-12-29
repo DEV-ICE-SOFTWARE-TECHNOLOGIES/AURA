@@ -528,7 +528,7 @@ impl RpcDispatcher for DirectDaemonRpcDispatcher {
         let Some(state) = self.daemon.upgrade() else {
             return IpcResponse::err("DAEMON_STOPPED", "aurad instance is shutting down", false);
         };
-        state.handle_request(&RealSys, PeerRole::RootFull, req)
+        state.handle_request(&RealSys, PeerRole::RootUid0, req)
     }
 }
 
@@ -571,9 +571,9 @@ pub struct DaemonState {
     uapi_key_path: Mutex<PathBuf>,
     #[cfg(feature = "full")]
     tune_state: Mutex<crate::daemon_su_tune::TuneDaemonState>,
-    #[cfg(feature = "recovery-lite")]
+    #[cfg(feature = "recovery")]
     suite_state: crate::daemon_suite::SuiteDaemonState,
-    #[cfg(feature = "recovery-lite")]
+    #[cfg(feature = "recovery")]
     prompt_state: Arc<crate::daemon_su_prompt::SuPromptDaemonState>,
     #[cfg(test)]
     uapi_binary_sha_override: Mutex<Option<[u8; 32]>>,
@@ -624,9 +624,9 @@ impl DaemonState {
             uapi_key_path: Mutex::new(PathBuf::from(aura_su::AURA_SU_KEY_PATH)),
             #[cfg(feature = "full")]
             tune_state: Mutex::new(crate::daemon_su_tune::TuneDaemonState::default()),
-            #[cfg(feature = "recovery-lite")]
+            #[cfg(feature = "recovery")]
             suite_state: crate::daemon_suite::SuiteDaemonState::default(),
-            #[cfg(feature = "recovery-lite")]
+            #[cfg(feature = "recovery")]
             prompt_state: Arc::new(crate::daemon_su_prompt::SuPromptDaemonState::default()),
             #[cfg(test)]
             uapi_binary_sha_override: Mutex::new(None),
@@ -711,8 +711,8 @@ impl DaemonState {
     fn webui_status_json(&self, _sys: &dyn SysEnv) -> serde_json::Value {
         serde_json::json!({
             "enabled": false,
-            "tier": "recovery-lite",
-            "message": "Localhost WebUI disabled in recovery-lite build",
+            "tier": "recovery",
+            "message": "Localhost WebUI disabled in recovery build",
         })
     }
 
@@ -755,7 +755,7 @@ impl DaemonState {
         } else {
             IpcResponse::err(
                 "FEATURE_DISABLED",
-                "Localhost WebUI is disabled in recovery-lite builds; use the full aura binary",
+                "Localhost WebUI is disabled in recovery builds; use the full aura binary",
                 false,
             )
         }
@@ -917,7 +917,7 @@ impl DaemonState {
         creds: PeerCredentials,
     ) -> Result<PeerRole, String> {
         let auth_cfg = self.current_auth_config();
-        match authorize_peer(sys, creds, &auth_cfg) {
+        match authorize_peer(sys, creds.clone(), &auth_cfg) {
             Ok(role) => Ok(role),
             Err(err) => {
                 eprintln!(
@@ -2086,9 +2086,8 @@ impl DaemonState {
                     Err(e) => map_uapi_ipc_err(e),
                 }
             }
-            other => self
-                .suite_state
-                .handle_suite_request(other)
+            other => crate::daemon_dios::handle_dios_request(sys, Path::new("/"), &other)
+                .or_else(|| self.suite_state.handle_suite_request(other))
                 .unwrap_or_else(|| {
                     IpcResponse::err("UNKNOWN_REQUEST", "unsupported IPC request", true)
                 }),
@@ -2315,7 +2314,7 @@ mod unix_server {
             }
         };
 
-        let Ok(role) = state.authenticate(sys, creds) else {
+        let Ok(role) = state.authenticate(sys, creds.clone()) else {
             // Immediate drop with zero bytes written for unauthorized peers
             return;
         };
@@ -2327,7 +2326,7 @@ mod unix_server {
                 u32::try_from(creds.pid).ok(),
                 env.payload,
             );
-            let out_env = IpcEnvelope::new(env.request_id, resp);
+            let out_env = IpcEnvelope::with_version(env.protocol_version, env.request_id, resp);
             let _ = write_frame(&mut stream, &out_env);
         }
     }
@@ -2798,6 +2797,45 @@ mod unix_server {
         }))
     }
 
+    #[cfg(target_os = "linux")]
+    fn spawn_android_init_socket_listener(
+        state: Arc<DaemonState>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        use std::io::ErrorKind;
+        use std::os::unix::io::FromRawFd;
+
+        let fd: i32 = std::env::var("ANDROID_SOCKET_aurad").ok()?.parse().ok()?;
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: `ANDROID_SOCKET_aurad` is an open listening stream socket fd inherited from Android `init`.
+        let listener = unsafe { UnixListener::from_raw_fd(fd) };
+        let _ = listener.set_nonblocking(true);
+        eprintln!(
+            "aurad listening on {} (init fd={fd})",
+            aura_su::AURAD_ANDROID_SOCKET_PATH
+        );
+        Some(std::thread::spawn(move || {
+            let sys = RealSys;
+            while !STOP_DAEMON.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => handle_client_stream(&state, &sys, stream),
+                    Err(err)
+                        if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => {
+                        if STOP_DAEMON.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            }
+        }))
+    }
+
     fn extract_peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, String> {
         #[cfg(target_os = "linux")]
         {
@@ -2822,20 +2860,44 @@ mod unix_server {
                     std::io::Error::last_os_error()
                 ));
             }
+            let mut sec_buf = [0u8; 256];
+            let mut sec_len = sec_buf.len() as libc::socklen_t;
+            let selinux_context = unsafe {
+                let src = libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERSEC,
+                    sec_buf.as_mut_ptr().cast(),
+                    &mut sec_len,
+                );
+                if src == 0 && sec_len > 0 {
+                    let n = (sec_len as usize).min(sec_buf.len());
+                    let slice = &sec_buf[..n];
+                    let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
+                    std::str::from_utf8(trimmed)
+                        .ok()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                } else {
+                    None
+                }
+            };
             Ok(PeerCredentials {
                 pid: ucred.pid,
                 uid: ucred.uid,
                 gid: ucred.gid,
+                selinux_context,
             })
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = stream;
-            Ok(PeerCredentials {
-                pid: std::process::id() as i32,
-                uid: unsafe { libc::geteuid() },
-                gid: unsafe { libc::getegid() },
-            })
+            Ok(PeerCredentials::new(
+                std::process::id() as i32,
+                unsafe { libc::geteuid() },
+                unsafe { libc::getegid() },
+            ))
         }
     }
 
@@ -3326,6 +3388,9 @@ mod unix_server {
                 active_trigger_socket = Some(state.current_auth_config().socket_name);
                 trigger_handles.push(handle);
             }
+            if let Some(handle) = spawn_android_init_socket_listener(Arc::clone(&state)) {
+                trigger_handles.push(handle);
+            }
         }
 
         println!(
@@ -3467,29 +3532,15 @@ mod tests {
         // Unauthorized UID rejected at authenticate()
         assert!(
             daemon
-                .authenticate(
-                    &sys,
-                    PeerCredentials {
-                        pid: 100,
-                        uid: 10444,
-                        gid: 10444,
-                    },
-                )
+                .authenticate(&sys, PeerCredentials::new(100, 10444, 10444),)
                 .is_err()
         );
 
         // Root peer succeeds with Ping + GetSettingsSchema
         let root_role = daemon
-            .authenticate(
-                &sys,
-                PeerCredentials {
-                    pid: 200,
-                    uid: 0,
-                    gid: 0,
-                },
-            )
+            .authenticate(&sys, PeerCredentials::new(200, 0, 0))
             .unwrap();
-        assert_eq!(root_role, PeerRole::RootFull);
+        assert_eq!(root_role, PeerRole::RootUid0);
         assert!(matches!(
             daemon.handle_request(&sys, root_role, IpcRequest::Ping),
             IpcResponse::Ok { .. }
@@ -3507,16 +3558,9 @@ mod tests {
 
         // AuraTrigger peer succeeds ONLY with OpenGui (and second immediate call is debounced)
         let trigger_role = daemon
-            .authenticate(
-                &sys,
-                PeerCredentials {
-                    pid: 300,
-                    uid: 10123,
-                    gid: 10123,
-                },
-            )
+            .authenticate(&sys, PeerCredentials::new(300, 10123, 10123))
             .unwrap();
-        assert_eq!(trigger_role, PeerRole::TriggerOpenGuiOnly);
+        assert_eq!(trigger_role, PeerRole::AuraTriggerOpenGuiOnly);
 
         let first = daemon.handle_request(&sys, trigger_role, IpcRequest::OpenGui);
         assert_eq!(
@@ -3602,7 +3646,7 @@ mod tests {
 
         let inspect = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::InspectBootTarget {
                 method: RootFamily::APatch,
                 slot: None,
@@ -3617,7 +3661,7 @@ mod tests {
 
         let rejected = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::PatchBootImage {
                 method: RootFamily::APatch,
                 variant: RootVariant::APatch,
@@ -3648,7 +3692,7 @@ mod tests {
         impl RpcDispatcher for MockDaemonDispatcher {
             fn dispatch(&self, req: IpcRequest) -> IpcResponse {
                 self.daemon
-                    .handle_request(self.sys.as_ref(), PeerRole::RootFull, req)
+                    .handle_request(self.sys.as_ref(), PeerRole::RootUid0, req)
             }
         }
 
@@ -3674,7 +3718,7 @@ mod tests {
         // Default OFF
         let st0 = daemon.handle_request(
             sys.as_ref(),
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::WebUiControl {
                 action: "status".into(),
                 port: None,
@@ -3688,7 +3732,7 @@ mod tests {
         // Start on ephemeral loopback port 0
         let started = daemon.handle_request(
             sys.as_ref(),
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::WebUiControl {
                 action: "start".into(),
                 port: Some(0),
@@ -3731,7 +3775,7 @@ mod tests {
         // Rotate token -> old token rejected, new token accepted
         let rot = daemon.handle_request(
             sys.as_ref(),
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::WebUiControl {
                 action: "rotate_token".into(),
                 port: None,
@@ -3750,7 +3794,7 @@ mod tests {
         // Stop WebUI
         let stopped = daemon.handle_request(
             sys.as_ref(),
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::WebUiControl {
                 action: "stop".into(),
                 port: None,
@@ -3773,7 +3817,7 @@ mod tests {
         );
         let rec_resp = rec_daemon.handle_request(
             sys.as_ref(),
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::WebUiControl {
                 action: "start".into(),
                 port: Some(0),
@@ -3816,7 +3860,7 @@ mod tests {
                 confirm_token_digest: None,
             },
         ] {
-            let denied = daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, req);
+            let denied = daemon.handle_request(&sys, PeerRole::AuraTriggerOpenGuiOnly, req);
             assert!(matches!(
                 denied,
                 IpcResponse::Err { ref code, .. } if code == "EACCES"
@@ -3826,7 +3870,7 @@ mod tests {
         // RootFull enables Strict Mode and checks audit log
         let strict_resp = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::SetStrictMode { enabled: true },
         );
         match strict_resp {
@@ -3843,7 +3887,7 @@ mod tests {
         }]);
         let ho_resp = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::PrepareSeamlessHandoff {
                 target_tier: aura_core::SeamlessTier::RamSoftRecovery,
                 checkpoint: aura_core::KineticCheckpoint {
@@ -3868,7 +3912,7 @@ mod tests {
         // Audit log contains both strict_mode_changed and handoff_created
         let audit = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::ReadAuditLog { limit: 10 },
         );
         match audit {
@@ -3910,7 +3954,7 @@ mod tests {
                 require_preserve_root: true,
             },
         ] {
-            let resp = daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, req);
+            let resp = daemon.handle_request(&sys, PeerRole::AuraTriggerOpenGuiOnly, req);
             assert!(
                 matches!(resp, IpcResponse::Err { ref code, .. } if code == "EACCES"),
                 "AuraTrigger must be denied with EACCES, got {resp:?}"
@@ -3918,7 +3962,7 @@ mod tests {
         }
 
         // uid == 0 (RootFull) is allowed to read session status
-        let ok = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::GetSessionStatus);
+        let ok = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::GetSessionStatus);
         match ok {
             IpcResponse::Ok { data } => {
                 assert_eq!(data["probe"]["session_mode"], "temporary_root_locked_bl");
@@ -3930,7 +3974,7 @@ mod tests {
         // uid == 0 with missing ksud and require_preserve_root=true MUST return SOFT_REBOOT_UNAVAILABLE
         let blocked = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TriggerSoftReboot {
                 reason: "sync".into(),
                 require_preserve_root: true,
@@ -3985,7 +4029,7 @@ mod tests {
 
         let blocked = daemon.handle_request_with_peer(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             Some(4242),
             IpcRequest::TriggerSoftReboot {
                 reason: "blocked_test".into(),
@@ -4014,7 +4058,7 @@ mod tests {
 
         let ok = daemon.handle_request_with_peer(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             Some(4242),
             IpcRequest::TriggerSoftReboot {
                 reason: "gui_soft_reboot".into(),
@@ -4063,7 +4107,7 @@ mod tests {
                 config: aura_su::StealthConfig::default(),
             },
         ] {
-            let denied = daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, req);
+            let denied = daemon.handle_request(&sys, PeerRole::AuraTriggerOpenGuiOnly, req);
             assert!(
                 matches!(denied, IpcResponse::Err { ref code, .. } if code == "EACCES"),
                 "expected EACCES for stub peer, got {denied:?}"
@@ -4083,13 +4127,13 @@ mod tests {
         daemon.set_uapi_transport(Box::new(mock), key_path, [0x55u8; 32]);
 
         // Unauthenticated status honestly reports connected=true, authenticated=false.
-        let status = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiStatus);
+        let status = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiStatus);
         assert!(matches!(status, IpcResponse::Ok { ref data } if data["connected"] == true));
 
         // ROLE_FULL_ROOT without hardware gate fails closed.
         let bad_grant = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::UapiGrantUid {
                 spec: aura_su::GrantSpec {
                     uid: 10300,
@@ -4108,7 +4152,7 @@ mod tests {
         // Confirmed grant succeeds and revokes cleanly.
         let ok_grant = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::UapiGrantUid {
                 spec: aura_su::GrantSpec {
                     uid: 10300,
@@ -4123,7 +4167,7 @@ mod tests {
         assert!(matches!(ok_grant, IpcResponse::Ok { .. }));
         let revoked = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::UapiRevokeUid { uid: 10300 },
         );
         assert!(matches!(revoked, IpcResponse::Ok { .. }));
@@ -4144,32 +4188,32 @@ mod tests {
         assert!(matches!(
             daemon.handle_request(
                 &sys,
-                PeerRole::RootFull,
+                PeerRole::RootUid0,
                 IpcRequest::UapiVfsRuleAdd { rule }
             ),
             IpcResponse::Ok { .. }
         ));
-        let committed = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiVfsCommit);
+        let committed = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiVfsCommit);
         assert!(matches!(committed, IpcResponse::Ok { ref data } if data["active_vfs_rules"] == 1));
-        let listed = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiVfsList);
+        let listed = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiVfsList);
         assert!(
             matches!(listed, IpcResponse::Ok { ref data } if data["staged_rules"].as_array().unwrap().len() == 1)
         );
         assert!(matches!(
             daemon.handle_request(
                 &sys,
-                PeerRole::RootFull,
+                PeerRole::RootUid0,
                 IpcRequest::UapiVfsRuleDel { rule_id: 1 }
             ),
             IpcResponse::Ok { .. }
         ));
-        let cleared = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiVfsCommit);
+        let cleared = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiVfsCommit);
         assert!(matches!(cleared, IpcResponse::Ok { ref data } if data["active_vfs_rules"] == 0));
 
         // FRP guard locked under AuraVault without hardware gate.
         let frp_blocked = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::UapiFrpGuardSet {
                 enabled: false,
                 hardware_gate_confirmed: false,
@@ -4180,7 +4224,7 @@ mod tests {
         );
         let frp_ok = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::UapiFrpGuardSet {
                 enabled: false,
                 hardware_gate_confirmed: true,
@@ -4197,14 +4241,14 @@ mod tests {
         assert!(matches!(
             daemon.handle_request(
                 &sys,
-                PeerRole::RootFull,
+                PeerRole::RootUid0,
                 IpcRequest::UapiStealthSet {
                     config: stealth_cfg.clone()
                 }
             ),
             IpcResponse::Ok { .. }
         ));
-        let got = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiStealthGet);
+        let got = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiStealthGet);
         assert!(matches!(got, IpcResponse::Ok { ref data } if data["hide_proc_modules"] == false));
 
         // Automatic FRP-Write-Guard activation under split AVB Yellow (cmdline locked=1 + bootconfig yellow).
@@ -4225,7 +4269,7 @@ mod tests {
         );
         let frp_state = daemon.ensure_aura_vault_frp_guard(&sys).unwrap().unwrap();
         assert!(frp_state.enabled);
-        let status_after = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::UapiStatus);
+        let status_after = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::UapiStatus);
         assert!(matches!(
             status_after,
             IpcResponse::Ok { ref data } if data["info"]["frp_guard_active"] == true
@@ -4239,14 +4283,14 @@ mod tests {
             IpcRequest::TuneSetAutoSwitch { enabled: true },
         ] {
             assert!(matches!(
-                daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, denied),
+                daemon.handle_request(&sys, PeerRole::AuraTriggerOpenGuiOnly, denied),
                 IpcResponse::Err { ref code, .. } if code == "EACCES"
             ));
         }
 
         let grant_denied = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::SetAppGrant {
                 spec: aura_su::GrantSpec {
                     uid: 10309,
@@ -4265,7 +4309,7 @@ mod tests {
 
         let grant_ok = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::SetAppGrant {
                 spec: aura_su::GrantSpec {
                     uid: 10309,
@@ -4281,12 +4325,12 @@ mod tests {
         assert!(matches!(grant_ok, IpcResponse::Ok { ref data } if data["granted"] == true));
         assert!(sys.exists(Path::new("/data/adb/aura/grants.toml")));
 
-        let apps = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::ListGrantApps);
+        let apps = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::ListGrantApps);
         assert!(matches!(apps, IpcResponse::Ok { ref data } if data["connected"] == true));
 
         let rev = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::RevokeAppGrant { uid: 10309 },
         );
         assert!(matches!(rev, IpcResponse::Ok { ref data } if data["revoked"] == true));
@@ -4313,12 +4357,12 @@ mod tests {
         );
         daemon.set_tune_config_path(cfg_path.clone());
 
-        let status = daemon.handle_request(&sys, PeerRole::RootFull, IpcRequest::TuneGetStatus);
+        let status = daemon.handle_request(&sys, PeerRole::RootUid0, IpcRequest::TuneGetStatus);
         assert!(matches!(status, IpcResponse::Ok { ref data } if data["live_probed"] == true));
 
         let apply = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TuneApplyProfile {
                 profile: "gaming".into(),
                 dry_run: true,
@@ -4328,7 +4372,7 @@ mod tests {
 
         let auto_on = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TuneSetAutoSwitch { enabled: true },
         );
         assert!(
@@ -4337,7 +4381,7 @@ mod tests {
 
         let set_app = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TuneSetAppProfile {
                 package_name: "com.miHoYo.GenshinImpact".into(),
                 profile: Some("gaming".into()),
@@ -4350,7 +4394,7 @@ mod tests {
 
         let bad_pkg = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TuneSetAppProfile {
                 package_name: "../evil".into(),
                 profile: Some("gaming".into()),
@@ -4360,7 +4404,7 @@ mod tests {
 
         let clear_app = daemon.handle_request(
             &sys,
-            PeerRole::RootFull,
+            PeerRole::RootUid0,
             IpcRequest::TuneSetAppProfile {
                 package_name: "com.miHoYo.GenshinImpact".into(),
                 profile: None,
@@ -4425,22 +4469,18 @@ mod tests {
         // Old package is rejected after hot-reload; updated package still fails without matching V2 cert.
         assert!(
             daemon
-                .authenticate(
-                    &sys,
-                    PeerCredentials {
-                        pid: 100,
-                        uid: 10401,
-                        gid: 10401,
-                    },
-                )
+                .authenticate(&sys, PeerCredentials::new(100, 10401, 10401),)
                 .is_err()
         );
         // TriggerOpenGuiOnly remains strictly locked to OpenGui.
-        let denied =
-            daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, IpcRequest::GetStatus);
+        let denied = daemon.handle_request(
+            &sys,
+            PeerRole::AuraTriggerOpenGuiOnly,
+            IpcRequest::GetStatus,
+        );
         assert!(matches!(denied, IpcResponse::Err { ref code, .. } if code == "EACCES"));
         let allowed =
-            daemon.handle_request(&sys, PeerRole::TriggerOpenGuiOnly, IpcRequest::OpenGui);
+            daemon.handle_request(&sys, PeerRole::AuraTriggerOpenGuiOnly, IpcRequest::OpenGui);
         assert!(matches!(allowed, IpcResponse::Ok { ref data } if data["launched"] == true));
     }
 

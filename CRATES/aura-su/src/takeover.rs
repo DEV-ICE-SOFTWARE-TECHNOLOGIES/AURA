@@ -368,15 +368,7 @@ fn check_gate_3_socket_auth(
     }
 
     // Policy invariant 1: unauthorized app UID must be rejected
-    let unauth = authorize_peer(
-        sys,
-        PeerCredentials {
-            pid: 99_999,
-            uid: 10_999,
-            gid: 10_999,
-        },
-        auth,
-    );
+    let unauth = authorize_peer(sys, PeerCredentials::new(99_999, 10_999, 10_999), auth);
     if unauth.is_ok() {
         return GateResult {
             gate: 3,
@@ -387,12 +379,12 @@ fn check_gate_3_socket_auth(
     }
 
     // Policy invariant 2: AuraTrigger role may ONLY call OpenGui
-    if authorize_request(PeerRole::TriggerOpenGuiOnly, &IpcRequest::OpenGui).is_err() {
+    if authorize_request(PeerRole::AuraTriggerOpenGuiOnly, &IpcRequest::OpenGui).is_err() {
         return GateResult {
             gate: 3,
             name: "socket_auth".into(),
             passed: false,
-            detail: "policy violation: TriggerOpenGuiOnly denied OpenGui".into(),
+            detail: "policy violation: AuraTriggerOpenGuiOnly denied OpenGui".into(),
         };
     }
     for forbidden in [
@@ -405,12 +397,12 @@ fn check_gate_3_socket_auth(
         },
         IpcRequest::ListModules,
     ] {
-        if authorize_request(PeerRole::TriggerOpenGuiOnly, &forbidden).is_ok() {
+        if authorize_request(PeerRole::AuraTriggerOpenGuiOnly, &forbidden).is_ok() {
             return GateResult {
                 gate: 3,
                 name: "socket_auth".into(),
                 passed: false,
-                detail: "policy violation: TriggerOpenGuiOnly allowed privileged opcode".into(),
+                detail: "policy violation: AuraTriggerOpenGuiOnly allowed privileged opcode".into(),
             };
         }
     }

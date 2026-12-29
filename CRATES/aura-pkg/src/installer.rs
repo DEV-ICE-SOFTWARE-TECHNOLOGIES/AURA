@@ -73,8 +73,8 @@ pub enum PackProfile {
     Standard,
     /// Ultra-small Host-Handoff ZIP delegating to installed Host-AURA (`/data/adb/modules/aura`).
     Thin,
-    /// Self-contained ZIP embedding `aura-installer-lite` with automatic Host-Handoff preference.
-    StandaloneLite,
+    /// Self-contained ZIP embedding `aura-installer` with automatic Host-Handoff preference.
+    Standalone,
 }
 
 impl PackProfile {
@@ -82,7 +82,7 @@ impl PackProfile {
         match s.trim().to_ascii_lowercase().as_str() {
             "standard" => Some(Self::Standard),
             "thin" => Some(Self::Thin),
-            "standalone-lite" | "standalone_lite" | "lite" => Some(Self::StandaloneLite),
+            "standalone" => Some(Self::Standalone),
             _ => None,
         }
     }
@@ -91,18 +91,18 @@ impl PackProfile {
 /// Generate a POSIX `customize.sh` implementing Host-Handoff (prefers Host-AURA if installed).
 pub fn generate_host_handoff_customize_sh(profile: PackProfile) -> String {
     let fallback = match profile {
-        PackProfile::StandaloneLite => {
-            r#"  LITE_SRC="$MODPATH/aura-bin/aura-installer-lite"
-  if [ ! -f "$LITE_SRC" ]; then
-    abort "! Neither Host-AURA nor embedded aura-installer-lite found."
+        PackProfile::Standalone => {
+            r#"  INST_SRC="$MODPATH/aura-bin/aura-installer"
+  if [ ! -f "$INST_SRC" ]; then
+    abort "! Neither Host-AURA nor embedded aura-installer found."
   fi
-  cp -f "$LITE_SRC" "$RUN_BIN"
+  cp -f "$INST_SRC" "$RUN_BIN"
   chmod 0755 "$RUN_BIN"
-  ui_print "- Launching embedded aura-installer-lite (Kiosk mode)..."
+  ui_print "- Launching embedded aura-installer (Kiosk mode)..."
 "#
         }
         PackProfile::Thin | PackProfile::Standard => {
-            r#"  abort "! Host-AURA (/data/adb/modules/aura/system/bin/aura) is required for thin packages. Install AURA or use the standalone-lite ZIP."
+            r#"  abort "! Host-AURA (/data/adb/modules/aura/system/bin/aura) is required for thin packages. Install AURA or use the standalone ZIP."
 "#
         }
     };
@@ -155,20 +155,20 @@ exit "$RC"
 /// implementing Host-Handoff Kiosk launch cleanly without touching `/dev/tmp`.
 pub fn generate_host_handoff_update_binary(profile: PackProfile) -> String {
     let fallback = match profile {
-        PackProfile::StandaloneLite => {
-            r#"  LITE_SRC="$TMPDIR/aura-bin/aura-installer-lite"
-  if [ ! -f "$LITE_SRC" ]; then
+        PackProfile::Standalone => {
+            r#"  INST_SRC="$TMPDIR/aura-bin/aura-installer"
+  if [ ! -f "$INST_SRC" ]; then
     rm -rf "$TMPDIR"
-    abort "Missing embedded aura-bin/aura-installer-lite."
+    abort "Missing embedded aura-bin/aura-installer."
   fi
-  chmod 0755 "$LITE_SRC"
-  RUN_BIN="$LITE_SRC"
-  ui_print "- Launching embedded aura-installer-lite (Kiosk mode)..."
+  chmod 0755 "$INST_SRC"
+  RUN_BIN="$INST_SRC"
+  ui_print "- Launching embedded aura-installer (Kiosk mode)..."
 "#
         }
         PackProfile::Thin | PackProfile::Standard => {
             r#"  rm -rf "$TMPDIR"
-  abort "Host-AURA not installed. Install AURA or flash the standalone-lite ZIP."
+  abort "Host-AURA not installed. Install AURA or flash the standalone ZIP."
 "#
         }
     };
@@ -247,10 +247,10 @@ pub struct PackCiOptions {
     pub lint_only: bool,
     /// Optional 32-byte hex-encoded Ed25519 private seed for signing the output ZIP.
     pub ed25519_secret_hex: Option<String>,
-    /// Packaging profile (`Standard`, `Thin`, `StandaloneLite`).
+    /// Packaging profile (`Standard`, `Thin`, `Standalone`).
     pub profile: PackProfile,
-    /// Optional path to `aura-installer-lite` binary to embed for `StandaloneLite`.
-    pub lite_bin_path: Option<std::path::PathBuf>,
+    /// Optional path to `aura-installer` binary to embed for `Standalone`.
+    pub installer_bin_path: Option<std::path::PathBuf>,
 }
 
 /// Structured output emitted by `pack_directory_ci` / `aura pack --ci`.
@@ -314,13 +314,14 @@ pub fn pack_directory_ci(
     let has_updater_script = files
         .iter()
         .any(|(r, _)| r == "META-INF/com/google/android/updater-script");
-    let embed_lite = opts.profile == PackProfile::StandaloneLite && opts.lite_bin_path.is_some();
+    let embed_installer =
+        opts.profile == PackProfile::Standalone && opts.installer_bin_path.is_some();
 
     let extra_handoff = if inject_handoff {
         usize::from(!has_customize)
             + usize::from(!has_update_bin)
             + usize::from(!has_updater_script)
-            + usize::from(embed_lite)
+            + usize::from(embed_installer)
     } else {
         0
     };
@@ -386,11 +387,11 @@ pub fn pack_directory_ci(
             writer.start_file("META-INF/com/google/android/updater-script", zip_opts)?;
             writer.write_all(b"#MAGISK\n")?;
         }
-        if let Some(lite_path) = &opts.lite_bin_path
-            && opts.profile == PackProfile::StandaloneLite
+        if let Some(installer_path) = &opts.installer_bin_path
+            && opts.profile == PackProfile::Standalone
         {
-            let bin_bytes = fs::read(lite_path)?;
-            writer.start_file("aura-bin/aura-installer-lite", exec_opts)?;
+            let bin_bytes = fs::read(installer_path)?;
+            writer.start_file("aura-bin/aura-installer", exec_opts)?;
             writer.write_all(&bin_bytes)?;
         }
     }
@@ -748,7 +749,7 @@ prop_override = "ro.config.media_vol_steps=100"
     }
 
     #[test]
-    fn pack_profile_thin_and_standalone_lite_inject_host_handoff() {
+    fn pack_profile_thin_and_standalone_inject_host_handoff() {
         let tmp = std::env::temp_dir().join(format!("aura_pack_handoff_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let src = tmp.join("pkg");
@@ -758,8 +759,8 @@ prop_override = "ro.config.media_vol_steps=100"
             include_str!("../../../TEMPLATES/aura-gapps/aura-manifest.toml"),
         )
         .unwrap();
-        let fake_lite = tmp.join("aura-installer-lite");
-        fs::write(&fake_lite, b"ELF_LITE_PLACEHOLDER").unwrap();
+        let fake_inst = tmp.join("aura-installer");
+        fs::write(&fake_inst, b"ELF_INSTALLER_PLACEHOLDER").unwrap();
 
         let thin_zip = tmp.join("thin.zip");
         let r_thin = pack_directory_ci(
@@ -783,22 +784,22 @@ prop_override = "ro.config.media_vol_steps=100"
         .unwrap();
         assert!(ub.contains("--kiosk-install"));
 
-        let lite_zip = tmp.join("lite.zip");
-        let r_lite = pack_directory_ci(
+        let standalone_zip = tmp.join("standalone.zip");
+        let r_inst = pack_directory_ci(
             &src,
-            &lite_zip,
+            &standalone_zip,
             &PackCiOptions {
-                profile: PackProfile::StandaloneLite,
-                lite_bin_path: Some(fake_lite),
+                profile: PackProfile::Standalone,
+                installer_bin_path: Some(fake_inst),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(r_lite.profile, PackProfile::StandaloneLite);
-        let pkg2 = PackageArchive::from_bytes(fs::read(&lite_zip).unwrap()).unwrap();
+        assert_eq!(r_inst.profile, PackProfile::Standalone);
+        let pkg2 = PackageArchive::from_bytes(fs::read(&standalone_zip).unwrap()).unwrap();
         assert_eq!(
-            pkg2.read_entry("aura-bin/aura-installer-lite").unwrap(),
-            b"ELF_LITE_PLACEHOLDER"
+            pkg2.read_entry("aura-bin/aura-installer").unwrap(),
+            b"ELF_INSTALLER_PLACEHOLDER"
         );
         let _ = fs::remove_dir_all(&tmp);
     }

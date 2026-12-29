@@ -645,17 +645,7 @@ fn check_runtime_gate_3_socket_auth(
     }
 
     // Policy invariant 1: unauthorized app UID must be rejected
-    if authorize_peer(
-        sys,
-        PeerCredentials {
-            pid: 99_999,
-            uid: 10_999,
-            gid: 10_999,
-        },
-        auth,
-    )
-    .is_ok()
-    {
+    if authorize_peer(sys, PeerCredentials::new(99_999, 10_999, 10_999), auth).is_ok() {
         return GateResult {
             gate: 3,
             name: "socket_auth".into(),
@@ -665,10 +655,10 @@ fn check_runtime_gate_3_socket_auth(
     }
 
     // Policy invariant 2: Trigger role may ONLY call OpenGui
-    if authorize_request(PeerRole::TriggerOpenGuiOnly, &IpcRequest::OpenGui).is_err()
-        || authorize_request(PeerRole::TriggerOpenGuiOnly, &IpcRequest::UninstallAura).is_ok()
+    if authorize_request(PeerRole::AuraTriggerOpenGuiOnly, &IpcRequest::OpenGui).is_err()
+        || authorize_request(PeerRole::AuraTriggerOpenGuiOnly, &IpcRequest::UninstallAura).is_ok()
         || authorize_request(
-            PeerRole::TriggerOpenGuiOnly,
+            PeerRole::AuraTriggerOpenGuiOnly,
             &IpcRequest::ReRandomizeTrigger { label: None },
         )
         .is_ok()

@@ -94,10 +94,11 @@ pub use cold_bootstrap::{
 pub use error::{RootError, RootResult};
 #[cfg(feature = "full")]
 pub use ipc::{
-    AURA_TRIGGER_PACKAGE, AURAD_DIR, AURAD_LOCK_PATH, AURAD_PID_PATH, AURAD_SOCKET_PATH,
-    AURAD_STATE_PATH, AURAD_TRIGGER_ABSTRACT_NAME, IPC_PROTOCOL_VERSION, IpcEnvelope, IpcRequest,
+    AURA_TRIGGER_PACKAGE, AURAD_ANDROID_SOCKET_PATH, AURAD_DIR, AURAD_LOCK_PATH, AURAD_PID_PATH,
+    AURAD_SOCKET_PATH, AURAD_STATE_PATH, AURAD_TRIGGER_ABSTRACT_NAME, DIOS_BRIDGE_PACKAGE,
+    DIOS_SHELL_PACKAGE, IPC_PROTOCOL_VERSION, IPC_PROTOCOL_VERSION_V1, IpcEnvelope, IpcRequest,
     IpcResponse, MAX_FRAME_BYTES, PeerCredentials, PeerRole, SessionStatusResponse,
-    TRIGGER_CERT_PIN_PATH, TriggerAuthConfig, authorize_peer, authorize_request,
+    TRIGGER_CERT_PIN_PATH, TriggerAuthConfig, authorize_opcode, authorize_peer, authorize_request,
     build_test_v2_signed_apk, encode_frame, extract_apk_signing_cert_sha256, read_frame,
     resolve_apk_path, resolve_packages_for_uid, write_frame,
 };

@@ -12,8 +12,8 @@ path = "src/main.rs"
 
 [features]
 default = ["full"]
-installer-lite = ["aura-pkg/net"]
-recovery-lite = [
+installer = ["aura-pkg/net"]
+recovery = [
     "aura-pkg/net",
     "dep:aura-avb",
     "dep:aura-files",
@@ -24,7 +24,7 @@ recovery-lite = [
     "dep:aura-term",
     "dep:base64",
 ]
-full = ["recovery-lite", "dep:aura-tune", "dep:aura-webui", "dep:aura-linux", "aura-files/remote-cloud"]
+full = ["recovery", "dep:aura-tune", "dep:aura-webui", "dep:aura-linux", "aura-files/remote-cloud"]
 
 [dependencies]
 aura-core = { path = "../aura-core" }
