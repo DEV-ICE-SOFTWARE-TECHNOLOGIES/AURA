@@ -476,4 +476,45 @@ Zero-scratch, Pure-Rust backup and restore of `/data/media/0` (FUSE bypass), `AU
   - **Screen Rotation & Form-Factor Flips (`trigger_rotation_motion`):** Elastic directional re-entry across content and chrome with Cyan corner registration brackets while keeping the Trust Bar rock-solid.
   - **Feature, Sub-Tab, Wizard & Theme Switches:** Snappy directional transitions (`trigger_feature_transition` + `shell_pulse`) wired across `Files` sub-tabs, Cloud Backup Create/Restore modes & wizard steps, `Slots & Storage` sub-tabs, Installer wizard steps, Desk Layout cycles, Workspace Profile changes, and Theme morphs.
 
+---
+
+## AURA DIOS Installer (Recovery Wi-Fi, 4-Step Kiosk, Dynamic AURA-GApps, Online Hub & WebFlash)
+
+The **AURA DIOS Installer** unifies three entry points behind the same Kiosk setup engine (`ui_mode = "installer-only"`) and the same domain-separated Ed25519 trust contract:
+
+1. **Web-Installer (`SITE/webflash.html` + `SITE/dios-installer.js` + `CRATES/aura-wasm/src/dios.rs`):** Checks hardware identity via WebFastboot (`getvar:product`) or WebUSB ADB (`ro.product.vendor.device`, fallback `ro.boot.hardware.sku` / `ro.product.odm.device`, `ro.board.platform` — never spoofable `ro.product.device`), flashes only the verified `aura-recovery-{device}.img` to `recovery` or `vendor_boot`, and offers a zero-dependency client-side 1-Pass Offline ZIP builder. Non-Chromium browsers display a clear compatibility notice while keeping offline verification and ZIP building usable.
+2. **AURA Online Hub (`CRATES/aura-pkg/src/hub_dios.rs` + `CRATES/aura-core`):** Verifies `DIOS-Releases/catalog/devices-index.json` + `.sig` against the pinned Ed25519 public key and displays the DIOS installation card **only** when the running hardware matches an entry with `has_native_build = true` and a complete `latest` release (Zero-Noise for unsupported devices, honest fail-closed status note for unpublished or invalid catalogs). Launches directly into **Path A** (Live A/B inactive slot) or **Path C** (signed Ed25519 Seamless handoff to AURA Recovery with optional ephemeral Wi-Fi ticket, wiping credentials from UI memory immediately after signing).
+3. **Local / 1-Pass Offline (`aura dios merge-offline`):** Bundles a minimal DIOS package with a verified `AURA-GApps-Offline-API<XX>-*.zip` using zero-recompression `STORE` copy into a single `DIOS-{device}-{ver}-Offline.aura.zip` containing `addons/aura-gapps/`, while online releases keep **0 MB** of GApps blobs.
+
+### Pinned Trust Anchor & Central Release Repository (`DIOS-Releases`)
+
+- **Repository:** `DEV-ICE-SOFTWARE-TECHNOLOGIES/DIOS-Releases` (zero-blob Git history: metadata, schema, signature, and public key only; all binaries live exclusively as GitHub Release assets strictly `<= 1.5 GiB` per chunk).
+- **Pinned Ed25519 Public Key:** `0a79a9a17a2a47fc906752ac8be4bb0ad8644d19657365cc13434f520ace45fd` (identical across `DIOS-Releases/catalog/release-pubkey.hex`, `CRATES/aura-pkg/src/hub_dios.rs`, `CRATES/aura-wasm/src/dios.rs`, and `SITE/dios-installer.js`).
+- **Domain Separation:**
+  - `devices-index.json.sig`: `b"DIOS-DEVICES-INDEX-V1\0" || file_bytes`
+  - `dios-{device}-manifest.toml.sig`: `b"DIOS-MANIFEST-V1\0" || file_bytes`
+- **No Double GApps Hosting:** Online DIOS releases reference signed catalogs/chunks directly from `DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps`.
+
+### Recovery Wi-Fi & 3-Tier AURA-GApps Resolution
+
+- **Vendor-Borrowed Recovery Wi-Fi (`CRATES/aura-recovery/src/runtime/{wifi,wpa_ctrl,dhcp,sntp}.rs`):** Configured declaratively under `[device.recovery_wifi]` in `REGISTRY/device-quirks.toml` (`modules`, `firmware_dirs`, `helper_daemons`, `sysfs_triggers`, `wpa_supplicant_paths`, `iface_name`). Loads kernel modules via the crash-blacklisted `/metadata/aura/dlkm_probe.state` tracker, runs a 100% Pure-Rust `UnixDatagram` `wpa_supplicant` client (WPA2-PSK & WPA3-SAE), Pure-Rust DHCPv4 + RTNETLINK + `/tmp/resolv.conf`, and Pure-Rust SNTPv4 (with HTTP `Date:` fallback) so `rustls` TLS verification succeeds even when the recovery RTC resets to 1970. Supports USB reverse-tethering auto-detection and wipes optional Ed25519-signed `[wifi_ephemeral]` tickets immediately after connect or abort.
+- **4-Step Kiosk Setup Wizard (`CRATES/aura-core/src/wizard/dios_setup.rs`):** Step 1 Pre-Flight (authoritative Device-ID gate, A/B slot status, storage budget, Wi-Fi picker) → Step 2 Options (Clean Install vs Dirty Update, AURA-SU `Vanilla` / `AURA Full` / yellow-only `AURA Vault`, dynamic AURA-GApps preset & Custom live-MB dependency resolver) → Step 3 Review (physical hardware-key confirmation for destructive Clean Install) → Step 4 Zero-Scratch Streaming Flash (`CRATES/aura-pkg/src/stream_flash.rs`, Zstd SHA-256 verification + `addon.d-v2` + AURA-SU Auto-Re-Attach hook).
+- **3-Tier GApps Priority (`CRATES/aura-pkg/src/gapps_bridge.rs`):** **1.** Embedded `addons/aura-gapps/` inside an offline DIOS ZIP → **2.** Verified sibling `AURA-GApps-Offline-API<XX>-*.zip` sidecar → **3.** Dynamic online `catalog-<api>.toml` + `.sig` streaming only user-selected chunks.
+
+### Zero-Import WASM Exports (`CRATES/aura-wasm/src/dios.rs`)
+
+- `verify_dios_index(index_ptr, index_len, sig_ptr, sig_len, pubkey_ptr, pubkey_len)`
+- `match_dios_device(index_ptr, index_len, sig_ptr, sig_len, pubkey_ptr, pubkey_len, req_ptr, req_len)`
+- `verify_dios_manifest(manifest_ptr, manifest_len, sig_ptr, sig_len, pubkey_ptr, pubkey_len, dev_ptr, dev_len, soc_ptr, soc_len)`
+- `build_handoff_envelope(req_ptr, req_len)` (enforces `recovery` / `vendor_boot` allowlist and validates optional RAM-only Wi-Fi ticket)
+
+```sh
+# Deterministically merge a minimal DIOS ZIP and a verified AURA-GApps Offline ZIP (zero recompression)
+aura dios merge-offline \
+  --dios DIOS-myron.aura.zip \
+  --gapps AURA-GApps-Offline-API37.zip \
+  --profile profile_dios_snapdragon \
+  --out DIOS-myron-Offline.aura.zip
+```
+
 

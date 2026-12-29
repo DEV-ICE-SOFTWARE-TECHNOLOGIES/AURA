@@ -163,6 +163,10 @@
         <span><strong>Zero-Install USB-C Control:</strong> Connect an Android device with USB Debugging enabled (Android OS or Custom Recovery) to push SHA-256-verified AURA packages and launch the live Touch GUI directly from Chrome/Edge.</span>
         <span class="mono">NO DATA LEAVES YOUR BROWSER</span>
       </div>
+      <div class="wf-banner" id="webusbCompatNotice" style="display:none;border-left-color:#f1c21b;">
+        <span id="webusbCompatText"></span>
+        <span class="mono">WEBUSB CHECK</span>
+      </div>
 
       <div class="wf-grid">
         <!-- Col 1: Device Telemetry & Packages -->
@@ -379,6 +383,101 @@
         </div>
       </section>
 
+      <!-- AURA DIOS Installer: Pinned Ed25519 Device-ID Gate & 1-Pass Offline Bundler -->
+      <section class="panel" id="diosInstallerSection" style="margin-top:24px;">
+        <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <span id="diosPanelTitle">AURA DIOS Installer · Signed Device-ID Gate &amp; 1-Pass Offline Builder</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="mono" id="diosPubkeyBadge">ED25519 · 0a79a9a1...ace45fd</span>
+            <button class="util-btn" type="button" id="btnDiosLangEn" style="padding:4px 8px;">EN</button>
+            <button class="util-btn" type="button" id="btnDiosLangDe" style="padding:4px 8px;">DE</button>
+          </div>
+        </div>
+        <div class="panel__body">
+          <div class="spec-grid" style="grid-template-columns:repeat(4,1fr);">
+            <div class="spec-tile"><span class="spec-tile__k">STEP 1 · CATALOG</span><span class="spec-tile__v" id="diosStepCatalog">Unverified</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">STEP 2 · DEVICE ID</span><span class="spec-tile__v" id="diosStepDevice">Not Probed</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">TARGET PART / SLOT</span><span class="spec-tile__v" id="diosStepTarget">—</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">GATE STATUS</span><span class="spec-tile__v" id="diosStepGate">LOCKED</span></div>
+          </div>
+
+          <div id="diosGateBanner" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;font-size:0.82rem;color:var(--text-1);">
+            Load &amp; WASM-verify the signed DIOS-Releases catalog first.
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;">
+            <!-- Step 1: Catalog & Authoritative Hardware Probe -->
+            <div style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid var(--border);">
+              <strong class="mono" style="font-size:0.74rem;color:var(--text-2);">01 / CONNECT &amp; AUTHORITATIVE DEVICE-ID GATE</strong>
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnDiosLoadCatalog">Fetch &amp; WASM-Verify DIOS-Releases Index</button>
+              <div class="util-grid">
+                <button class="util-btn" type="button" id="btnDiosProbeFastboot">Probe via WebFastboot</button>
+                <button class="util-btn" type="button" id="btnDiosProbeAdb">Probe via WebUSB ADB</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.74rem;color:var(--text-2);">
+                <button class="util-btn" type="button" id="btnDiosLocalIdx" style="flex:1;">Load Local Index JSON</button>
+                <input id="diosLocalIdxInput" type="file" accept=".json" hidden />
+                <button class="util-btn" type="button" id="btnDiosLocalSig" style="flex:1;">Load Local .sig</button>
+                <input id="diosLocalSigInput" type="file" accept=".sig,.txt" hidden />
+              </div>
+              <div class="spec-grid">
+                <div class="spec-tile"><span class="spec-tile__k">VENDOR / FB PRODUCT</span><span class="spec-tile__v" id="diosValProd">—</span></div>
+                <div class="spec-tile"><span class="spec-tile__k">SOC PLATFORM</span><span class="spec-tile__v" id="diosValSoc">—</span></div>
+              </div>
+            </div>
+
+            <!-- Step 2A: Direct Install via AURA Recovery + Optional RAM-Only Wi-Fi -->
+            <div style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid var(--border);">
+              <strong class="mono" style="font-size:0.74rem;color:var(--text-2);">02A / DIRECT INSTALL (AURA RECOVERY + WI-FI)</strong>
+              <div class="mono" id="diosWifiPrivacyNote" style="font-size:0.72rem;color:var(--text-2);">
+                RAM-ONLY: Wi-Fi credentials stay strictly inside browser memory to build the handoff envelope and are never uploaded to any server.
+              </div>
+              <input id="diosWifiSsid" type="text" maxlength="32" placeholder="Optional Home Wi-Fi SSID (RAM only)" style="padding:8px 10px;background:var(--surface-card);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.8rem;" />
+              <div style="display:flex;gap:6px;">
+                <input id="diosWifiPsk" type="password" maxlength="64" placeholder="Wi-Fi Password (never stored)" style="flex:1;padding:8px 10px;background:var(--surface-card);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.8rem;" />
+                <select id="diosWifiSec" class="util-btn" aria-label="Wi-Fi Security">
+                  <option value="wpa2_wpa3">WPA2/3</option>
+                  <option value="wpa2_psk">WPA2</option>
+                  <option value="wpa3_sae">WPA3</option>
+                  <option value="open">Open</option>
+                </select>
+              </div>
+              <input id="diosCorsProxy" type="url" placeholder="Optional CORS mirror prefix (direct fallback)" style="padding:8px 10px;background:var(--surface-card);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.76rem;" />
+              <button class="util-btn" type="button" id="btnDiosBuildEnvelope">Prepare RAM Handoff Envelope</button>
+              <button class="cds-btn cds-btn--primary" type="button" id="btnDiosFlashRecovery" disabled>Flash AURA Recovery &amp; Reboot Recovery</button>
+            </div>
+
+            <!-- Step 2B: Client-Side 1-Pass Offline DIOS ZIP Builder -->
+            <div style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid var(--border);">
+              <strong class="mono" style="font-size:0.74rem;color:var(--text-2);">02B / 1-PASS OFFLINE DIOS ZIP BUILDER</strong>
+              <select id="diosGappsProfile" style="padding:8px 10px;background:var(--surface-card);color:var(--text-1);border:1px solid var(--border-strong);font-size:0.82rem;">
+                <option value="profile_dios_snapdragon">DIOS Pixel + Gemini Nano (default)</option>
+                <option value="core">Core GMS</option>
+                <option value="microg">MicroG (FOSS)</option>
+                <option value="vanilla">Vanilla (0 MB GApps)</option>
+              </select>
+              <div class="util-grid">
+                <button class="util-btn" type="button" id="btnDiosAddManifest">Add Manifest .toml</button>
+                <button class="util-btn" type="button" id="btnDiosAddChunks">Add Payload / GApps Files</button>
+              </div>
+              <input id="diosManifestInput" type="file" accept=".toml,.sig" multiple hidden />
+              <input id="diosChunksInput" type="file" accept=".zst,.img,.toml,.sig,.zip" multiple hidden />
+              <div class="mono" id="diosOfflineSummary" style="font-size:0.74rem;color:var(--text-2);">
+                Loaded: manifest=no · chunks=0 · gapps=0 (verified SHA-256 in WASM RAM)
+              </div>
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnDiosBuildOfflineZip">Build 1-Pass Offline DIOS ZIP (STORE)</button>
+            </div>
+          </div>
+
+          <div id="diosAvbYellowCard" style="display:none;padding:12px;background:var(--bg);border:1px solid #f1c21b;border-left:4px solid #f1c21b;font-size:0.82rem;color:var(--text-1);justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <span><strong>AVB Yellow Supported:</strong> Complete the mandatory unlocked dry-run reboot in the AURA Vault wizard before running <code>flashing lock</code>.</span>
+            <a class="util-btn" href="#auraVaultWizard" style="text-decoration:none;">Open AVB Yellow Gate &rarr;</a>
+          </div>
+
+          <div class="term" id="diosLog" style="height:130px;">[dios-installer] Pinned Ed25519 trust anchor loaded (0a79a9a1...ace45fd). Flash remains locked until verified device match &amp; published release.</div>
+        </div>
+      </section>
+
       <!-- Universal AURA Recovery: Stock-Recovery-Hijack (Zero-Import WASM) -->
       <section class="panel" id="recoveryHijackWizard" style="margin-top:24px;">
         <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
@@ -423,6 +522,18 @@
       parseHandoffOutput,
       runAutoRelockSequence,
     } from "./vault-handoff.js";
+    import {
+      DIOS_I18N,
+      DIOS_RELEASES_INDEX_SIG_URL,
+      DIOS_RELEASES_INDEX_URL,
+      DIOS_RELEASES_PUBKEY_HEX,
+      buildOfflineDiosZipEntries,
+      buildStoreZip,
+      detectWebUsbSupport,
+      evaluateDiosWebGate,
+      resolveRecoveryPartition,
+      validateEphemeralWifiInput,
+    } from "./dios-installer.js";
 
     const $ = (id) => document.getElementById(id);
     const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
@@ -1252,6 +1363,362 @@
       a.click();
       recLog(`[download] Saved ${recSourceName} (${recPatchedBytes.byteLength} B)`);
     };
+
+    /* ========================================================================
+       AURA DIOS Web-Installer (Pinned Ed25519 Gate + 1-Pass Offline ZIP Builder)
+       ======================================================================== */
+    let diosLang = "en";
+    let diosIndexBytes = null;
+    let diosIndexSigText = "";
+    let diosMatchResult = null;
+    let diosProbedId = null;
+    let diosProbedSoc = "";
+    let diosProbedSlot = "_a";
+    let diosManifestText = "";
+    let diosManifestName = "dios-device-manifest.toml";
+    let diosManifestSigText = "";
+    let diosOfflineFiles = [];
+    let diosGappsCatalogName = "";
+    let diosGappsCatalogBytes = null;
+    let diosGappsCatalogSigText = "";
+    let diosGappsChunks = [];
+
+    const diosLog = (msg) => {
+      const el = $("diosLog");
+      el.textContent += "\n" + msg;
+      el.scrollTop = el.scrollHeight;
+    };
+
+    function applyWebUsbCompatNotice() {
+      const check = detectWebUsbSupport(navigator);
+      const box = $("webusbCompatNotice");
+      if (!check.supported) {
+        box.style.display = "flex";
+        box.style.borderLeftColor = "#da1e28";
+        $("webusbCompatText").textContent = diosLang === "de" ? check.messageDe : check.messageEn;
+        $("btnDiosProbeFastboot").disabled = true;
+        $("btnDiosProbeAdb").disabled = true;
+        $("btnDiosFlashRecovery").disabled = true;
+      } else {
+        box.style.display = "none";
+      }
+    }
+
+    function applyDiosLang(lang) {
+      diosLang = lang;
+      const t = DIOS_I18N[lang] || DIOS_I18N.en;
+      $("diosWifiPrivacyNote").textContent = t.wifiLocalOnly;
+      $("diosPubkeyBadge").textContent = `ED25519 · ${DIOS_RELEASES_PUBKEY_HEX.slice(0, 8)}...${DIOS_RELEASES_PUBKEY_HEX.slice(-7)}`;
+      applyWebUsbCompatNotice();
+      refreshDiosGateUi();
+    }
+
+    function refreshDiosGateUi() {
+      const gate = evaluateDiosWebGate(diosMatchResult, diosLang);
+      const banner = $("diosGateBanner");
+      const usbOk = detectWebUsbSupport(navigator).supported;
+      banner.textContent = gate.message;
+      banner.style.borderLeftColor = gate.canFlash ? "#42be65" : gate.status === "verification_failed" ? "#da1e28" : "#f1c21b";
+      $("diosStepGate").textContent = gate.canFlash ? "VERIFIED" : "LOCKED";
+      $("btnDiosFlashRecovery").disabled = !(gate.canFlash && usbOk);
+      $("diosAvbYellowCard").style.display = gate.showAvbYellow ? "flex" : "none";
+      if (gate.canFlash && diosMatchResult?.offer) {
+        $("diosStepTarget").textContent = `${diosMatchResult.offer.recovery_partition} · ${diosProbedSlot}`;
+      } else if (diosProbedId) {
+        $("diosStepTarget").textContent = `— · ${diosProbedSlot}`;
+      }
+    }
+
+    async function runDiosDeviceMatch() {
+      if (!diosIndexBytes || !diosIndexSigText) {
+        diosLog("[warn] Load & verify DIOS-Releases index before matching device.");
+        return;
+      }
+      if (!diosProbedId) {
+        diosLog("[warn] Connect a device via WebFastboot or WebUSB ADB first.");
+        return;
+      }
+      try {
+        const w = await ensureWpWasm();
+        const [ip, il] = wpWriteBytes(w, diosIndexBytes);
+        const [sp, sl] = wpWriteBytes(w, new TextEncoder().encode(diosIndexSigText.trim()));
+        const req = JSON.stringify({
+          vendor_device: diosProbedId,
+          fastboot_product: diosProbedId,
+          soc_platform: diosProbedSoc || null,
+        });
+        const [rp, rl] = wpWriteBytes(w, new TextEncoder().encode(req));
+        const len = w.match_dios_device(ip, il, sp, sl, 0, 0, rp, rl);
+        w.aura_wasm_dealloc(ip, il);
+        w.aura_wasm_dealloc(sp, sl);
+        w.aura_wasm_dealloc(rp, rl);
+        if (!len) throw new Error(wpReadErr(w) || "match_dios_device failed");
+        diosMatchResult = JSON.parse(wpReadResultStr(w));
+        diosLog(`[match] status=${diosMatchResult.status} can_flash=${diosMatchResult.can_flash}`);
+        refreshDiosGateUi();
+      } catch (e) {
+        diosMatchResult = { status: "verification_failed", can_flash: false, reason: e.message };
+        diosLog("[err] " + e.message);
+        refreshDiosGateUi();
+      }
+    }
+
+    async function verifyLoadedDiosIndex() {
+      if (!diosIndexBytes || !diosIndexSigText) return;
+      try {
+        const w = await ensureWpWasm();
+        const [ip, il] = wpWriteBytes(w, diosIndexBytes);
+        const [sp, sl] = wpWriteBytes(w, new TextEncoder().encode(diosIndexSigText.trim()));
+        const len = w.verify_dios_index(ip, il, sp, sl, 0, 0);
+        w.aura_wasm_dealloc(ip, il);
+        w.aura_wasm_dealloc(sp, sl);
+        if (!len) {
+          diosMatchResult = { status: "verification_failed", can_flash: false, reason: wpReadErr(w) };
+          $("diosStepCatalog").textContent = "REJECTED";
+          diosLog("[err] Ed25519 index verification FAILED: " + wpReadErr(w));
+          refreshDiosGateUi();
+          return;
+        }
+        const parsed = JSON.parse(wpReadResultStr(w));
+        const count = Number(parsed.device_count || 0);
+        $("diosStepCatalog").textContent = `VERIFIED (${count})`;
+        diosLog(`[index] Ed25519 verified against pinned key (${count} device entries).`);
+        if (diosProbedId) {
+          await runDiosDeviceMatch();
+        } else {
+          refreshDiosGateUi();
+        }
+      } catch (e) {
+        diosMatchResult = { status: "verification_failed", can_flash: false, reason: e.message };
+        $("diosStepCatalog").textContent = "ERROR";
+        diosLog("[err] " + e.message);
+        refreshDiosGateUi();
+      }
+    }
+
+    $("btnDiosLangEn").onclick = () => applyDiosLang("en");
+    $("btnDiosLangDe").onclick = () => applyDiosLang("de");
+
+    $("btnDiosLoadCatalog").onclick = async () => {
+      try {
+        diosLog("[fetch] Downloading DIOS-Releases catalog/devices-index.json + .sig...");
+        const [idxResp, sigResp] = await Promise.all([
+          fetch(DIOS_RELEASES_INDEX_URL),
+          fetch(DIOS_RELEASES_INDEX_SIG_URL),
+        ]);
+        if (!idxResp.ok) throw new Error(`HTTP ${idxResp.status} fetching devices-index.json`);
+        if (!sigResp.ok) throw new Error(`HTTP ${sigResp.status} fetching devices-index.json.sig`);
+        diosIndexBytes = new Uint8Array(await idxResp.arrayBuffer());
+        diosIndexSigText = (await sigResp.text()).trim();
+        await verifyLoadedDiosIndex();
+      } catch (e) {
+        diosLog("[err] " + e.message + " (you can also load local index JSON + .sig).");
+      }
+    };
+
+    $("btnDiosLocalIdx").onclick = () => $("diosLocalIdxInput").click();
+    $("diosLocalIdxInput").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      diosIndexBytes = new Uint8Array(await f.arrayBuffer());
+      diosLog(`[local] Loaded index ${f.name} (${diosIndexBytes.byteLength} B)`);
+      await verifyLoadedDiosIndex();
+    };
+    $("btnDiosLocalSig").onclick = () => $("diosLocalSigInput").click();
+    $("diosLocalSigInput").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      diosIndexSigText = (await f.text()).trim();
+      diosLog(`[local] Loaded signature ${f.name}`);
+      await verifyLoadedDiosIndex();
+    };
+
+    $("btnDiosProbeFastboot").onclick = async () => {
+      try {
+        if (!fbClient.device) await fbClient.connect();
+        const product = await fbClient.getVar("product");
+        const slot = (await fbClient.getVar("current-slot")) || "_a";
+        diosProbedId = product.trim();
+        diosProbedSoc = "";
+        diosProbedSlot = slot.startsWith("_") ? slot : `_${slot}`;
+        $("diosValProd").textContent = diosProbedId || "—";
+        $("diosValSoc").textContent = "(fastboot)";
+        $("diosStepDevice").textContent = diosProbedId || "Unknown";
+        diosLog(`[fastboot] getvar:product=${diosProbedId} current-slot=${diosProbedSlot}`);
+        await runDiosDeviceMatch();
+      } catch (e) {
+        diosLog("[err] Fastboot probe failed: " + e.message);
+      }
+    };
+
+    $("btnDiosProbeAdb").onclick = async () => {
+      try {
+        if (!adb) {
+          const ok = await connectAdbDevice();
+          if (!ok || !adb) throw new Error("WebUSB ADB connection cancelled or failed.");
+        }
+        // Strictly authoritative properties — never spoofable ro.product.device
+        const out = await shellText(
+          "echo $(getprop ro.product.vendor.device)|$(getprop ro.boot.hardware.sku)|$(getprop ro.product.odm.device)|$(getprop ro.board.platform)|$(getprop ro.boot.slot_suffix)",
+        );
+        const [vendorDev, sku, odmDev, soc, slot] = out.split("|").map((s) => (s || "").trim());
+        diosProbedId = vendorDev || sku || odmDev || "";
+        diosProbedSoc = soc || "";
+        diosProbedSlot = slot || "_a";
+        $("diosValProd").textContent = diosProbedId || "—";
+        $("diosValSoc").textContent = diosProbedSoc || "—";
+        $("diosStepDevice").textContent = diosProbedId || "Unknown";
+        diosLog(`[adb] vendor_device=${diosProbedId} soc=${diosProbedSoc} slot=${diosProbedSlot}`);
+        await runDiosDeviceMatch();
+      } catch (e) {
+        diosLog("[err] ADB probe failed: " + e.message);
+      }
+    };
+
+    $("btnDiosBuildEnvelope").onclick = async () => {
+      try {
+        const offer = diosMatchResult?.offer;
+        const devKey = offer?.device_key || diosProbedId || "myron";
+        const tag = offer?.release_tag || "preview";
+        const part = offer ? resolveRecoveryPartition(offer) : "recovery";
+        const wifiCheck = validateEphemeralWifiInput(
+          $("diosWifiSsid").value,
+          $("diosWifiPsk").value,
+          $("diosWifiSec").value,
+        );
+        if (!wifiCheck.ok) throw new Error(wifiCheck.error);
+        const req = {
+          device_key: devKey,
+          release_tag: tag,
+          recovery_partition: part,
+          slot: diosProbedSlot,
+          ...(wifiCheck.ticket || {}),
+        };
+        const w = await ensureWpWasm();
+        const [rp, rl] = wpWriteBytes(w, new TextEncoder().encode(JSON.stringify(req)));
+        const len = w.build_handoff_envelope(rp, rl);
+        w.aura_wasm_dealloc(rp, rl);
+        if (!len) throw new Error(wpReadErr(w) || "handoff envelope failed");
+        const env = JSON.parse(wpReadResultStr(w));
+        diosLog(`[envelope] RAM handoff ready for ${env.device_key} (${env.recovery_partition}, wifi=${env.has_wifi_ticket}).`);
+      } catch (e) {
+        diosLog("[err] " + e.message);
+      }
+    };
+
+    $("btnDiosFlashRecovery").onclick = async () => {
+      const gate = evaluateDiosWebGate(diosMatchResult, diosLang);
+      if (!gate.canFlash || !diosMatchResult?.offer) {
+        refreshDiosGateUi();
+        return;
+      }
+      try {
+        const offer = diosMatchResult.offer;
+        const part = resolveRecoveryPartition(offer);
+        const proxyPrefix = $("diosCorsProxy").value.trim();
+        const fetchUrl = proxyPrefix ? `${proxyPrefix.replace(/\/$/, "")}/${offer.recovery_url}` : offer.recovery_url;
+        diosLog(`[fetch] Downloading ${offer.recovery_asset} (${fetchUrl})...`);
+        const resp = await fetch(fetchUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} downloading ${offer.recovery_asset}`);
+        const imgBytes = new Uint8Array(await resp.arrayBuffer());
+        const w = await ensureWpWasm();
+        const [ip, il] = wpWriteBytes(w, imgBytes);
+        const [hp, hl] = wpWriteBytes(w, new TextEncoder().encode(offer.recovery_sha256));
+        const okHash = w.aura_wasm_verify_sha256(ip, il, hp, hl);
+        w.aura_wasm_dealloc(ip, il);
+        w.aura_wasm_dealloc(hp, hl);
+        if (okHash !== 1) throw new Error("SHA-256 mismatch on downloaded recovery image — flash aborted.");
+        if (!fbClient.device) await fbClient.connect();
+        diosLog(`[fastboot] SHA-256 OK — flashing ${offer.recovery_asset} to '${part}'...`);
+        await fbClient.flashPartition(part, imgBytes);
+        diosLog("[fastboot] Rebooting to AURA Recovery...");
+        await fbClient.sendCmd("reboot-recovery");
+        diosLog("[ok] AURA Recovery flashed & booted.");
+      } catch (e) {
+        diosLog("[err] " + e.message);
+      }
+    };
+
+    function updateDiosOfflineSummary() {
+      $("diosOfflineSummary").textContent =
+        `Loaded: manifest=${diosManifestText ? "yes" : "no"} · chunks=${diosOfflineFiles.length} · gapps=${diosGappsChunks.length} (profile=${$("diosGappsProfile").value})`;
+    }
+
+    $("btnDiosAddManifest").onclick = () => $("diosManifestInput").click();
+    $("diosManifestInput").onchange = async (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        const txt = await f.text();
+        if (f.name.endsWith(".sig")) {
+          diosManifestSigText = txt.trim();
+        } else {
+          diosManifestName = f.name;
+          diosManifestText = txt;
+        }
+      }
+      updateDiosOfflineSummary();
+    };
+    $("btnDiosAddChunks").onclick = () => $("diosChunksInput").click();
+    $("diosChunksInput").onchange = async (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (f.name.startsWith("catalog") && f.name.endsWith(".toml")) {
+          diosGappsCatalogName = f.name;
+          diosGappsCatalogBytes = bytes;
+        } else if (f.name.startsWith("catalog") && f.name.endsWith(".sig")) {
+          diosGappsCatalogSigText = new TextDecoder().decode(bytes).trim();
+        } else if (f.name.endsWith(".tar.zst")) {
+          diosGappsChunks.push({ name: f.name, data: bytes });
+        } else {
+          diosOfflineFiles.push({ name: f.name, data: bytes });
+        }
+      }
+      updateDiosOfflineSummary();
+    };
+    $("diosGappsProfile").onchange = () => updateDiosOfflineSummary();
+
+    $("btnDiosBuildOfflineZip").onclick = async () => {
+      try {
+        if (!diosManifestText || !diosManifestSigText) {
+          throw new Error("Load dios-{device}-manifest.toml and matching .sig first.");
+        }
+        const offer = diosMatchResult?.offer;
+        const w = await ensureWpWasm();
+        const [mp, ml] = wpWriteBytes(w, new TextEncoder().encode(diosManifestText));
+        const [sp, sl] = wpWriteBytes(w, new TextEncoder().encode(diosManifestSigText));
+        const devBytes = new TextEncoder().encode(diosProbedId || "");
+        const socBytes = new TextEncoder().encode(diosProbedSoc || "");
+        const [dp, dl] = wpWriteBytes(w, devBytes);
+        const [cp, cl] = wpWriteBytes(w, socBytes);
+        const vlen = w.verify_dios_manifest(mp, ml, sp, sl, 0, 0, dp, dl, cp, cl);
+        w.aura_wasm_dealloc(mp, ml);
+        w.aura_wasm_dealloc(sp, sl);
+        w.aura_wasm_dealloc(dp, dl);
+        w.aura_wasm_dealloc(cp, cl);
+        if (!vlen) throw new Error("Manifest verification failed: " + wpReadErr(w));
+
+        const entries = buildOfflineDiosZipEntries({
+          manifestName: diosManifestName,
+          manifestText: diosManifestText,
+          manifestSigText: diosManifestSigText,
+          diosFiles: diosOfflineFiles,
+          gappsCatalogName: diosGappsCatalogName,
+          gappsCatalogBytes: diosGappsCatalogBytes,
+          gappsCatalogSigText: diosGappsCatalogSigText,
+          gappsChunks: diosGappsChunks,
+        });
+        const blob = buildStoreZip(entries);
+        const outName = `DIOS-${offer?.device_key || diosProbedId || "device"}-${offer?.version || "offline"}-Offline.aura.zip`;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = outName;
+        a.click();
+        diosLog(`[ok] Built 1-pass offline bundle: ${outName} (${blob.size} B, ${entries.length} entries, STORE).`);
+      } catch (e) {
+        diosLog("[err] " + e.message);
+      }
+    };
+
+    applyDiosLang("en");
   </script>
 </body>
 </html>

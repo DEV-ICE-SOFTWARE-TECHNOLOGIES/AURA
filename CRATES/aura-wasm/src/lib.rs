@@ -16,16 +16,19 @@ use aura_su::{
     signing_key_from_secret,
 };
 
-struct WasmState {
+mod dios;
+pub use dios::*;
+
+pub(crate) struct WasmState {
     app: AuraApp,
     mock_uapi: MockKernelUapi,
     rgba_buf: Vec<u8>,
     sound_queue: VecDeque<u8>,
     action_queue: VecDeque<String>,
     current_action: String,
-    result_json: String,
+    pub(crate) result_json: String,
     patched_image: Vec<u8>,
-    last_err: String,
+    pub(crate) last_err: String,
 }
 
 fn new_demo_mock_uapi() -> MockKernelUapi {
@@ -120,7 +123,7 @@ fn populate_wasm_su_tune_demo(app: &mut AuraApp) {
 
 static STATE: OnceLock<Mutex<WasmState>> = OnceLock::new();
 
-fn with_state<R>(f: impl FnOnce(&mut WasmState) -> R) -> R {
+pub(crate) fn with_state<R>(f: impl FnOnce(&mut WasmState) -> R) -> R {
     let mutex = STATE.get_or_init(|| {
         let mut app = AuraApp::new(WizardManifest::builtin_demo(), 720, 1560);
         populate_wasm_su_tune_demo(&mut app);
@@ -2523,7 +2526,7 @@ pub unsafe extern "C" fn hijack_recovery_image(
 mod tests {
     use super::*;
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn wasm_exports_render_frame_and_load_manifest() {
