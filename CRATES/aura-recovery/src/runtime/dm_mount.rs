@@ -82,11 +82,21 @@ pub fn detect_active_slot() -> String {
 
 pub fn detect_active_slot_from(cmdline: &str, bootconfig: &str) -> String {
     for src in [cmdline, bootconfig] {
-        for tok in src.split(|c: char| c.is_whitespace() || c == ',' || c == '"') {
-            if let Some(val) = tok
-                .strip_prefix("androidboot.slot_suffix=")
-                .or_else(|| tok.strip_prefix("androidboot.slot_suffix ="))
+        for line in src.lines() {
+            if let Some(rest) = line.trim().strip_prefix("androidboot.slot_suffix")
+                && let Some(val) = rest.trim_start().strip_prefix('=')
             {
+                let clean = val.trim().trim_matches('"').trim();
+                if clean == "_a" || clean == "_b" {
+                    return clean.to_string();
+                }
+                if clean == "a" || clean == "b" {
+                    return format!("_{clean}");
+                }
+            }
+        }
+        for tok in src.split(|c: char| c.is_whitespace() || c == ',' || c == '"') {
+            if let Some(val) = tok.strip_prefix("androidboot.slot_suffix=") {
                 let clean = val.trim_matches('"').trim();
                 if clean == "_a" || clean == "_b" {
                     return clean.to_string();

@@ -90,10 +90,10 @@ pub fn build_dm_linear_table_bytes(segments: &[DmLinearSegment]) -> io::Result<V
         spec[0..8].copy_from_slice(&seg.sector_start.to_le_bytes());
         spec[8..16].copy_from_slice(&seg.num_sectors.to_le_bytes());
         // status = 0 (offset 16..20)
-        // flags = 0 (offset 20..24)
-        spec[24..28].copy_from_slice(&(next_offset as u32).to_le_bytes());
+        // struct dm_target_spec: next at 20..24, target_type[16] at 24..40, params at 40..
+        spec[20..24].copy_from_slice(&(next_offset as u32).to_le_bytes());
         let tname = b"linear";
-        spec[28..28 + tname.len()].copy_from_slice(tname);
+        spec[24..24 + tname.len()].copy_from_slice(tname);
         spec[DM_TARGET_SPEC_SIZE..DM_TARGET_SPEC_SIZE + params.len()]
             .copy_from_slice(params.as_bytes());
         buf.extend_from_slice(&spec);
@@ -111,10 +111,12 @@ fn init_dm_ioctl_buf(name: &str, flags: u32, payload: &[u8]) -> io::Result<Vec<u
     let total = DM_IOCTL_HEADER_SIZE + payload.len();
     let mut buf = vec![0u8; total];
     buf[0..4].copy_from_slice(&DM_VERSION_MAJOR.to_le_bytes());
-    // version minor/patch = 0
+    // version minor/patch = 0 (4..12)
     buf[12..16].copy_from_slice(&(total as u32).to_le_bytes());
     buf[16..20].copy_from_slice(&(DM_IOCTL_HEADER_SIZE as u32).to_le_bytes());
-    buf[24..28].copy_from_slice(&flags.to_le_bytes());
+    // target_count = 0 (20..24), open_count = 0 (24..28)
+    // flags at offset 28..32 (uapi/linux/dm-ioctl.h)
+    buf[28..32].copy_from_slice(&flags.to_le_bytes());
     let name_bytes = name.as_bytes();
     buf[48..48 + name_bytes.len()].copy_from_slice(name_bytes);
     if !payload.is_empty() {
@@ -123,8 +125,22 @@ fn init_dm_ioctl_buf(name: &str, flags: u32, payload: &[u8]) -> io::Result<Vec<u
     Ok(buf)
 }
 
+fn open_dm_control() -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/mapper/control")
+        .or_else(|_| {
+            // Android init/ueventd exposes Device-Mapper at /dev/device-mapper.
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/device-mapper")
+        })
+}
+
 fn dm_ioctl_call(ctl: &File, req: u64, buf: &mut [u8]) -> io::Result<()> {
-    // SAFETY: `ctl` is an open `/dev/mapper/control` fd and `buf` is at least
+    // SAFETY: `ctl` is an open Device-Mapper control fd and `buf` is at least
     // `DM_IOCTL_HEADER_SIZE` bytes matching `struct dm_ioctl.data_size`.
     let rc = unsafe { libc::ioctl(ctl.as_raw_fd(), req as _, buf.as_mut_ptr()) };
     if rc < 0 {
@@ -133,20 +149,17 @@ fn dm_ioctl_call(ctl: &File, req: u64, buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Creates, loads, and resumes a read-only Device-Mapper linear device under `/dev/mapper/<dm_name>`.
+/// Creates, loads, and resumes a read-only Device-Mapper linear device.
 pub fn dm_create_linear_ro(dm_name: &str, segments: &[DmLinearSegment]) -> io::Result<PathBuf> {
     let table = build_dm_linear_table_bytes(segments)?;
-    let ctl = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/mapper/control")?;
+    let ctl = open_dm_control()?;
 
     let mut create_buf = init_dm_ioctl_buf(dm_name, DM_READONLY_FLAG, &[])?;
     dm_ioctl_call(&ctl, DM_DEV_CREATE, &mut create_buf)?;
 
     let mut load_buf = init_dm_ioctl_buf(dm_name, DM_READONLY_FLAG, &table)?;
-    // Set target_count at offset 32..36 of struct dm_ioctl.
-    load_buf[32..36].copy_from_slice(&(segments.len() as u32).to_le_bytes());
+    // Set target_count at offset 20..24 of struct dm_ioctl (uapi/linux/dm-ioctl.h).
+    load_buf[20..24].copy_from_slice(&(segments.len() as u32).to_le_bytes());
     if let Err(e) = dm_ioctl_call(&ctl, DM_TABLE_LOAD, &mut load_buf) {
         let _ = dm_remove(dm_name);
         return Err(e);
@@ -159,29 +172,37 @@ pub fn dm_create_linear_ro(dm_name: &str, segments: &[DmLinearSegment]) -> io::R
     }
 
     let mapper_path = PathBuf::from(format!("/dev/mapper/{dm_name}"));
-    if mapper_path.exists() {
-        return Ok(mapper_path);
-    }
+    // dev (__u64) sits at offset 40..48 of struct dm_ioctl.
     let dev_num = u64::from_le_bytes([
-        resume_buf[20],
-        resume_buf[21],
-        resume_buf[22],
-        resume_buf[23],
-        resume_buf[24],
-        resume_buf[25],
-        resume_buf[26],
-        resume_buf[27],
+        resume_buf[40],
+        resume_buf[41],
+        resume_buf[42],
+        resume_buf[43],
+        resume_buf[44],
+        resume_buf[45],
+        resume_buf[46],
+        resume_buf[47],
     ]);
     let minor = (dev_num & 0xff) | ((dev_num >> 12) & 0xfff00);
-    Ok(PathBuf::from(format!("/dev/block/dm-{minor}")))
+    let block_path = PathBuf::from(format!("/dev/block/dm-{minor}"));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if mapper_path.exists() {
+            return Ok(mapper_path);
+        }
+        if block_path.exists() {
+            return Ok(block_path);
+        }
+        if Instant::now() >= deadline {
+            return Ok(block_path);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Removes a Device-Mapper device by name.
 pub fn dm_remove(dm_name: &str) -> io::Result<()> {
-    let ctl = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/mapper/control")?;
+    let ctl = open_dm_control()?;
     let mut buf = init_dm_ioctl_buf(dm_name, 0, &[])?;
     dm_ioctl_call(&ctl, DM_DEV_REMOVE, &mut buf)
 }

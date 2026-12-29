@@ -1650,7 +1650,8 @@
           "echo $(getprop ro.product.vendor.device)|$(getprop ro.boot.hardware.sku)|$(getprop ro.product.odm.device)|$(getprop ro.board.platform)|$(getprop ro.boot.slot_suffix)",
         );
         const [vendorDev, sku, odmDev, soc, slot] = out.split("|").map((s) => (s || "").trim());
-        diosProbedId = vendorDev || sku || odmDev || "";
+        const placeholders = new Set(["mivendor", "qssi", "missi", "miproduct", "generic"]);
+        diosProbedId = [vendorDev, sku, odmDev].find((v) => v && !placeholders.has(v.toLowerCase())) || "";
         diosProbedSoc = soc || "";
         diosProbedSlot = slot || "_a";
         $("diosValProd").textContent = diosProbedId || "—";

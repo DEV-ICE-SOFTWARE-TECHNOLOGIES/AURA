@@ -264,16 +264,17 @@ mod tests {
             },
         ];
         let table = build_dm_linear_table_bytes(&segs).expect("table");
-        assert!(table.windows(6).any(|w| w == b"linear"));
-        assert!(
-            table
-                .windows(29)
-                .any(|w| w == b"/dev/block/by-name/super 4096")
-        );
-        assert!(
-            table
-                .windows(29)
-                .any(|w| w == b"/dev/block/by-name/super 8192")
+        // Verify exact uapi/linux/dm-ioctl.h struct dm_target_spec layout:
+        // sector_start (0..8), length (8..16), status (16..20), next (20..24),
+        // target_type[16] (24..40), params (40..).
+        let next0 = u32::from_le_bytes([table[20], table[21], table[22], table[23]]) as usize;
+        assert!(next0 >= 40 && next0 % 8 == 0);
+        assert_eq!(&table[24..30], b"linear");
+        assert_eq!(&table[40..69], b"/dev/block/by-name/super 4096");
+        assert_eq!(&table[next0 + 24..next0 + 30], b"linear");
+        assert_eq!(
+            &table[next0 + 40..next0 + 69],
+            b"/dev/block/by-name/super 8192"
         );
 
         let mut erofs = vec![0u8; 4096];
@@ -286,6 +287,10 @@ mod tests {
 
         assert_eq!(
             detect_active_slot_from("androidboot.slot_suffix=_b", ""),
+            "_b"
+        );
+        assert_eq!(
+            detect_active_slot_from("", "androidboot.slot_suffix = \"_b\""),
             "_b"
         );
         assert_eq!(

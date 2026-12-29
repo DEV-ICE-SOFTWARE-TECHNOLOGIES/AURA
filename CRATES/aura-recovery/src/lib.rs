@@ -978,7 +978,7 @@ mod tests {
     #[test]
     fn recovery_wifi_quirks_explicit_resolver_and_ephemeral_ticket() {
         let db = RecoveryQuirksDb::load_embedded().expect("embedded recovery quirks");
-        let myron = db.match_profile("sm8850", "POCO", "myron").unwrap();
+        let myron = db.match_profile("canoe", "POCO", "myron").unwrap();
         assert_eq!(myron.id, "xiaomi-myron-sm8850");
         assert_eq!(myron.recovery_wifi.iface_name, "wlan0");
         assert!(myron.recovery_wifi.modules.iter().any(|m| m == "cnss2.ko"));
@@ -987,7 +987,14 @@ mod tests {
                 .recovery_wifi
                 .modules
                 .iter()
-                .any(|m| m == "qca_cld3_wlan.ko")
+                .any(|m| m == "qca_cld3_peach_v2.ko")
+        );
+        assert!(
+            myron
+                .dlkm_touch
+                .extra_modules
+                .iter()
+                .any(|m| m == "focaltech_touch_3683")
         );
         assert!(
             myron

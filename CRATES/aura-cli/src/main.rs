@@ -526,12 +526,10 @@ mod live_linux {
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                     .unwrap_or_default()
             };
+            let hw = probe_hardware_identity();
+            let dev = hw.authoritative_device_id().unwrap_or("");
             let matched = quirks_db.as_ref().and_then(|db| {
-                db.match_profile(
-                    &gp("ro.board.platform"),
-                    &gp("ro.product.brand"),
-                    &gp("ro.product.vendor.device"),
-                )
+                db.match_profile(&gp("ro.board.platform"), &gp("ro.product.brand"), dev)
             });
             let (hydration, live_sess) =
                 aura_recovery::runtime::RecoveryRuntimeOrchestrator::hydrate_with_wifi(
@@ -1656,12 +1654,13 @@ mod live_linux {
                                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                                 .unwrap_or_default()
                         };
+                        let hw = probe_hardware_identity();
                         let plat = gp("ro.board.platform");
                         let brand = gp("ro.product.brand");
-                        let dev = gp("ro.product.vendor.device");
+                        let dev = hw.authoritative_device_id().unwrap_or("");
                         let matched = quirks_db
                             .as_ref()
-                            .and_then(|db| db.match_profile(&plat, &brand, &dev));
+                            .and_then(|db| db.match_profile(&plat, &brand, dev));
                         if wifi_session.is_none() {
                             match aura_recovery::runtime::wifi::RecoveryWifiSession::bring_up(
                                 matched,

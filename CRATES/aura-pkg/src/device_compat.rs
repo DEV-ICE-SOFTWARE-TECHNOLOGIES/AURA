@@ -41,9 +41,18 @@ pub struct HardwareIdentity {
     pub android_api: Option<u32>,
 }
 
+/// Returns true for generic vendor partition placeholders that must fall through to SKU/ODM IDs.
+fn is_generic_vendor_placeholder(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "mivendor" | "qssi" | "missi" | "miproduct" | "generic"
+    )
+}
+
 impl HardwareIdentity {
     /// Builds identity from Android/Recovery properties (strict precedence:
-    /// `ro.product.vendor.device` -> `ro.boot.hardware.sku` -> `ro.product.odm.device`).
+    /// `ro.product.vendor.device` -> `ro.boot.hardware.sku` -> `ro.product.odm.device`),
+    /// skipping generic vendor placeholders such as Xiaomi's `mivendor`.
     pub fn from_android_props(
         vendor_device: Option<&str>,
         boot_sku: Option<&str>,
@@ -55,7 +64,7 @@ impl HardwareIdentity {
             .into_iter()
             .flatten()
             .map(str::trim)
-            .find(|s| !s.is_empty())
+            .find(|s| !s.is_empty() && !is_generic_vendor_placeholder(s))
             .map(str::to_string);
         let soc = board_platform
             .map(str::trim)
@@ -344,10 +353,20 @@ mod tests {
         let hw_fb = HardwareIdentity::from_fastboot("myron", None);
         assert!(match_device_in_index(&idx, &hw_fb).is_some());
 
-        // Fallback order ignores empty vendor_device
+        // Fallback order ignores empty vendor_device and generic placeholders (e.g. Xiaomi "mivendor")
         let hw_odm =
             HardwareIdentity::from_android_props(Some(""), None, Some("myron"), None, None);
         assert_eq!(hw_odm.authoritative_device_id(), Some("myron"));
+
+        let hw_mivendor = HardwareIdentity::from_android_props(
+            Some("mivendor"),
+            Some("myron"),
+            Some("myron"),
+            Some("canoe"),
+            Some(37),
+        );
+        assert_eq!(hw_mivendor.authoritative_device_id(), Some("myron"));
+        assert_eq!(hw_mivendor.soc_platform.as_deref(), Some("canoe"));
 
         // Mismatched SoC or device rejected
         let hw_bad_soc =

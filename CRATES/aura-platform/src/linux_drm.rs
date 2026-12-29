@@ -1713,17 +1713,34 @@ pub struct RecoveryDisplay {
 
 impl RecoveryDisplay {
     pub fn open() -> Result<Self, PlatformError> {
-        let inner = match DrmKmsBackend::open() {
-            Ok(drm) => RecoveryBackendInner::Drm(Box::new(drm)),
-            Err(drm_err) => match FbdevBackend::open() {
-                Ok(fb) => RecoveryBackendInner::Fbdev(fb),
-                Err(fb_err) => {
-                    return Err(PlatformError::Display(format!(
-                        "Recovery display init failed (DRM: {drm_err}; fbdev: {fb_err})"
-                    )));
+        // On GKI 2.0 devices with `androidboot.load_modules_parallel=true`, msm_drm may register
+        // /dev/dri/card0 a few seconds after recovery init starts. Retry cleanly up to 10s.
+        let mut last_err = String::new();
+        let mut opened = None;
+        for attempt in 0..40u32 {
+            match DrmKmsBackend::open() {
+                Ok(drm) => {
+                    opened = Some(RecoveryBackendInner::Drm(Box::new(drm)));
+                    break;
                 }
-            },
-        };
+                Err(drm_err) => match FbdevBackend::open() {
+                    Ok(fb) => {
+                        opened = Some(RecoveryBackendInner::Fbdev(fb));
+                        break;
+                    }
+                    Err(fb_err) => {
+                        last_err = format!(
+                            "Recovery display init failed (DRM: {drm_err}; fbdev: {fb_err})"
+                        );
+                        if attempt == 0 {
+                            eprintln!("[aura-recovery] Waiting for DRM/fbdev display ({last_err})");
+                        }
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                },
+            }
+        }
+        let inner = opened.ok_or(PlatformError::Display(last_err))?;
         let vol_max = detect_media_volume_steps();
         let default_step = (vol_max * 2) / 3;
         let (audio, vol_current) = if let Some(aera) = AeraAudioClient::start() {

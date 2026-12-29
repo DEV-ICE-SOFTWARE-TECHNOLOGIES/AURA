@@ -21,7 +21,7 @@ id = "xiaomi-hyperos4-poco-f8-ultra"
 family = "POCO F8 Ultra / HyperOS 4 (Android 16)"
 manufacturers = ["POCO", "Xiaomi"]
 codenames = ["myron"]
-soc_prefixes = ["sm8850"]
+soc_prefixes = ["canoe", "sm8850"]
 bypass_charging_nodes = ["/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/charging_enabled"]
 backlight_paths = ["/sys/class/backlight/panel0-backlight/brightness"]
 drm_panel_mode = "video_or_command_atomic"
@@ -117,11 +117,11 @@ iface_name = "wlan0"
 [[device]]
 id = "xiaomi-myron-sm8850"
 match_device = ["myron"]
-match_platform = ["sm8850"]
+match_platform = ["canoe", "sm8850"]
 match_brand = []
 
 [device.dlkm_touch]
-extra_modules = ["goodix_core", "xiaomi_touch"]
+extra_modules = ["xiaomi_touch", "focaltech_touch_3683"]
 firmware_dir = "/vendor/firmware"
 load_delay_ms = 800
 
@@ -133,7 +133,7 @@ borrow_timeout_ms = 8000
 supported = true
 
 [device.recovery_wifi]
-modules = ["cnss2.ko", "qca_cld3_wlan.ko"]
+modules = ["cnss2.ko", "qca_cld3_peach_v2.ko"]
 firmware_dirs = ["/mnt/aura_vendor/firmware", "/mnt/aura_vendor/firmware_mnt/image"]
 helper_daemons = ["cnss-daemon"]
 wpa_supplicant_paths = ["/mnt/aura_vendor/bin/hw/wpa_supplicant", "/mnt/aura_system/system/bin/wpa_supplicant"]
