@@ -5,10 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Developer Wiki — DEV-ICE AURA</title>
   <meta name="description" content="Complete developer documentation for DEV-ICE AURA-SU: Zero-Touch GKI 2.0 aura_su.ko (Generic Netlink aura_su_v1), Pure-Rust aurad, randomized Launcher Icon, Systemless Modules 2.0 (EROFS), AURA Tune, single self-contained AURA-VXXXXXX.zip, and companion Root Manager support." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./portal.css" />
   <style>
     .wiki-shell {
       display: grid;
@@ -108,36 +106,81 @@
   </style>
 </head>
 <body>
-  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
-
-  <div class="aura-showcase-hud">
-    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
-      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
-    </button>
-    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
-  </div>
-
-  <header class="cds-header" role="banner">
-    <a class="cds-header__brand" href="index.html">
-      <span class="cds-header__prefix">AURA</span>
-      <span class="cds-header__name">DEV-ICE AURA</span>
+  <!-- Unified Sticky IBM Carbon Header (48px) -->
+  <header class="portal-header" role="banner">
+    <a class="portal-brand" href="./index.html">
+      <span class="portal-brand__mark">AURA</span>
+      <span class="portal-brand__name">AURA</span>
     </a>
-    <nav class="cds-header__nav" aria-label="Primary">
-      <a href="index.html#install">Install AURA-SU</a>
-      <a href="index.html#modes">Trust Modes</a>
-      <a href="index.html#security">Proof &amp; Security</a>
-      <a href="hub.html">Online Hub</a>
-      <a href="webflash.html">Web Installer</a>
-      <a href="simulator.html">Simulator</a>
-      <a href="wiki.html" class="is-active">Wiki</a>
+
+    <nav class="portal-nav" aria-label="Primary">
+      <a class="portal-nav__link" href="./index.html">Overview</a>
+      <a class="portal-nav__link" href="./webflash.html">WebFlash</a>
+      <a class="portal-nav__link" href="./gapps-builder.html">GApps</a>
+      <a class="portal-nav__link" href="./simulator.html">Simulator</a>
+      <a class="portal-nav__link is-active" href="./wiki.html" aria-current="page">Docs</a>
+      <span class="portal-nav__indicator" aria-hidden="true"></span>
     </nav>
-    <div class="cds-header__actions">
-      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
-      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
-      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
-      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+
+    <div class="portal-actions">
+      <div class="portal-dropdown">
+        <button class="portal-action-btn" type="button" data-dropdown-toggle aria-expanded="false" aria-haspopup="menu">
+          <span>Tools</span>
+          <span class="portal-caret" aria-hidden="true">&#9662;</span>
+        </button>
+        <div class="portal-dropdown__menu" role="menu">
+          <a class="portal-dropdown__item" href="./hub.html" role="menuitem">
+            <strong>Online Hub</strong>
+            <span>Modules, ROMs &amp; Starters</span>
+          </a>
+          <a class="portal-dropdown__item" href="./studio.html" role="menuitem">
+            <strong>Wizard Studio</strong>
+            <span>Schema v2 / v3 Authoring</span>
+          </a>
+        </div>
+      </div>
+
+      <button id="themeToggle" class="portal-action-btn" type="button" title="Cycle IBM Carbon themes (Gray 100 / Gray 90 / Gray 10 / White)">
+        <span class="mono" id="themeLabel">G100</span>
+      </button>
+
+      <a class="portal-action-btn portal-action-btn--primary portal-action-btn--gh" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        <span>GitHub</span>
+        <span aria-hidden="true">&#8599;</span>
+      </a>
+
+      <button class="portal-menu-btn" type="button" data-drawer-toggle aria-expanded="false" aria-controls="portalDrawer" aria-label="Open navigation menu">
+        <span class="portal-menu-icon" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
+        </span>
+      </button>
+    </div>
+
+    <div class="portal-scroll-rail" aria-hidden="true">
+      <div class="portal-scroll-rail__bar"></div>
     </div>
   </header>
+
+  <div class="portal-drawer-backdrop" id="portalDrawerBackdrop"></div>
+  <aside class="portal-drawer" id="portalDrawer" aria-label="Mobile Navigation" aria-hidden="true">
+    <span class="portal-drawer__label">Navigation</span>
+    <a class="portal-drawer__link" href="./index.html"><span>Overview</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./webflash.html"><span>WebFlash</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./gapps-builder.html"><span>GApps</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./simulator.html"><span>Simulator</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link is-active" href="./wiki.html"><span>Docs</span><span aria-hidden="true">&rarr;</span></a>
+    <span class="portal-drawer__label">Tools</span>
+    <a class="portal-drawer__link" href="./hub.html"><span>Online Hub</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./studio.html"><span>Wizard Studio</span><span aria-hidden="true">&rarr;</span></a>
+    <div class="portal-drawer__footer">
+      <a class="p-btn p-btn--primary p-btn--compact" style="flex:1;" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        <span>GitHub</span>
+        <span class="p-btn__arrow" aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
+  </aside>
 
   <div class="wiki-shell">
     <aside class="wiki-sidebar" aria-label="Documentation Navigation">
@@ -157,11 +200,40 @@
           <h1 id="wikiTitle">AURA-SU Developer Wiki</h1>
         </div>
         <div class="wiki-meta-row">
-          <a class="cds-btn cds-btn--secondary" href="wiki.html">Developer Wiki</a>
-          <a class="cds-btn cds-btn--secondary" href="wiki.html?doc=packaging">AIO Packaging Spec</a>
+          <a class="cds-btn cds-btn--secondary" href="./wiki.html">Developer Wiki</a>
+          <a class="cds-btn cds-btn--secondary" href="./wiki.html?doc=packaging">AIO Packaging Spec</a>
           <a class="cds-btn cds-btn--ghost" id="wikiEditLink" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/DOCS/WIKI.md" target="_blank" rel="noopener">Edit on GitHub &#8599;</a>
         </div>
       </div>
+
+      <details class="dl-accordion" style="margin:0 0 24px;">
+        <summary>
+          <span>Monorepo Architecture &amp; UAPI License Boundary</span>
+          <span class="dl-accordion__chev" aria-hidden="true">&#9662;</span>
+        </summary>
+        <div class="dl-accordion__body">
+          <div class="verify-shell" style="margin-top:16px;border-left-color:#4589ff;">
+            <div class="verify-shell__hdr"><span>AURA REPOSITORY LAYOUT</span><span>PURE RUST &harr; GPLV2 LKM</span></div>
+            <pre><code>AURA/
+├── CRATES/                 # Pure-Rust crates (MIT OR Apache-2.0)
+│   ├── aura-su/            # aura_su_v1 client, Ed25519 auth, aura-init &amp; AVB0/AVBf
+│   ├── aura-avb/           # OS-free AVB2 keygen, vbmeta signer &amp; vault-keys.enc
+│   ├── aura-tune/          # Stage 1 ZRAM/MGLRU/BBR/uclamp &amp; gated Adreno DTBO
+│   ├── aura-pkg/           # Schema v2/v3 modules, GApps gates &amp; DIOS hub filter
+│   ├── aura-core/          # IBM Carbon v11 UI, EN/DE i18n &amp; Trust Bar
+│   ├── aura-platform/      # Android 10–17 AuraBridge &amp; DRM/KMS Recovery
+│   ├── aura-cli/           # `aura`, `aurad` &amp; multi-call `su` shim
+│   ├── aura-super/         # Pure-Rust liblp, aura_core anchor, RO2RW &amp; DFE
+│   ├── aura-files/         # FUSE-bypass VFS &amp; E2EE Cloud Backup
+│   └── aura-{recovery,term,linux,webui,wasm}/
+├── KERNEL/aura-su-lkm/     # Isolated GPLv2-only GKI 2.0 LKM (aura_su.ko)
+├── ANDROID/                # AuraBridge.dex &amp; frozen Zero-UI AuraTrigger stub
+├── PACKAGING/              # Single self-contained AURA-VXXXXXX.zip template
+├── REGISTRY/               # Online Hub &amp; device-quirks.toml
+└── DOCS/                   # WIKI.md &amp; AURA-ROOT-AIO-PACKAGING.md</code></pre>
+          </div>
+        </div>
+      </details>
 
       <article class="md-body" id="wikiContent">
         <p class="mono">Loading DOCS/WIKI.md...</p>
@@ -169,8 +241,30 @@
     </main>
   </div>
 
-  <script src="kinetic-bg.js"></script>
-  <script src="app.js"></script>
+  
+  <footer class="portal-footer">
+    <div class="p-container portal-footer__row">
+      <div class="portal-footer__brand">
+        <strong>AURA</strong>
+        <span>&middot; Pure Rust (MIT / Apache-2.0) + Isolated GKI LKM (GPLv2-only)</span>
+      </div>
+      <div class="portal-footer__links">
+        <a href="./index.html">Overview</a>
+        <a href="./webflash.html">WebFlash</a>
+        <a href="./gapps-builder.html">GApps</a>
+        <a href="./simulator.html">Simulator</a>
+        <a href="./hub.html">Hub</a>
+        <a href="./studio.html">Studio</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+        <button class="motion-toggle" type="button" data-motion-toggle aria-pressed="false">
+          <span class="motion-toggle__dot" aria-hidden="true"></span>
+          <span data-motion-label>Motion: On</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./carbon-motion.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
     const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -182,8 +276,8 @@
       s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\x00C${codes.length - 1}\x00`; });
       s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, l, h) => {
         let href = h;
-        if (/^(?:\.\.?\/)?(?:docs\/)?AURA-ROOT-AIO-PACKAGING\.md(#.*)?$/i.test(h)) href = "wiki.html?doc=packaging";
-        else if (/^(?:\.\.?\/)?(?:docs\/)?WIKI\.md(#.*)?$/i.test(h)) href = "wiki.html";
+        if (/^(?:\.\.?\/)?(?:docs\/)?AURA-ROOT-AIO-PACKAGING\.md(#.*)?$/i.test(h)) href = "./wiki.html?doc=packaging";
+        else if (/^(?:\.\.?\/)?(?:docs\/)?WIKI\.md(#.*)?$/i.test(h)) href = "./wiki.html";
         return `<a href="${href}"${/^https?:\/\//i.test(href) ? ' target="_blank" rel="noopener"' : ""}>${l}</a>`;
       });
       s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>");
@@ -263,7 +357,7 @@
         $("wikiTitle").textContent = "AURA-SU & Packaging Specification";
         $("wikiEditLink").href = "https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/DOCS/AURA-ROOT-AIO-PACKAGING.md";
       }
-      const urls = [`docs/${fileName}`, `../DOCS/${fileName}`, `https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/DOCS/${fileName}`];
+      const urls = [`./docs/${fileName}`, `../DOCS/${fileName}`, `https://raw.githubusercontent.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/main/DOCS/${fileName}`];
       let md = null;
       for (const u of urls) {
         try { const r = await fetch(u); if (r.ok) { md = await r.text(); break; } } catch (_) {}

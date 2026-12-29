@@ -5,10 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WebUSB ADB &amp; AURA-SU Web Installer — DEV-ICE AURA</title>
   <meta name="description" content="Install AURA-SU over USB-C directly from Chrome or Edge via WebUSB ADB &amp; WebFastboot — push SHA-256-verified setup ZIPs, launch the 120 Hz GPU Touch GUI, and mirror your screen live." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./portal.css" />
   <script type="importmap">
   {
     "imports": {
@@ -24,7 +22,7 @@
   }
   </script>
   <style>
-    .wf-wrap { padding: 48px 0 56px; min-height: calc(100vh - 48px); }
+    .wf-wrap { padding: 24px 0 56px; min-height: calc(100vh - 48px); }
     .wf-top {
       display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
       gap: 16px; padding: 24px 0 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
@@ -114,36 +112,81 @@
   </style>
 </head>
 <body>
-  <canvas id="auraKineticBg" aria-hidden="true"></canvas>
-
-  <div class="aura-showcase-hud">
-    <button class="aura-hud-pill" id="hudChapterBtn" type="button">
-      <span>IBM KINETIC ·</span><strong data-aura-chapter>ORBITAL BONDS</strong><span>&rarr;</span>
-    </button>
-    <button class="cds-btn cds-btn--primary" id="hudReturnBtn" type="button"><span>Return to AURA</span><span>&rarr;</span></button>
-  </div>
-
-  <header class="cds-header" role="banner">
-    <a class="cds-header__brand" href="index.html">
-      <span class="cds-header__prefix">AURA</span>
-      <span class="cds-header__name">DEV-ICE AURA</span>
+  <!-- Unified Sticky IBM Carbon Header (48px) -->
+  <header class="portal-header" role="banner">
+    <a class="portal-brand" href="./index.html">
+      <span class="portal-brand__mark">AURA</span>
+      <span class="portal-brand__name">AURA</span>
     </a>
-    <nav class="cds-header__nav" aria-label="Primary">
-      <a href="index.html#install">Install AURA-SU</a>
-      <a href="index.html#modes">Trust Modes</a>
-      <a href="index.html#security">Proof &amp; Security</a>
-      <a href="hub.html">Online Hub</a>
-      <a href="webflash.html" class="is-active">Web Installer</a>
-      <a href="simulator.html">Simulator</a>
-      <a href="wiki.html">Wiki</a>
+
+    <nav class="portal-nav" aria-label="Primary">
+      <a class="portal-nav__link" href="./index.html">Overview</a>
+      <a class="portal-nav__link is-active" href="./webflash.html" aria-current="page">WebFlash</a>
+      <a class="portal-nav__link" href="./gapps-builder.html">GApps</a>
+      <a class="portal-nav__link" href="./simulator.html">Simulator</a>
+      <a class="portal-nav__link" href="./wiki.html">Docs</a>
+      <span class="portal-nav__indicator" aria-hidden="true"></span>
     </nav>
-    <div class="cds-header__actions">
-      <button id="kineticToggle" class="cds-header__btn is-on" type="button"><span class="mono">KINETIC: ON</span></button>
-      <button id="showcaseToggle" class="cds-header__btn" type="button"><span class="mono">SCREENSAVER</span></button>
-      <button id="themeToggle" class="cds-header__btn" type="button"><span class="mono" id="themeLabel">G100</span></button>
-      <a class="cds-header__btn cds-header__btn--primary" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">GitHub &#8599;</a>
+
+    <div class="portal-actions">
+      <div class="portal-dropdown">
+        <button class="portal-action-btn" type="button" data-dropdown-toggle aria-expanded="false" aria-haspopup="menu">
+          <span>Tools</span>
+          <span class="portal-caret" aria-hidden="true">&#9662;</span>
+        </button>
+        <div class="portal-dropdown__menu" role="menu">
+          <a class="portal-dropdown__item" href="./hub.html" role="menuitem">
+            <strong>Online Hub</strong>
+            <span>Modules, ROMs &amp; Starters</span>
+          </a>
+          <a class="portal-dropdown__item" href="./studio.html" role="menuitem">
+            <strong>Wizard Studio</strong>
+            <span>Schema v2 / v3 Authoring</span>
+          </a>
+        </div>
+      </div>
+
+      <button id="themeToggle" class="portal-action-btn" type="button" title="Cycle IBM Carbon themes (Gray 100 / Gray 90 / Gray 10 / White)">
+        <span class="mono" id="themeLabel">G100</span>
+      </button>
+
+      <a class="portal-action-btn portal-action-btn--primary portal-action-btn--gh" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        <span>GitHub</span>
+        <span aria-hidden="true">&#8599;</span>
+      </a>
+
+      <button class="portal-menu-btn" type="button" data-drawer-toggle aria-expanded="false" aria-controls="portalDrawer" aria-label="Open navigation menu">
+        <span class="portal-menu-icon" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
+        </span>
+      </button>
+    </div>
+
+    <div class="portal-scroll-rail" aria-hidden="true">
+      <div class="portal-scroll-rail__bar"></div>
     </div>
   </header>
+
+  <div class="portal-drawer-backdrop" id="portalDrawerBackdrop"></div>
+  <aside class="portal-drawer" id="portalDrawer" aria-label="Mobile Navigation" aria-hidden="true">
+    <span class="portal-drawer__label">Navigation</span>
+    <a class="portal-drawer__link" href="./index.html"><span>Overview</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link is-active" href="./webflash.html"><span>WebFlash</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./gapps-builder.html"><span>GApps</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./simulator.html"><span>Simulator</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./wiki.html"><span>Docs</span><span aria-hidden="true">&rarr;</span></a>
+    <span class="portal-drawer__label">Tools</span>
+    <a class="portal-drawer__link" href="./hub.html"><span>Online Hub</span><span aria-hidden="true">&rarr;</span></a>
+    <a class="portal-drawer__link" href="./studio.html"><span>Wizard Studio</span><span aria-hidden="true">&rarr;</span></a>
+    <div class="portal-drawer__footer">
+      <a class="p-btn p-btn--primary p-btn--compact" style="flex:1;" href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA" target="_blank" rel="noopener">
+        <span>GitHub</span>
+        <span class="p-btn__arrow" aria-hidden="true">&#8599;</span>
+      </a>
+    </div>
+  </aside>
 
   <main class="wf-wrap">
     <div class="container">
@@ -168,7 +211,25 @@
         <span class="mono">WEBUSB CHECK</span>
       </div>
 
-      <div class="wf-grid">
+      <!-- IBM Carbon 3-Tab Workflow Bar (Hash-Synced: #root / #dios / #vault) -->
+      <div class="wf-tabs" role="tablist" aria-label="WebFlash Workspace" data-wf-tabs>
+        <button class="wf-tab is-active" type="button" role="tab" id="wfTabRoot" data-wf-tab="root" aria-selected="true" aria-controls="wfPanelRoot">
+          <span class="wf-tab__label">AURA Root</span>
+          <span class="wf-tab__sub">ADB &middot; WebPatcher &middot; Recovery Hijack</span>
+        </button>
+        <button class="wf-tab" type="button" role="tab" id="wfTabDios" data-wf-tab="dios" aria-selected="false" aria-controls="wfPanelDios">
+          <span class="wf-tab__label">DIOS OS <span class="p-badge p-badge--cyan">PHASE 5</span></span>
+          <span class="wf-tab__sub">Signed Device-ID Gate &middot; 1-Pass Offline</span>
+        </button>
+        <button class="wf-tab" type="button" role="tab" id="wfTabVault" data-wf-tab="vault" aria-selected="false" aria-controls="wfPanelVault">
+          <span class="wf-tab__label">Vault / AVB</span>
+          <span class="wf-tab__sub">AVB Yellow Auto-Sync Relock</span>
+        </button>
+        <span class="wf-tabs__indicator" aria-hidden="true"></span>
+      </div>
+
+      <div class="wf-tabpanel is-active" id="wfPanelRoot" data-wf-panel="root" role="tabpanel" aria-labelledby="wfTabRoot">
+        <div class="wf-grid">
         <!-- Col 1: Device Telemetry & Packages -->
         <div>
           <section class="panel">
@@ -205,13 +266,13 @@
                     <small>Complete AURA-SU offline bundle · all GKI 2.0 KMIs · zero internet required</small>
                   </div>
                 </a>
-                <button class="pkg-item" type="button" data-url="releases/AURA.zip" data-name="AURA.zip">
+                <button class="pkg-item" type="button" data-url="./releases/AURA.zip" data-name="AURA.zip">
                   <div>
                     <strong>AURA.zip (Latest CI Artifact)</strong>
                     <small>4-Step Kiosk Setup · Module-Free /data/adb/aura/</small>
                   </div>
                 </button>
-                <button class="pkg-item" type="button" data-url="releases/aura-arm64" data-name="aura-arm64">
+                <button class="pkg-item" type="button" data-url="./releases/aura-arm64" data-name="aura-arm64">
                   <div>
                     <strong>aura-arm64 (Static Binary)</strong>
                     <small>Direct /data/local/tmp/aura live runner</small>
@@ -270,8 +331,8 @@
         </section>
       </div>
 
-      <!-- Phase 8: AURA WebPatcher (WASM) + 3-Stage Auto-Acquire Cascade + WebFastboot 4-Step Wizard -->
-      <section class="panel" id="webPatcherSection" style="margin-top:24px;">
+        <!-- Phase 8: AURA WebPatcher (WASM) + 3-Stage Auto-Acquire Cascade + WebFastboot 4-Step Wizard -->
+        <section class="panel" id="webPatcherSection" style="margin-top:24px;">
         <div class="panel__hdr">
           <span>AURA WebPatcher (Pure-Rust WASM) · 3-Stage Auto-Acquire + WebFastboot</span>
           <span class="mono" id="wpWasmStatus">WASM STANDBY · ZERO SERVER UPLOADS</span>
@@ -323,68 +384,39 @@
           <div class="term" id="wpLog" style="height:150px;">[aura-webpatcher] Pure-Rust WASM WebPatcher ready. Drop a boot.img/init_boot.img or connect WebFastboot.</div>
         </div>
       </section>
-      <!-- AURA Vault: Automatic AURA <-> WebFlash Handshake & 1-Click AVB Yellow Relock -->
-      <section class="panel" id="auraVaultWizard" style="margin-top:24px;">
+
+        <!-- Universal AURA Recovery: Stock-Recovery-Hijack (Zero-Import WASM) -->
+        <section class="panel" id="recoveryHijackWizard" style="margin-top:24px;">
         <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <span id="avbPanelTitle">AURA Vault · AVB Yellow Relock (Auto-Sync)</span>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <span class="mono" id="avbWizardStatus">ZERO-PLAINTEXT-KEY · PURE-RUST WASM</span>
-            <button class="util-btn" type="button" id="btnAvbLangEn" style="padding:4px 8px;">EN</button>
-            <button class="util-btn" type="button" id="btnAvbLangDe" style="padding:4px 8px;">DE</button>
-          </div>
+          <span>Universal AURA Recovery · Stock Hijack &amp; Donor Bridge</span>
+          <span class="mono">RECOVERY.IMG · BOOT.IMG · VENDOR_BOOT V4 · 0-IMPORT WASM</span>
         </div>
         <div class="panel__body">
-          <div class="spec-grid" style="grid-template-columns:repeat(5,1fr);">
-            <div class="spec-tile"><span class="spec-tile__k">1 · SYNC</span><span class="spec-tile__v" id="avbStep1">Waiting ADB</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">2 · DRY-RUN</span><span class="spec-tile__v" id="avbStep2">Gate Locked</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">3 · BACKUP</span><span class="spec-tile__v" id="avbStep3">vault-keys.enc</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">4 · RELOCK</span><span class="spec-tile__v" id="avbStep4">Blocked</span></div>
-            <div class="spec-tile"><span class="spec-tile__k">5 · RE-IMPORT</span><span class="spec-tile__v" id="avbStep5">Post-Lock</span></div>
-          </div>
-
           <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-            <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoSync">1. Connect &amp; Sync with AURA (WebUSB ADB)</button>
-            <button class="util-btn" type="button" id="btnAvbDownloadBackup" disabled>Download encrypted vault-keys.enc backup</button>
-          </div>
-
-          <div id="avbGateBanner" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;font-size:0.82rem;color:var(--text-1);">
-            Connect via WebUSB ADB to fetch and WASM-verify the AURA Vault handoff manifest.
-          </div>
-
-          <div id="avbRedWarning" style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid #da1e28;border-left:4px solid #da1e28;">
-            <div class="mono" id="avbRedWarnText" style="font-size:0.78rem;color:#ff8389;">
-              WARNING: `fastboot flashing lock` performs a FACTORY RESET (/data wipe). NEVER disable 'OEM Unlocking' in Developer Options.
-            </div>
-            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--text-1);cursor:pointer;">
-              <input type="checkbox" id="chkAvbBackupSaved" disabled />
-              <span id="avbBackupConfirmLabel">I have safely stored the encrypted key backup (AURAVLT1).</span>
+            <button class="cds-btn cds-btn--secondary" type="button" id="btnRecPickFile">Load Stock recovery.img / vendor_boot.img</button>
+            <input id="recFileInput" type="file" accept=".img" hidden />
+            <select id="recModeSelect" class="util-btn" aria-label="Hijack Mode">
+              <option value="auto">Mode: Auto (Stock / Donor)</option>
+              <option value="stock">Mode: Stock Hijack</option>
+              <option value="donor">Mode: Donor Bridge</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
+              <input type="checkbox" id="chkRecLegacy" checked /> Legacy fallback
             </label>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-              <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoRelock" disabled style="background:#da1e28;border-color:#da1e28;">4. Start 1-Click AVB Yellow Relock</button>
-              <button class="util-btn" type="button" id="btnAvbReimport">5. Push encrypted vault-keys.enc back via WebUSB ADB</button>
-              <input type="file" id="avbReimportInput" accept=".enc" style="display:none;" />
-            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
+              <input type="checkbox" id="chkRecSplit" checked /> Split-Stage stub
+            </label>
+            <button class="cds-btn cds-btn--primary" type="button" id="btnRecHijack" disabled>Hijack in Browser RAM</button>
+            <button class="util-btn" type="button" id="btnRecDownload" disabled>Download Hijacked Image</button>
           </div>
-
-          <div id="avbConfirmDeviceBanner" style="display:none;padding:14px;background:#161616;border:2px solid #f1c21b;color:#f1c21b;font-weight:600;font-size:0.95rem;">
-            CONFIRM ON YOUR PIXEL 7 PRO NOW: Use Volume + Power on the device screen to confirm locking.
-          </div>
-
-          <details style="margin-top:4px;">
-            <summary class="mono" style="cursor:pointer;font-size:0.75rem;color:var(--text-2);">Offline / Manual WASM Fallback Tools (keygen / demo verify / manual flash)</summary>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px;">
-              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbKeygenDemo">Generate RSA-4096 pkmd.bin (WASM RAM)</button>
-              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbVerifyDemo">Verify Full AVB2 Lock-Set (WASM Demo)</button>
-              <button class="util-btn" type="button" id="btnAvbFlashKey" disabled>Manual: erase + flash avb_custom_key</button>
-            </div>
-          </details>
-
-          <div class="term" id="avbLog" style="height:130px;">[aura-vault] Hard dry-run gate active. Connect to AURA via WebUSB ADB to sync verified state.</div>
+          <div class="term" id="recLog" style="height:110px;">[aura-recovery] Zero-import WASM Stock-Recovery-Hijack ready. Load any stock vendor_boot.img (v4), recovery.img, or donor image (or fetch via Stage 3 OTA Range above).</div>
         </div>
       </section>
+      </div>
 
-      <!-- AURA DIOS Installer: Pinned Ed25519 Device-ID Gate & 1-Pass Offline Bundler -->
-      <section class="panel" id="diosInstallerSection" style="margin-top:24px;">
+      <div class="wf-tabpanel" id="wfPanelDios" data-wf-panel="dios" role="tabpanel" aria-labelledby="wfTabDios" hidden>
+        <!-- AURA DIOS Installer: Pinned Ed25519 Device-ID Gate & 1-Pass Offline Bundler -->
+        <section class="panel" id="diosInstallerSection" style="margin-top:0;">
         <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <span id="diosPanelTitle">AURA DIOS Installer · Signed Device-ID Gate &amp; 1-Pass Offline Builder</span>
           <div style="display:flex;gap:8px;align-items:center;">
@@ -477,39 +509,95 @@
           <div class="term" id="diosLog" style="height:130px;">[dios-installer] Pinned Ed25519 trust anchor loaded (0a79a9a1...ace45fd). Flash remains locked until verified device match &amp; published release.</div>
         </div>
       </section>
+      </div>
 
-      <!-- Universal AURA Recovery: Stock-Recovery-Hijack (Zero-Import WASM) -->
-      <section class="panel" id="recoveryHijackWizard" style="margin-top:24px;">
+      <div class="wf-tabpanel" id="wfPanelVault" data-wf-panel="vault" role="tabpanel" aria-labelledby="wfTabVault" hidden>
+        <!-- AURA Vault: Automatic AURA <-> WebFlash Handshake & 1-Click AVB Yellow Relock -->
+        <section class="panel" id="auraVaultWizard" style="margin-top:0;">
         <div class="panel__hdr" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <span>Universal AURA Recovery · Stock Hijack &amp; Donor Bridge</span>
-          <span class="mono">RECOVERY.IMG · BOOT.IMG · VENDOR_BOOT V4 · 0-IMPORT WASM</span>
+          <span id="avbPanelTitle">AURA Vault · AVB Yellow Relock (Auto-Sync)</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="mono" id="avbWizardStatus">ZERO-PLAINTEXT-KEY · PURE-RUST WASM</span>
+            <button class="util-btn" type="button" id="btnAvbLangEn" style="padding:4px 8px;">EN</button>
+            <button class="util-btn" type="button" id="btnAvbLangDe" style="padding:4px 8px;">DE</button>
+          </div>
         </div>
         <div class="panel__body">
-          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-            <button class="cds-btn cds-btn--secondary" type="button" id="btnRecPickFile">Load Stock recovery.img / vendor_boot.img</button>
-            <input id="recFileInput" type="file" accept=".img" hidden />
-            <select id="recModeSelect" class="util-btn" aria-label="Hijack Mode">
-              <option value="auto">Mode: Auto (Stock / Donor)</option>
-              <option value="stock">Mode: Stock Hijack</option>
-              <option value="donor">Mode: Donor Bridge</option>
-            </select>
-            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
-              <input type="checkbox" id="chkRecLegacy" checked /> Legacy fallback
-            </label>
-            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-1);">
-              <input type="checkbox" id="chkRecSplit" checked /> Split-Stage stub
-            </label>
-            <button class="cds-btn cds-btn--primary" type="button" id="btnRecHijack" disabled>Hijack in Browser RAM</button>
-            <button class="util-btn" type="button" id="btnRecDownload" disabled>Download Hijacked Image</button>
+          <div class="spec-grid" style="grid-template-columns:repeat(5,1fr);">
+            <div class="spec-tile"><span class="spec-tile__k">1 · SYNC</span><span class="spec-tile__v" id="avbStep1">Waiting ADB</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">2 · DRY-RUN</span><span class="spec-tile__v" id="avbStep2">Gate Locked</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">3 · BACKUP</span><span class="spec-tile__v" id="avbStep3">vault-keys.enc</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">4 · RELOCK</span><span class="spec-tile__v" id="avbStep4">Blocked</span></div>
+            <div class="spec-tile"><span class="spec-tile__k">5 · RE-IMPORT</span><span class="spec-tile__v" id="avbStep5">Post-Lock</span></div>
           </div>
-          <div class="term" id="recLog" style="height:110px;">[aura-recovery] Zero-import WASM Stock-Recovery-Hijack ready. Load any stock vendor_boot.img (v4), recovery.img, or donor image (or fetch via Stage 3 OTA Range above).</div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+            <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoSync">1. Connect &amp; Sync with AURA (WebUSB ADB)</button>
+            <button class="util-btn" type="button" id="btnAvbDownloadBackup" disabled>Download encrypted vault-keys.enc backup</button>
+          </div>
+
+          <div id="avbGateBanner" style="padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-left:3px solid #f1c21b;font-size:0.82rem;color:var(--text-1);">
+            Connect via WebUSB ADB to fetch and WASM-verify the AURA Vault handoff manifest.
+          </div>
+
+          <div id="avbRedWarning" style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bg);border:1px solid #da1e28;border-left:4px solid #da1e28;">
+            <div class="mono" id="avbRedWarnText" style="font-size:0.78rem;color:#ff8389;">
+              WARNING: `fastboot flashing lock` performs a FACTORY RESET (/data wipe). NEVER disable 'OEM Unlocking' in Developer Options.
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--text-1);cursor:pointer;">
+              <input type="checkbox" id="chkAvbBackupSaved" disabled />
+              <span id="avbBackupConfirmLabel">I have safely stored the encrypted key backup (AURAVLT1).</span>
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              <button class="cds-btn cds-btn--primary" type="button" id="btnAvbAutoRelock" disabled style="background:#da1e28;border-color:#da1e28;">4. Start 1-Click AVB Yellow Relock</button>
+              <button class="util-btn" type="button" id="btnAvbReimport">5. Push encrypted vault-keys.enc back via WebUSB ADB</button>
+              <input type="file" id="avbReimportInput" accept=".enc" style="display:none;" />
+            </div>
+          </div>
+
+          <div id="avbConfirmDeviceBanner" style="display:none;padding:14px;background:#161616;border:2px solid #f1c21b;color:#f1c21b;font-weight:600;font-size:0.95rem;">
+            CONFIRM ON YOUR PIXEL 7 PRO NOW: Use Volume + Power on the device screen to confirm locking.
+          </div>
+
+          <details style="margin-top:4px;">
+            <summary class="mono" style="cursor:pointer;font-size:0.75rem;color:var(--text-2);">Offline / Manual WASM Fallback Tools (keygen / demo verify / manual flash)</summary>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px;">
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbKeygenDemo">Generate RSA-4096 pkmd.bin (WASM RAM)</button>
+              <button class="cds-btn cds-btn--secondary" type="button" id="btnAvbVerifyDemo">Verify Full AVB2 Lock-Set (WASM Demo)</button>
+              <button class="util-btn" type="button" id="btnAvbFlashKey" disabled>Manual: erase + flash avb_custom_key</button>
+            </div>
+          </details>
+
+          <div class="term" id="avbLog" style="height:130px;">[aura-vault] Hard dry-run gate active. Connect to AURA via WebUSB ADB to sync verified state.</div>
         </div>
       </section>
+      </div>
     </div>
   </main>
 
-  <script src="kinetic-bg.js"></script>
-  <script src="app.js"></script>
+  <footer class="portal-footer">
+    <div class="p-container portal-footer__row">
+      <div class="portal-footer__brand">
+        <strong>AURA</strong>
+        <span>&middot; Pure Rust (MIT / Apache-2.0) + Isolated GKI LKM (GPLv2-only)</span>
+      </div>
+      <div class="portal-footer__links">
+        <a href="./index.html">Overview</a>
+        <a href="./gapps-builder.html">GApps</a>
+        <a href="./simulator.html">Simulator</a>
+        <a href="./wiki.html">Docs</a>
+        <a href="./hub.html">Hub</a>
+        <a href="./studio.html">Studio</a>
+        <a href="https://github.com/DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+        <button class="motion-toggle" type="button" data-motion-toggle aria-pressed="false">
+          <span class="motion-toggle__dot" aria-hidden="true"></span>
+          <span data-motion-label>Motion: On</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./carbon-motion.js"></script>
   <script type="module">
     import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
     import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
@@ -540,8 +628,8 @@
     const credStore = new AdbWebCredentialStore("DEV-ICE AURA WebUSB");
     let adb = null;
     let mirrorActive = false;
-    let selectedUrl = "releases/AURA-Universal-Installer-arm64.zip";
-    let selectedName = "AURA-Universal-Installer-arm64.zip";
+    let selectedUrl = "./releases/AURA.zip";
+    let selectedName = "AURA.zip";
     let localFile = null;
     let physW = 1440, physH = 3120;
 
@@ -868,7 +956,7 @@
 
     async function ensureWpWasm() {
       if (wpWasm) return wpWasm;
-      const resp = await fetch("wasm/aura_wasm.wasm");
+      const resp = await fetch("./wasm/aura_wasm.wasm");
       if (!resp.ok) throw new Error("wasm/aura_wasm.wasm unavailable (build aura-wasm for wasm32)");
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {});
