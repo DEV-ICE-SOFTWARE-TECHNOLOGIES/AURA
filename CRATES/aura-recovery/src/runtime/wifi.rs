@@ -178,7 +178,7 @@ impl RecoveryWifiSession {
                 let deps = parse_modules_dep(&dep_raw);
                 let plan = resolve_explicit_modules_order(&deps, &q.recovery_wifi.modules, &state);
                 for rel_ko in &plan.load_order {
-                    let full = mod_dir.join(rel_ko);
+                    let full = super::dlkm_touch::resolve_ko_in_modules_dir(&mod_dir, rel_ko);
                     if !full.is_file() {
                         continue;
                     }

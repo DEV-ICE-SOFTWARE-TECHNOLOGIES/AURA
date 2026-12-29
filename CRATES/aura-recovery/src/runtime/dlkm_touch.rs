@@ -122,31 +122,65 @@ pub fn load_probe_state(path: &Path) -> DlkmProbeState {
         .unwrap_or_default()
 }
 
-fn find_modules_dir(override_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(d) = override_dir
-        && d.join("modules.dep").is_file()
-    {
-        return Some(d.to_path_buf());
+fn find_modules_dir_within(base: &Path) -> Option<PathBuf> {
+    if base.join("modules.dep").is_file() {
+        return Some(base.to_path_buf());
     }
-    for base in [
-        "/vendor_dlkm/lib/modules",
-        "/lib/modules",
-        "/mnt/aura_dlkm/lib/modules",
-    ] {
-        let p = Path::new(base);
-        if p.join("modules.dep").is_file() {
-            return Some(p.to_path_buf());
-        }
-        if let Ok(rd) = fs::read_dir(p) {
-            for ent in rd.filter_map(Result::ok) {
-                let sub = ent.path();
-                if sub.is_dir() && sub.join("modules.dep").is_file() {
-                    return Some(sub);
-                }
+    if let Ok(rd) = fs::read_dir(base) {
+        for ent in rd.filter_map(Result::ok) {
+            let sub = ent.path();
+            if sub.is_dir() && sub.join("modules.dep").is_file() {
+                return Some(sub);
             }
         }
     }
     None
+}
+
+fn find_modules_dir(override_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(d) = override_dir {
+        // Never fall back to ramdisk `/lib/modules` when an explicit directory
+        // (e.g. a freshly mounted `vendor_dlkm`) was provided.
+        return find_modules_dir_within(d);
+    }
+    for base in [
+        "/mnt/aura_dlkm/lib/modules",
+        "/vendor_dlkm/lib/modules",
+        "/lib/modules",
+    ] {
+        if let Some(found) = find_modules_dir_within(Path::new(base)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Resolves a `modules.dep` entry inside `mod_dir`, stripping Android absolute
+/// prefixes (such as `/vendor/lib/modules/...`) so `Path::join` never discards
+/// `mod_dir`, and falling back to the flat filename inside `mod_dir`.
+pub(crate) fn resolve_ko_in_modules_dir(mod_dir: &Path, dep_entry: &str) -> PathBuf {
+    let trimmed = dep_entry.trim();
+    let stripped = [
+        "/vendor/lib/modules/",
+        "/vendor_dlkm/lib/modules/",
+        "/system_dlkm/lib/modules/",
+        "/lib/modules/",
+    ]
+    .iter()
+    .find_map(|prefix| trimmed.strip_prefix(prefix))
+    .unwrap_or_else(|| trimmed.trim_start_matches('/'));
+
+    let direct = mod_dir.join(stripped);
+    if direct.is_file() {
+        return direct;
+    }
+    if let Some(file_name) = Path::new(trimmed).file_name() {
+        let flat = mod_dir.join(file_name);
+        if flat.is_file() {
+            return flat;
+        }
+    }
+    direct
 }
 
 /// Read-only dry-run resolving touch DLKMs without mounting or calling `finit_module`.
@@ -260,8 +294,11 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
     report.skipped_blacklisted = plan.blacklisted_skipped.clone();
 
     for rel_ko in &plan.load_order {
-        let full_path = mod_dir.join(rel_ko);
+        let full_path = resolve_ko_in_modules_dir(&mod_dir, rel_ko);
         if !full_path.is_file() {
+            report
+                .notes
+                .push(format!("missing ko under {}: {rel_ko}", mod_dir.display()));
             continue;
         }
         state.mark_loading(rel_ko);
@@ -304,4 +341,104 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
             .push("no direct touch input detected after DLKM load".into());
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "aura_dlkm_touch_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn find_modules_dir_respects_override_and_nested_subdir() {
+        let base = make_temp_dir("override");
+        let empty = base.join("empty_override");
+        let flat = base.join("flat_dlkm");
+        let nested_root = base.join("nested_dlkm");
+        let nested_kver = nested_root.join("6.12.58-android16");
+        fs::create_dir_all(&empty).unwrap();
+        fs::create_dir_all(&flat).unwrap();
+        fs::create_dir_all(&nested_kver).unwrap();
+        fs::write(flat.join("modules.dep"), "").unwrap();
+        fs::write(nested_kver.join("modules.dep"), "").unwrap();
+
+        // Explicit empty override MUST return None (never fall back to host /lib/modules).
+        assert_eq!(find_modules_dir(Some(&empty)), None);
+        assert_eq!(find_modules_dir(Some(&flat)), Some(flat.clone()));
+        assert_eq!(
+            find_modules_dir(Some(&nested_root)),
+            Some(nested_kver.clone())
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn myron_canoe_absolute_modules_dep_resolves_in_mounted_dlkm() {
+        let base = make_temp_dir("myron");
+        let mounted_dlkm = base.join("mnt_aura_dlkm_lib_modules");
+        let ramdisk_lib_modules = base.join("ramdisk_lib_modules");
+        fs::create_dir_all(&mounted_dlkm).unwrap();
+        fs::create_dir_all(&ramdisk_lib_modules).unwrap();
+
+        let dep_content = "\
+/vendor/lib/modules/focaltech_touch_3683.ko: /vendor/lib/modules/gh_irq_lend.ko /vendor/lib/modules/xiaomi_touch.ko /vendor/lib/modules/panel_event_notifier.ko\n\
+/vendor/lib/modules/xiaomi_touch.ko: /vendor/lib/modules/panel_event_notifier.ko\n";
+        fs::write(mounted_dlkm.join("modules.dep"), dep_content).unwrap();
+        fs::write(mounted_dlkm.join("modules.alias"), "").unwrap();
+        fs::write(mounted_dlkm.join("xiaomi_touch.ko"), b"").unwrap();
+        fs::write(mounted_dlkm.join("focaltech_touch_3683.ko"), b"").unwrap();
+
+        let resolved =
+            resolve_ko_in_modules_dir(&mounted_dlkm, "/vendor/lib/modules/focaltech_touch_3683.ko");
+        assert_eq!(resolved, mounted_dlkm.join("focaltech_touch_3683.ko"));
+        assert!(resolved.is_file());
+
+        let quirk = QuirkProfile {
+            id: "myron-test".into(),
+            dlkm_touch: crate::DlkmTouchQuirk {
+                extra_modules: vec!["focaltech_touch_3683.ko".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state_path = base.join("dlkm_probe.state");
+        let dry = probe_dlkm_dry_run(Some(&quirk), Some(&mounted_dlkm), &state_path);
+        assert_eq!(
+            dry.modules_dir.as_deref(),
+            Some(mounted_dlkm.to_string_lossy().as_ref())
+        );
+
+        let xiaomi_pos = dry
+            .load_plan
+            .load_order
+            .iter()
+            .position(|m| m.ends_with("xiaomi_touch.ko"))
+            .expect("xiaomi_touch.ko must be in load_order");
+        let focal_pos = dry
+            .load_plan
+            .load_order
+            .iter()
+            .position(|m| m.ends_with("focaltech_touch_3683.ko"))
+            .expect("focaltech_touch_3683.ko must be in load_order");
+        assert!(
+            xiaomi_pos < focal_pos,
+            "xiaomi_touch.ko must load before focaltech_touch_3683.ko: {:?}",
+            dry.load_plan.load_order
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -978,6 +978,29 @@ fn selinux_base_domain(raw: &str) -> &str {
     trimmed
 }
 
+fn is_allowed_dios_app_domain(base: &str) -> bool {
+    let Some(domain) = base
+        .strip_prefix("u:r:")
+        .and_then(|s| s.strip_suffix(":s0"))
+    else {
+        return false;
+    };
+    for prefix in ["priv_app", "platform_app", "system_app"] {
+        if domain == prefix {
+            return true;
+        }
+        if let Some(ver) = domain
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix('_'))
+            && !ver.is_empty()
+            && ver.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Authorizes an incoming Unix socket connection using kernel `SO_PEERCRED` + `SO_PEERSEC`
 /// credentials, `/data/system/packages.list` UID mapping, and pinned APK certificate verification.
 pub fn authorize_peer(
@@ -1001,10 +1024,7 @@ pub fn authorize_peer(
         if base == "u:r:dios_shell:s0" && pkgs.iter().any(|p| p == DIOS_SHELL_PACKAGE) {
             return Ok(PeerRole::DiosShellReadOnly);
         }
-        if matches!(
-            base,
-            "u:r:priv_app:s0" | "u:r:platform_app:s0" | "u:r:system_app:s0"
-        ) {
+        if is_allowed_dios_app_domain(base) {
             if pkgs.iter().any(|p| p == DIOS_BRIDGE_PACKAGE) {
                 return Ok(PeerRole::DiosBridgeSystem);
             }
@@ -1575,5 +1595,55 @@ mod tests {
         // Denied role refuses everything
         assert!(authorize_opcode(PeerRole::Denied, &IpcRequest::Ping).is_err());
         assert!(authorize_opcode(PeerRole::Denied, &IpcRequest::OpenGui).is_err());
+    }
+
+    #[test]
+    fn authorize_peer_accepts_versioned_android17_platform_app_domains() {
+        let sys = MockSys::new().with_file(
+            "/data/system/packages.list",
+            "org.dios.bridge 10023 0 /data/user_de/0/org.dios.bridge platform\n\
+             org.dios.shell 10024 0 /data/user_de/0/org.dios.shell platform\n",
+        );
+        let auth = TriggerAuthConfig::default();
+
+        assert_eq!(
+            authorize_peer(
+                &sys,
+                PeerCredentials::new(500, 10023, 10023)
+                    .with_selinux_context("u:r:platform_app_36:s0:c512,c768"),
+                &auth,
+            )
+            .unwrap(),
+            PeerRole::DiosBridgeSystem
+        );
+
+        assert_eq!(
+            authorize_peer(
+                &sys,
+                PeerCredentials::new(501, 10024, 10024)
+                    .with_selinux_context("u:r:platform_app_36:s0:c512,c768"),
+                &auth,
+            )
+            .unwrap(),
+            PeerRole::DiosShellReadOnly
+        );
+
+        assert!(
+            authorize_peer(
+                &sys,
+                PeerCredentials::new(502, 10023, 10023)
+                    .with_selinux_context("u:r:untrusted_app_36:s0:c512,c768"),
+                &auth,
+            )
+            .is_err()
+        );
+
+        assert!(is_allowed_dios_app_domain("u:r:priv_app:s0"));
+        assert!(is_allowed_dios_app_domain("u:r:priv_app_36:s0"));
+        assert!(is_allowed_dios_app_domain("u:r:system_app_35:s0"));
+        assert!(!is_allowed_dios_app_domain("u:r:platform_app_:s0"));
+        assert!(!is_allowed_dios_app_domain("u:r:platform_app_evil:s0"));
+        assert!(!is_allowed_dios_app_domain("u:r:untrusted_app:s0"));
+        assert!(!is_allowed_dios_app_domain("u:r:untrusted_app_36:s0"));
     }
 }
