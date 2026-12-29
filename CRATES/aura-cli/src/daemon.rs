@@ -2839,8 +2839,14 @@ mod unix_server {
     }
 
     #[cfg(target_os = "linux")]
-    fn open_android_init_listener(fd: i32) -> UnixListener {
+    pub(super) fn open_android_init_listener(fd: i32) -> UnixListener {
         use std::os::unix::io::FromRawFd;
+        // Defensively call listen() in case init omitted `+listen` (AOSP 17 defaults listen=false).
+        #[cfg(target_os = "linux")]
+        // SAFETY: `fd` is a valid bound Unix stream socket fd inherited from Android `init`.
+        unsafe {
+            let _ = libc::listen(fd, 128);
+        }
         // SAFETY: `ANDROID_SOCKET_aurad` is an open listening stream socket fd inherited from Android `init`.
         let listener = unsafe { UnixListener::from_raw_fd(fd) };
         let _ = listener.set_nonblocking(true);
@@ -4683,5 +4689,56 @@ ttl_secs = 0
             false,
         );
         assert_eq!(fb_no_init, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_android_init_listener_calls_listen_on_bound_socket() {
+        use std::ffi::CString;
+        use std::os::unix::net::UnixStream;
+
+        let path = format!(
+            "/tmp/aura_init_listen_{}_{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let _ = std::fs::remove_file(&path);
+
+        // SAFETY: create and bind a fresh AF_UNIX SOCK_STREAM socket without calling listen().
+        let fd = unsafe {
+            let s = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(s >= 0, "socket() failed");
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            let cpath = CString::new(path.as_str()).unwrap();
+            let bytes = cpath.as_bytes_with_nul();
+            assert!(bytes.len() <= addr.sun_path.len());
+            for (dst, &b) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+                *dst = b as libc::c_char;
+            }
+            let rc = libc::bind(
+                s,
+                (&addr as *const libc::sockaddr_un).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            assert_eq!(rc, 0, "bind() failed");
+            s
+        };
+
+        let listener = unix_server::open_android_init_listener(fd);
+        let client = UnixStream::connect(&path);
+        assert!(
+            client.is_ok(),
+            "client should connect after defensive listen()"
+        );
+        let accepted = listener.accept();
+        assert!(accepted.is_ok(), "listener should accept connected client");
+        drop(client);
+        drop(accepted);
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
     }
 }

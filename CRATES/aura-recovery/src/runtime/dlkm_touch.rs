@@ -220,6 +220,29 @@ pub fn probe_dlkm_dry_run(
     }
 }
 
+/// Bounded wait for SPI/platform bus enumeration before resolving touch modaliases.
+fn wait_for_spi_bus_ready(max_wait_ms: u64) {
+    let start = std::time::Instant::now();
+    let deadline = std::time::Duration::from_millis(max_wait_ms);
+    let spi_dir = Path::new("/sys/bus/spi/devices");
+    let platform_spi = Path::new("/sys/bus/platform/devices/1a80000.spi");
+    loop {
+        let has_spi = spi_dir
+            .read_dir()
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some();
+        if has_spi || platform_spi.exists() {
+            return;
+        }
+        if start.elapsed() >= deadline {
+            eprintln!("aura_recovery: SPI bus wait timed out after {max_wait_ms}ms");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Executes Phase A live touch hydration:
 /// 1. KeyNav-First scan at T=0 ms.
 /// 2. Skip DLKM phase if direct touch already present.
@@ -275,8 +298,11 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
         report
             .notes
             .push("modules.dep not found under vendor_dlkm".into());
+        eprintln!("aura_recovery: modules.dep not found under vendor_dlkm");
         return report;
     };
+
+    wait_for_spi_bus_ready(1500);
 
     let dep_raw = fs::read_to_string(mod_dir.join("modules.dep")).unwrap_or_default();
     let alias_raw = fs::read_to_string(mod_dir.join("modules.alias")).unwrap_or_default();
@@ -292,6 +318,11 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
         &state,
     );
     report.skipped_blacklisted = plan.blacklisted_skipped.clone();
+    eprintln!(
+        "aura_recovery: touch load plan ({} mods) from {}",
+        plan.load_order.len(),
+        mod_dir.display()
+    );
 
     for rel_ko in &plan.load_order {
         let full_path = resolve_ko_in_modules_dir(&mod_dir, rel_ko);
@@ -299,6 +330,7 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
             report
                 .notes
                 .push(format!("missing ko under {}: {rel_ko}", mod_dir.display()));
+            eprintln!("aura_recovery: missing ko {}", full_path.display());
             continue;
         }
         state.mark_loading(rel_ko);
@@ -306,12 +338,15 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
 
         match File::open(&full_path).and_then(|f| sys::finit_module_file(&f, "")) {
             Ok(()) => {
+                eprintln!("aura_recovery: loaded {rel_ko}");
                 report.loaded_modules.push(rel_ko.clone());
             }
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
+                eprintln!("aura_recovery: already loaded {rel_ko}");
                 report.loaded_modules.push(rel_ko.clone());
             }
             Err(e) => {
+                eprintln!("aura_recovery: finit_module FAILED for {rel_ko}: {e}");
                 report.notes.push(format!("finit_module {rel_ko}: {e}"));
                 state.add_blacklist(rel_ko);
             }
