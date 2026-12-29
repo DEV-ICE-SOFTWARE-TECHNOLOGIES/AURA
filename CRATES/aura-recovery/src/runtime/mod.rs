@@ -24,10 +24,14 @@ use crate::runtime::dlkm_touch::{
 use crate::runtime::dm_mount::{detect_active_slot, mount_super_partition_ro};
 use crate::runtime::vendor_fbe::run_live_vendor_fbe_borrow;
 
+pub mod dhcp;
 pub mod dlkm_touch;
 pub mod dm_mount;
+pub mod sntp;
 pub mod sys;
 pub mod vendor_fbe;
+pub mod wifi;
+pub mod wpa_ctrl;
 
 /// Structured telemetry emitted once Recovery Runtime Hydration completes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +40,8 @@ pub struct RecoveryHydrationSummary {
     pub fbe: FbeHydrationReport,
     pub handoff_verified: bool,
     pub handoff_note: Option<String>,
+    #[serde(default)]
+    pub wifi_ephemeral: Option<wifi::WifiConnectionInfo>,
 }
 
 /// Real Linux implementation of [`RuntimePlatform`].
@@ -142,6 +148,14 @@ impl RecoveryRuntimeOrchestrator {
         attempt_fbe_borrow: bool,
         credential: Option<&ZeroizingSecret>,
     ) -> RecoveryHydrationSummary {
+        Self::hydrate_with_wifi(quirk, attempt_fbe_borrow, credential).0
+    }
+
+    pub fn hydrate_with_wifi(
+        quirk: Option<&QuirkProfile>,
+        attempt_fbe_borrow: bool,
+        credential: Option<&ZeroizingSecret>,
+    ) -> (RecoveryHydrationSummary, Option<wifi::RecoveryWifiSession>) {
         let touch = hydrate_touch_dlkm(quirk);
         let fbe = if attempt_fbe_borrow {
             run_live_vendor_fbe_borrow(quirk, credential)
@@ -155,34 +169,65 @@ impl RecoveryRuntimeOrchestrator {
                 early_boot_ended_sent: false,
             }
         };
-        let (handoff_verified, handoff_note) = if Path::new(SEAMLESS_HANDOFF_PATH).is_file() {
-            match consume_recovery_handoff(
-                &RealSys,
-                Path::new(SEAMLESS_PUBLIC_KEY_PATH),
-                Path::new(SEAMLESS_NONCE_PATH),
-                Path::new(SEAMLESS_HANDOFF_PATH),
-                Path::new(SEAMLESS_QUEUE_PATH),
-            ) {
-                Ok(v) => (
-                    true,
-                    Some(format!(
-                        "nonce={} jobs={}",
-                        v.payload.nonce,
-                        v.queue.jobs.len()
-                    )),
-                ),
-                Err(e) => (false, Some(e.to_string())),
-            }
-        } else {
-            (false, None)
-        };
+        let (handoff_verified, handoff_note, wifi_ephemeral, wifi_session) =
+            if Path::new(SEAMLESS_HANDOFF_PATH).is_file() {
+                match consume_recovery_handoff(
+                    &RealSys,
+                    Path::new(SEAMLESS_PUBLIC_KEY_PATH),
+                    Path::new(SEAMLESS_NONCE_PATH),
+                    Path::new(SEAMLESS_HANDOFF_PATH),
+                    Path::new(SEAMLESS_QUEUE_PATH),
+                ) {
+                    Ok(v) => {
+                        let (wifi_info, live_sess) = if let Some(creds) = v.wifi_ephemeral {
+                            match wifi::RecoveryWifiSession::bring_up(quirk) {
+                                Ok(sess) => match sess
+                                    .connect_ephemeral(creds, Path::new(SEAMLESS_HANDOFF_PATH))
+                                {
+                                    Ok(info) => (Some(info), Some(sess)),
+                                    Err(_) => {
+                                        drop(sess);
+                                        (None, None)
+                                    }
+                                },
+                                Err(_) => {
+                                    aura_su::wipe_ephemeral_handoff_file(
+                                        &RealSys,
+                                        Path::new(SEAMLESS_HANDOFF_PATH),
+                                    );
+                                    (None, None)
+                                }
+                            }
+                        } else {
+                            (None, None)
+                        };
+                        (
+                            true,
+                            Some(format!(
+                                "nonce={} jobs={}",
+                                v.payload.nonce,
+                                v.queue.jobs.len()
+                            )),
+                            wifi_info,
+                            live_sess,
+                        )
+                    }
+                    Err(e) => (false, Some(e.to_string()), None, None),
+                }
+            } else {
+                (false, None, None, None)
+            };
 
-        RecoveryHydrationSummary {
-            touch,
-            fbe,
-            handoff_verified,
-            handoff_note,
-        }
+        (
+            RecoveryHydrationSummary {
+                touch,
+                fbe,
+                handoff_verified,
+                handoff_note,
+                wifi_ephemeral,
+            },
+            wifi_session,
+        )
     }
 }
 

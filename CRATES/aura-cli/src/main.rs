@@ -511,11 +511,34 @@ mod live_linux {
         let hz = display.refresh_hz();
         let (vol_cur, vol_max) = display.volume_state();
 
+        let mut recovery_wifi_hydration: Option<aura_recovery::runtime::wifi::WifiConnectionInfo> =
+            None;
+        let mut wifi_session: Option<aura_recovery::runtime::wifi::RecoveryWifiSession> = None;
         if is_recovery {
-            let hydration =
-                aura_recovery::runtime::RecoveryRuntimeOrchestrator::hydrate(None, false, None);
+            let quirks_db = aura_recovery::RecoveryQuirksDb::load_embedded().ok();
+            let gp = |k: &str| {
+                std::process::Command::new("getprop")
+                    .arg(k)
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default()
+            };
+            let matched = quirks_db.as_ref().and_then(|db| {
+                db.match_profile(
+                    &gp("ro.board.platform"),
+                    &gp("ro.product.brand"),
+                    &gp("ro.product.vendor.device"),
+                )
+            });
+            let (hydration, live_sess) =
+                aura_recovery::runtime::RecoveryRuntimeOrchestrator::hydrate_with_wifi(
+                    matched, false, None,
+                );
+            wifi_session = live_sess;
+            recovery_wifi_hydration = hydration.wifi_ephemeral.clone();
             eprintln!(
-                "[aura-recovery] hydrate complete: mode={} touch_mode={:?} keynav_ready={} touch_devs={} loaded={} blacklisted={} handoff={}",
+                "[aura-recovery] hydrate complete: mode={} touch_mode={:?} keynav_ready={} touch_devs={} loaded={} blacklisted={} handoff={} wifi_handoff={}",
                 if recovery_hijack_mode {
                     "recovery-hijack"
                 } else {
@@ -526,7 +549,8 @@ mod live_linux {
                 hydration.touch.touch_devices.len(),
                 hydration.touch.loaded_modules.len(),
                 hydration.touch.skipped_blacklisted.len(),
-                hydration.handoff_verified
+                hydration.handoff_verified,
+                recovery_wifi_hydration.is_some()
             );
         }
 
@@ -686,6 +710,18 @@ mod live_linux {
         }
         let mut last_term_poll = Instant::now();
         let mut last_prompt_poll = Instant::now();
+        if is_recovery {
+            app.wifi_ui.enabled = true;
+            if let Some(ref info) = recovery_wifi_hydration {
+                app.wifi_ui.status = aura_core::WifiUiStatus::Connected;
+                app.wifi_ui.active_ssid = Some(info.ssid.clone());
+                app.wifi_ui.ipv4 = Some(info.ipv4.clone());
+            } else if let Some(iface) = aura_recovery::runtime::wifi::detect_usb_reverse_tethering()
+            {
+                app.wifi_ui.usb_tether_iface = Some(iface);
+                app.wifi_ui.status = aura_core::WifiUiStatus::UsbTethering;
+            }
+        }
         let mut pending_post_exit_relaunch = false;
         let mut pending_post_exit_reboot: Option<String> = None;
         let mut fps_start = Instant::now();
@@ -870,6 +906,9 @@ mod live_linux {
                         dirs,
                         ..
                     } => {
+                        if let Some(ws) = wifi_session.take() {
+                            ws.teardown();
+                        }
                         let (logs, ok) = execute_live_package_install(
                             Path::new(&zip_path),
                             &manifest,
@@ -1239,6 +1278,9 @@ mod live_linux {
                                     "/sdcard/Download/AURA-OTA.zip",
                                 );
                             }
+                            if let Some(ws) = wifi_session.take() {
+                                ws.teardown();
+                            }
                             pending_post_exit_reboot = Some(reason);
                             EXIT_REQUESTED.store(true, Ordering::SeqCst);
                             break;
@@ -1546,6 +1588,116 @@ mod live_linux {
                     }
                     FrameOutcome::TermToggleIme(open) => {
                         display.request_ime(if open { 1 } else { 0 }, "");
+                        dirty = true;
+                    }
+                    FrameOutcome::WifiScan => {
+                        let quirks_db = aura_recovery::RecoveryQuirksDb::load_embedded().ok();
+                        let gp = |k: &str| {
+                            std::process::Command::new("getprop")
+                                .arg(k)
+                                .output()
+                                .ok()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        let plat = gp("ro.board.platform");
+                        let brand = gp("ro.product.brand");
+                        let dev = gp("ro.product.vendor.device");
+                        let matched = quirks_db
+                            .as_ref()
+                            .and_then(|db| db.match_profile(&plat, &brand, &dev));
+                        if wifi_session.is_none() {
+                            match aura_recovery::runtime::wifi::RecoveryWifiSession::bring_up(
+                                matched,
+                            ) {
+                                Ok(s) => wifi_session = Some(s),
+                                Err(e) => {
+                                    app.wifi_ui.status = aura_core::WifiUiStatus::Error;
+                                    app.wifi_ui.status_note = Some(e.to_string());
+                                    dirty = true;
+                                    continue;
+                                }
+                            }
+                        }
+                        if let Some(ref ws) = wifi_session {
+                            match ws.scan() {
+                                Ok(list) => {
+                                    app.wifi_ui.networks = list
+                                        .into_iter()
+                                        .map(|e| aura_core::WifiNetworkUi {
+                                            ssid: e.ssid,
+                                            signal_dbm: e.signal_dbm,
+                                            security: match e.security {
+                                                aura_su::WifiSecurityKind::Open => {
+                                                    aura_core::WifiSecurityUi::Open
+                                                }
+                                                aura_su::WifiSecurityKind::Wpa2Psk => {
+                                                    aura_core::WifiSecurityUi::Wpa2
+                                                }
+                                                aura_su::WifiSecurityKind::Wpa3Sae => {
+                                                    aura_core::WifiSecurityUi::Wpa3
+                                                }
+                                                aura_su::WifiSecurityKind::Wpa2Wpa3 => {
+                                                    aura_core::WifiSecurityUi::Wpa2Wpa3
+                                                }
+                                            },
+                                        })
+                                        .collect();
+                                    app.wifi_ui.status = aura_core::WifiUiStatus::Idle;
+                                    app.wifi_ui.selected_idx =
+                                        (!app.wifi_ui.networks.is_empty()).then_some(0);
+                                }
+                                Err(e) => {
+                                    app.wifi_ui.status = aura_core::WifiUiStatus::Error;
+                                    app.wifi_ui.status_note = Some(e.to_string());
+                                }
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::WifiConnect {
+                        ssid,
+                        password,
+                        security,
+                    } => {
+                        let secret = if security == aura_core::WifiSecurityUi::Open {
+                            None
+                        } else {
+                            Some(aura_su::ZeroizingSecret::from_string(password))
+                        };
+                        let sec = match security {
+                            aura_core::WifiSecurityUi::Open => aura_su::WifiSecurityKind::Open,
+                            aura_core::WifiSecurityUi::Wpa2 => aura_su::WifiSecurityKind::Wpa2Psk,
+                            aura_core::WifiSecurityUi::Wpa3 => aura_su::WifiSecurityKind::Wpa3Sae,
+                            aura_core::WifiSecurityUi::Wpa2Wpa3 => {
+                                aura_su::WifiSecurityKind::Wpa2Wpa3
+                            }
+                        };
+                        if let Some(ref ws) = wifi_session {
+                            match ws.connect(&ssid, secret.as_ref(), sec) {
+                                Ok(info) => {
+                                    app.wifi_ui.status = aura_core::WifiUiStatus::Connected;
+                                    app.wifi_ui.active_ssid = Some(info.ssid);
+                                    app.wifi_ui.ipv4 = Some(info.ipv4);
+                                    app.wifi_ui.status_note = None;
+                                }
+                                Err(e) => {
+                                    app.wifi_ui.status = aura_core::WifiUiStatus::Error;
+                                    app.wifi_ui.status_note = Some(e.to_string());
+                                }
+                            }
+                        } else {
+                            app.wifi_ui.status = aura_core::WifiUiStatus::Error;
+                            app.wifi_ui.status_note =
+                                Some("Scan Wi-Fi first to start supplicant".into());
+                        }
+                        drop(secret);
+                        dirty = true;
+                    }
+                    FrameOutcome::WifiContinueOffline => {
+                        if let Some(ws) = wifi_session.take() {
+                            ws.teardown();
+                        }
                         dirty = true;
                     }
                     FrameOutcome::FsList { uri } => {
@@ -2377,6 +2529,9 @@ mod live_linux {
             }
         }
 
+        if let Some(ws) = wifi_session.take() {
+            ws.teardown();
+        }
         if !is_recovery {
             let mut kv = aura_platform::desk_daemon::AndroidSettingsKv;
             let _ = dream_guard.restore(&mut kv);
@@ -3288,6 +3443,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut files_subtab_backup = false;
     let mut root_subtab_override: Option<aura_core::RootSubtab> = None;
     let mut kiosk_render = false;
+    let mut recovery_wifi_render = false;
     let mut setup_wizard_render = false;
     let mut setup_offline_bundle = false;
     let mut kiosk_step: Option<aura_core::InstallerStep> = None;
@@ -3434,6 +3590,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             }
             "--kiosk" => {
                 kiosk_render = true;
+            }
+            "--recovery-wifi" => {
+                recovery_wifi_render = true;
             }
             "--setup-wizard" => {
                 setup_wizard_render = true;
@@ -3635,6 +3794,27 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     } else if kiosk_render || app.manifest.ui_mode == aura_core::UiMode::InstallerOnly {
         let m = app.manifest.clone();
         let storage = crate::kiosk_runner::probe_device_storage_state(&m);
+        if recovery_wifi_render {
+            app.wifi_ui.enabled = true;
+            app.wifi_ui.networks = vec![
+                aura_core::WifiNetworkUi {
+                    ssid: "AuraLab-5G".into(),
+                    signal_dbm: -48,
+                    security: aura_core::WifiSecurityUi::Wpa3,
+                },
+                aura_core::WifiNetworkUi {
+                    ssid: "HomeNet".into(),
+                    signal_dbm: -61,
+                    security: aura_core::WifiSecurityUi::Wpa2,
+                },
+                aura_core::WifiNetworkUi {
+                    ssid: "GuestOpen".into(),
+                    signal_dbm: -74,
+                    security: aura_core::WifiSecurityUi::Open,
+                },
+            ];
+            app.wifi_ui.selected_idx = Some(0);
+        }
         app.enter_kiosk_install(m, None, None, storage);
         if let Some(t) = theme_override {
             app.theme = t;

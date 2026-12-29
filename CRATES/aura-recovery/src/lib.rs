@@ -27,7 +27,10 @@ pub use converter::{
     convert_donor_recovery_with_host_key_and_bin, flash_recovery, inspect_donor_recovery,
 };
 pub use donor::{DonorFlavor, DonorInspection, detect_donor_flavor, find_fbe_decrypt_assets};
-pub use handoff::{VerifiedHandoff, consume_recovery_handoff, verify_handoff_bytes};
+pub use handoff::{
+    EphemeralWifiCredentials, EphemeralWifiTicket, VerifiedHandoff, WifiSecurityKind,
+    consume_recovery_handoff, verify_handoff_bytes, wipe_ephemeral_handoff_file,
+};
 pub use hijack::{
     SPLIT_STAGE_META_PATH, STOCK_RECOVERY_BIN_PATH, STOCK_RECOVERY_RC_PATH,
     compress_zstd_raw_frame, hijack_recovery_image, recompress_any_ramdisk,
@@ -41,14 +44,15 @@ pub use inspector::{
 pub use mod_resolve::{
     DLKM_PROBE_STATE_PATH, DlkmProbeState, ModuleAliasEntry, TouchLoadPlan, glob_match,
     is_touch_module, normalize_mod_name, parse_modules_alias, parse_modules_dep,
-    resolve_touch_load_order,
+    resolve_explicit_modules_order, resolve_touch_load_order,
 };
 pub use model::{
     BorrowHandle, BorrowPlan, BorrowServiceSpec, DirectTouchDevice, DlkmTouchQuirk, FbeBorrowQuirk,
     FbeHydrationReport, FbeState, HijackMode, HijackPlan, HijackReport, HijackRequest,
     ImageContainer, MountToken, QuirkProfile, RamdiskCompressionKind, RecoveryInspection,
-    RecoverySourceKind, RuntimePlatform, TouchHydrationMode, TouchHydrationReport,
-    VendorFragmentSummary, orchestrate_fbe_borrow, orchestrate_touch_hydration,
+    RecoverySourceKind, RecoveryWifiQuirk, RuntimePlatform, TouchHydrationMode,
+    TouchHydrationReport, VendorFragmentSummary, orchestrate_fbe_borrow,
+    orchestrate_touch_hydration,
 };
 pub use quirks::{EMBEDDED_RECOVERY_QUIRKS_TOML, RecoveryQuirksDb};
 pub use theme_sync::{load_recovery_theme, load_recovery_theme_from_bytes};
@@ -969,5 +973,128 @@ mod tests {
         );
         // Wrong pinned pubkey rejected
         assert!(verify_handoff_bytes(&"11".repeat(32), &handoff_toml, &queue_toml, 0).is_err());
+    }
+
+    #[test]
+    fn recovery_wifi_quirks_explicit_resolver_and_ephemeral_ticket() {
+        let db = RecoveryQuirksDb::load_embedded().expect("embedded recovery quirks");
+        let myron = db.match_profile("sm8850", "POCO", "myron").unwrap();
+        assert_eq!(myron.id, "xiaomi-myron-sm8850");
+        assert_eq!(myron.recovery_wifi.iface_name, "wlan0");
+        assert!(myron.recovery_wifi.modules.iter().any(|m| m == "cnss2.ko"));
+        assert!(
+            myron
+                .recovery_wifi
+                .modules
+                .iter()
+                .any(|m| m == "qca_cld3_wlan.ko")
+        );
+        assert!(
+            myron
+                .recovery_wifi
+                .helper_daemons
+                .iter()
+                .any(|d| d == "cnss-daemon")
+        );
+        assert_eq!(
+            myron
+                .recovery_wifi
+                .sysfs_triggers
+                .get("/sys/kernel/cnss/fs_ready")
+                .map(String::as_str),
+            Some("1")
+        );
+
+        let cheetah = db.match_profile("gs201", "Google", "cheetah").unwrap();
+        assert!(
+            cheetah
+                .recovery_wifi
+                .modules
+                .iter()
+                .any(|m| m == "bcmdhd4389.ko")
+        );
+        assert!(cheetah.recovery_wifi.helper_daemons.is_empty());
+
+        // Explicit topological order + crash blacklist
+        let deps = parse_modules_dep(
+            "extra/qca_cld3_wlan.ko: extra/cnss2.ko\nextra/cnss2.ko:\nextra/bad_wifi.ko:\n",
+        );
+        let mut st = DlkmProbeState::parse("IN_FLIGHT=bad_wifi\n");
+        let _ = st.recover_from_previous_boot();
+        let order = resolve_explicit_modules_order(
+            &deps,
+            &[
+                "qca_cld3_wlan.ko".into(),
+                "cnss2.ko".into(),
+                "bad_wifi.ko".into(),
+            ],
+            &st,
+        );
+        assert_eq!(
+            order.load_order,
+            vec!["extra/cnss2.ko", "extra/qca_cld3_wlan.ko"]
+        );
+        assert_eq!(order.blacklisted_skipped, vec!["bad_wifi"]);
+
+        // Ephemeral Wi-Fi ticket signed, verified, redacted in Debug, tamper-rejected, wiped
+        let sys = MockSys::default();
+        let priv_p = std::path::Path::new(aura_su::SEAMLESS_PRIVATE_KEY_PATH);
+        let pub_p = std::path::Path::new(SEAMLESS_PUBLIC_KEY_PATH);
+        let nonce_p = std::path::Path::new(aura_su::SEAMLESS_NONCE_PATH);
+        let seen_p = std::path::Path::new("/metadata/aura/seen.nonce");
+        let ho_p = std::path::Path::new(aura_su::SEAMLESS_HANDOFF_PATH);
+        let q_p = std::path::Path::new(aura_su::SEAMLESS_QUEUE_PATH);
+        let pub_hex = aura_su::ensure_seamless_keypair(&sys, priv_p, pub_p).unwrap();
+
+        let ticket = EphemeralWifiTicket {
+            ssid: "AuraLab".into(),
+            psk: Some("TopSecretWifi99".into()),
+            security: WifiSecurityKind::Wpa3Sae,
+        };
+        assert!(!format!("{ticket:?}").contains("TopSecretWifi99"));
+
+        let queue = handoff::OfflineQueue::new(Vec::new());
+        aura_su::create_signed_handoff_with_wifi(
+            &sys,
+            priv_p,
+            nonce_p,
+            ho_p,
+            q_p,
+            aura_core::SeamlessTier::NativeRecovery,
+            false,
+            1_798_540_630,
+            aura_core::KineticCheckpoint {
+                chapter_id: 0,
+                t_phase_ms: 0,
+                chapter_offset: 0,
+                target_tier: aura_core::SeamlessTier::NativeRecovery,
+                nonce: 0,
+            },
+            &queue,
+            None,
+            Some(ticket),
+        )
+        .unwrap();
+
+        let ho_toml = aura_su::FsOps::read_to_string(&sys, ho_p).unwrap();
+        let q_toml = aura_su::FsOps::read_to_string(&sys, q_p).unwrap();
+        assert!(ho_toml.contains("[wifi_ephemeral]"));
+
+        // Tamper PSK inside TOML -> rejected
+        let tampered = ho_toml.replace("TopSecretWifi99", "WrongPassword00");
+        assert!(verify_handoff_bytes(&pub_hex, &tampered, &q_toml, 0).is_err());
+
+        // Consume securely wipes handoff.toml and returns ZeroizingSecret credentials
+        let consumed = consume_recovery_handoff(&sys, pub_p, seen_p, ho_p, q_p).unwrap();
+        let creds = consumed.wifi_ephemeral.expect("wifi creds");
+        assert_eq!(creds.ssid, "AuraLab");
+        assert_eq!(creds.security, WifiSecurityKind::Wpa3Sae);
+        assert_eq!(
+            creds.psk.as_ref().unwrap().as_bytes_slice(),
+            b"TopSecretWifi99"
+        );
+        assert!(!format!("{creds:?}").contains("TopSecretWifi99"));
+        assert!(!aura_su::FsOps::is_file(&sys, ho_p));
+        assert!(!aura_su::FsOps::is_file(&sys, q_p));
     }
 }

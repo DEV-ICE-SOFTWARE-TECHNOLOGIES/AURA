@@ -578,3 +578,176 @@ where
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// Sets the Linux wall-clock (`CLOCK_REALTIME`) from a validated SNTP/HTTP timestamp.
+pub fn set_realtime_clock(secs: i64, nsec: i64) -> io::Result<()> {
+    let ts = libc::timespec {
+        tv_sec: secs as _,
+        tv_nsec: nsec as _,
+    };
+    // SAFETY: `ts` is a fully initialized `timespec` living on the stack for the syscall.
+    let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Resolves interface index and 6-byte hardware MAC address via `if_nametoindex` + `SIOCGIFHWADDR`.
+pub fn get_iface_index_and_mac(iface: &str) -> io::Result<(u32, [u8; 6])> {
+    if iface.is_empty() || iface.len() >= libc::IFNAMSIZ {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid network interface name length",
+        ));
+    }
+    let c_if = CString::new(iface)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in iface name"))?;
+    // SAFETY: `c_if` is valid and NUL-terminated.
+    let ifindex = unsafe { libc::if_nametoindex(c_if.as_ptr()) };
+    if ifindex == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: Standard `socket(2)` call creating an AF_INET datagram fd for ioctl query.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a newly created valid owned fd.
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    // struct ifreq layout on Linux: char ifr_name[16] followed by union (sa_family u16, sa_data[14]).
+    let mut ifr = [0u8; 40];
+    let name_bytes = iface.as_bytes();
+    ifr[..name_bytes.len()].copy_from_slice(name_bytes);
+    const SIOCGIFHWADDR: u64 = 0x8927;
+    // SAFETY: `sock` is open and `ifr` is a 40-byte stack buffer matching `struct ifreq`.
+    let rc = unsafe { libc::ioctl(sock.as_raw_fd(), SIOCGIFHWADDR as _, ifr.as_mut_ptr()) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&ifr[18..24]);
+    Ok((ifindex, mac))
+}
+
+/// Sends a single `NETLINK_ROUTE` message with `NLM_F_ACK` and validates the kernel `NLMSG_ERROR`.
+pub fn rtnetlink_send_ack(msg: &[u8]) -> io::Result<()> {
+    if msg.len() < 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rtnetlink message shorter than nlmsghdr",
+        ));
+    }
+    // SAFETY: Creating a route netlink datagram socket with CLOEXEC.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a valid newly opened owned fd.
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as _;
+    // SAFETY: `addr` is properly zeroed with `AF_NETLINK` and valid size.
+    let bind_rc = unsafe {
+        libc::bind(
+            sock.as_raw_fd(),
+            (&addr as *const libc::sockaddr_nl).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as _,
+        )
+    };
+    if bind_rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut kernel_addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    kernel_addr.nl_family = libc::AF_NETLINK as _;
+    // SAFETY: `msg` and `kernel_addr` remain valid for the duration of `sendto`.
+    let sent = unsafe {
+        libc::sendto(
+            sock.as_raw_fd(),
+            msg.as_ptr().cast(),
+            msg.len(),
+            0,
+            (&kernel_addr as *const libc::sockaddr_nl).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as _,
+        )
+    };
+    if sent < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut reply = [0u8; 256];
+    // SAFETY: `reply` is writable stack memory of length 256.
+    let recvd = unsafe { libc::recv(sock.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), 0) };
+    if recvd < 20 {
+        return Err(if recvd < 0 {
+            io::Error::last_os_error()
+        } else {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "truncated netlink ack")
+        });
+    }
+    let nlmsg_type = u16::from_ne_bytes([reply[4], reply[5]]);
+    if nlmsg_type != libc::NLMSG_ERROR as u16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected netlink reply type {nlmsg_type}"),
+        ));
+    }
+    let errno = i32::from_ne_bytes([reply[16], reply[17], reply[18], reply[19]]);
+    if errno < 0 {
+        return Err(io::Error::from_raw_os_error(-errno));
+    }
+    Ok(())
+}
+
+/// Binds a UDP socket exclusively to `iface` via `SO_BINDTODEVICE` (for pre-IP DHCPv4).
+pub fn bind_udp_to_device(sock: &std::net::UdpSocket, iface: &str) -> io::Result<()> {
+    let c_if = CString::new(iface)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in iface name"))?;
+    let bytes = c_if.as_bytes_with_nul();
+    // SAFETY: `sock` is an open socket and `bytes` is a valid NUL-terminated interface name.
+    let rc = unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            bytes.as_ptr().cast(),
+            bytes.len() as _,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gracefully terminates a child PID with `SIGTERM`, waits up to `grace_ms`, then `SIGKILL`s & reaps.
+pub fn kill_process_graceful(pid: i32, grace_ms: u64) {
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: Caller passes a spawned child PID.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_millis(grace_ms);
+    let mut status: libc::c_int = 0;
+    while Instant::now() < deadline {
+        // SAFETY: `pid` is a child process and `status` is valid stack storage.
+        let w = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if w == pid || w < 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = kill_and_reap(pid);
+}

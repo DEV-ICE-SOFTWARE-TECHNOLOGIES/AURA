@@ -107,6 +107,41 @@ required_props = ["ro.hardware.keystore=trusty", "ro.hardware.gatekeeper=trusty"
 borrow_timeout_ms = 8000
 supported = true
 
+[device.recovery_wifi]
+modules = ["bcmdhd4389.ko"]
+firmware_dirs = ["/mnt/aura_vendor/firmware"]
+helper_daemons = []
+wpa_supplicant_paths = ["/mnt/aura_vendor/bin/hw/wpa_supplicant", "/mnt/aura_system/system/bin/wpa_supplicant"]
+iface_name = "wlan0"
+
+[[device]]
+id = "xiaomi-myron-sm8850"
+match_device = ["myron"]
+match_platform = ["sm8850"]
+match_brand = []
+
+[device.dlkm_touch]
+extra_modules = ["goodix_core", "xiaomi_touch"]
+firmware_dir = "/vendor/firmware"
+load_delay_ms = 800
+
+[device.fbe_borrow]
+extra_services = ["qseecomd", "ssgqmigd"]
+extra_mounts = ["/mnt/vendor/persist"]
+required_props = ["ro.hardware.keystore=mdfpp"]
+borrow_timeout_ms = 8000
+supported = true
+
+[device.recovery_wifi]
+modules = ["cnss2.ko", "qca_cld3_wlan.ko"]
+firmware_dirs = ["/mnt/aura_vendor/firmware", "/mnt/aura_vendor/firmware_mnt/image"]
+helper_daemons = ["cnss-daemon"]
+wpa_supplicant_paths = ["/mnt/aura_vendor/bin/hw/wpa_supplicant", "/mnt/aura_system/system/bin/wpa_supplicant"]
+iface_name = "wlan0"
+
+[device.recovery_wifi.sysfs_triggers]
+"/sys/kernel/cnss/fs_ready" = "1"
+
 [[device]]
 id = "qualcomm-pineapple-generic"
 match_device = ["houji", "shennong", "waffle", "aurora"]
@@ -124,6 +159,16 @@ extra_mounts = ["/mnt/vendor/persist"]
 required_props = ["ro.hardware.keystore=mdfpp"]
 borrow_timeout_ms = 8000
 supported = true
+
+[device.recovery_wifi]
+modules = ["cnss2.ko", "qca_cld3_wlan.ko"]
+firmware_dirs = ["/mnt/aura_vendor/firmware", "/mnt/aura_vendor/firmware_mnt/image"]
+helper_daemons = ["cnss-daemon"]
+wpa_supplicant_paths = ["/mnt/aura_vendor/bin/hw/wpa_supplicant", "/mnt/aura_system/system/bin/wpa_supplicant"]
+iface_name = "wlan0"
+
+[device.recovery_wifi.sysfs_triggers]
+"/sys/kernel/cnss/fs_ready" = "1"
 
 [[device]]
 id = "mediatek-dimensity-generic"

@@ -75,6 +75,7 @@ pub fn scrub_privacy(input: &str) -> String {
             } else if clean.starts_with("/data/adb/aura/attest")
                 || clean.starts_with("/data/adb/aura/su.key")
                 || clean.contains("vault-keys.enc")
+                || clean.contains("handoff.toml")
             {
                 out.push_str("/data/adb/aura/[REDACTED_SECRET]");
             } else if let Some((k, v)) = clean.split_once('=') {
@@ -86,6 +87,12 @@ pub fn scrub_privacy(input: &str) -> String {
                     || kl == "ro.boot.serialno"
                 {
                     out.push_str(&format!("{k}=[REDACTED_SERIAL]"));
+                } else if kl == "psk"
+                    || kl == "sae_password"
+                    || kl == "wifi_psk"
+                    || kl == "passphrase"
+                {
+                    out.push_str(&format!("{k}=[REDACTED_SECRET]"));
                 } else if kl == "imei" || is_imei(v) {
                     out.push_str(&format!("{k}=[REDACTED_IMEI]"));
                 } else if kl == "ip" || is_ipv4_or_hostport(v) {
@@ -188,5 +195,20 @@ mod tests {
         assert!(!scrubbed.contains("su.key"));
         assert!(!scrubbed.contains("vault-keys.enc"));
         assert!(scrubbed.contains("[REDACTED_SECRET]"));
+    }
+
+    #[test]
+    fn privacy_scrubber_redacts_wifi_psks_and_handoff_path() {
+        let raw = "wifi psk=SuperSecretPass123 sae_password=MySaeValue wifi_psk=Other99 passphrase=vaultpw /metadata/aura/handoff.toml";
+        let scrubbed = scrub_privacy(raw);
+        assert!(!scrubbed.contains("SuperSecretPass123"));
+        assert!(!scrubbed.contains("MySaeValue"));
+        assert!(!scrubbed.contains("Other99"));
+        assert!(!scrubbed.contains("vaultpw"));
+        assert!(!scrubbed.contains("handoff.toml"));
+        assert!(scrubbed.contains("psk=[REDACTED_SECRET]"));
+        assert!(scrubbed.contains("sae_password=[REDACTED_SECRET]"));
+        assert!(scrubbed.contains("wifi_psk=[REDACTED_SECRET]"));
+        assert!(scrubbed.contains("passphrase=[REDACTED_SECRET]"));
     }
 }

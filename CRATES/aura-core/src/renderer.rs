@@ -11107,6 +11107,11 @@ fn render_installer_wizard(
             }
             y += 14.0 * dp;
 
+            if app.wifi_ui.enabled {
+                y = render_recovery_wifi_card(dl, app, pal, x0, y, cw, dp, ss_alpha, clip, hits);
+                y += 14.0 * dp;
+            }
+
             // Dry-Run vs Live Install Mode Toggle Card
             let mode_h = (58.0 * dp).round();
             let mode_r = Rect::new(x0, y, cw, mode_h);
@@ -14651,4 +14656,295 @@ fn render_command_palette_modal(
         hits.push((rr, UiAction::PaletteExecute(item.action.clone())));
         ry += row_h;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_recovery_wifi_card(
+    dl: &mut DisplayList,
+    app: &AuraApp,
+    pal: Palette,
+    x0: f32,
+    mut y: f32,
+    cw: f32,
+    dp: f32,
+    ss_alpha: f32,
+    clip: (f32, f32),
+    hits: &mut Vec<(Rect, UiAction)>,
+) -> f32 {
+    use crate::wifi_ui::{WifiSecurityUi, WifiUiStatus};
+    let de = app.language == Language::De;
+    let st = &app.wifi_ui;
+    let hdr_lbl = if de {
+        "RECOVERY-NETZWERK & WLAN"
+    } else {
+        "RECOVERY NETWORK & WI-FI"
+    };
+    dl.draw_text(
+        hdr_lbl,
+        x0,
+        y,
+        FontFace::PlexMonoRegular,
+        (11.5 * dp).round(),
+        alpha_scale(pal.text_helper, ss_alpha),
+    );
+    y += 20.0 * dp;
+
+    let card_bg = card_surface(pal, app);
+    let hdr_h = (56.0 * dp).round();
+    let hr = Rect::new(x0, y, cw, hdr_h);
+    if is_visible(hr, clip) {
+        dl.fill_rect(hr, alpha_scale(card_bg, ss_alpha));
+        let accent = match st.status {
+            WifiUiStatus::Connected | WifiUiStatus::UsbTethering => pal.support_success,
+            WifiUiStatus::Error => ibm::RED_60,
+            WifiUiStatus::Offline => pal.support_warning,
+            _ => pal.support_info,
+        };
+        dl.fill_rect(
+            Rect::new(hr.x, hr.y, (3.0 * dp).round(), hr.h),
+            alpha_scale(accent, ss_alpha),
+        );
+        let tag_w = (96.0 * dp).round();
+        let tag_h = (22.0 * dp).round();
+        let (tbg, tfg) = match st.status {
+            WifiUiStatus::Connected | WifiUiStatus::UsbTethering => {
+                (pal.tag_green_bg, pal.tag_green_fg)
+            }
+            WifiUiStatus::Error => (ibm::RED_60, ibm::WHITE),
+            _ => (pal.tag_blue_bg, pal.tag_blue_fg),
+        };
+        draw_carbon_tag(
+            dl,
+            Rect::new(
+                hr.x + hr.w - tag_w - 14.0 * dp,
+                hr.y + ((hr.h - tag_h) * 0.5).round(),
+                tag_w,
+                tag_h,
+            ),
+            st.status.tag(),
+            alpha_scale(tbg, ss_alpha),
+            alpha_scale(tfg, ss_alpha),
+            dp,
+        );
+        dl.draw_text(
+            if de { "STATUS" } else { "LINK STATUS" },
+            hr.x + 14.0 * dp,
+            hr.y + 10.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.text_helper, ss_alpha),
+        );
+        dl.draw_text(
+            &truncate_to_width(
+                &st.status_line(app.language),
+                FontFace::PlexSansRegular,
+                (12.5 * dp).round(),
+                (hr.w - tag_w - 36.0 * dp).max(80.0),
+            ),
+            hr.x + 14.0 * dp,
+            hr.y + 28.0 * dp,
+            FontFace::PlexSansRegular,
+            (12.5 * dp).round(),
+            alpha_scale(pal.text_primary, ss_alpha),
+        );
+        dl.fill_rect(
+            Rect::new(
+                hr.x,
+                hr.y + hr.h - (1.0 * dp).max(1.0),
+                hr.w,
+                (1.0 * dp).max(1.0),
+            ),
+            alpha_scale(pal.border_subtle, ss_alpha),
+        );
+    }
+    y += hdr_h + 6.0 * dp;
+
+    let btn_gap = (8.0 * dp).round();
+    let half_w = (cw - btn_gap) * 0.5;
+    let btn_h = (42.0 * dp).round();
+    draw_carbon_button(
+        dl,
+        app,
+        Rect::new(x0, y, half_w, btn_h),
+        if de { "WLAN suchen" } else { "Scan Wi-Fi" },
+        CarbonIcon::Rotate,
+        alpha_scale(pal.interactive, ss_alpha),
+        alpha_scale(pal.interactive_hover, ss_alpha),
+        alpha_scale(pal.text_on_color, ss_alpha),
+        dp,
+        clip,
+        hits,
+        UiAction::WifiScan,
+    );
+    draw_carbon_button(
+        dl,
+        app,
+        Rect::new(x0 + half_w + btn_gap, y, half_w, btn_h),
+        if de {
+            "Offline fortfahren"
+        } else {
+            "Continue Offline"
+        },
+        CarbonIcon::ArrowRight,
+        alpha_scale(
+            if st.offline_selected {
+                pal.layer_selected
+            } else {
+                pal.button_secondary
+            },
+            ss_alpha,
+        ),
+        alpha_scale(pal.layer_hover, ss_alpha),
+        alpha_scale(
+            if st.offline_selected {
+                pal.text_primary
+            } else {
+                pal.text_on_color
+            },
+            ss_alpha,
+        ),
+        dp,
+        clip,
+        hits,
+        UiAction::WifiContinueOffline,
+    );
+    y += btn_h + 8.0 * dp;
+
+    let row_h = (44.0 * dp).round();
+    for (idx, net) in st.networks.iter().take(6).enumerate() {
+        let sel = st.selected_idx == Some(idx);
+        let r = Rect::new(x0, y, cw, row_h);
+        if is_visible(r, clip) {
+            dl.fill_rect(
+                r,
+                alpha_scale(if sel { pal.layer_selected } else { card_bg }, ss_alpha),
+            );
+            if sel {
+                dl.fill_rect(
+                    Rect::new(r.x, r.y, (3.0 * dp).round(), r.h),
+                    alpha_scale(pal.interactive, ss_alpha),
+                );
+            }
+            let meta = format!("{} dBm · {}", net.signal_dbm, net.security.tag());
+            let mw = measure_text(&meta, FontFace::PlexMonoRegular, (10.0 * dp).round());
+            dl.draw_text(
+                &meta,
+                r.x + r.w - mw - 14.0 * dp,
+                r.y + 15.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_helper, ss_alpha),
+            );
+            dl.draw_text(
+                &truncate_to_width(
+                    &net.ssid,
+                    FontFace::PlexSansMedium,
+                    (12.5 * dp).round(),
+                    (r.w - mw - 36.0 * dp).max(60.0),
+                ),
+                r.x + 14.0 * dp,
+                r.y + 14.0 * dp,
+                FontFace::PlexSansMedium,
+                (12.5 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            dl.fill_rect(
+                Rect::new(
+                    r.x,
+                    r.y + r.h - (1.0 * dp).max(1.0),
+                    r.w,
+                    (1.0 * dp).max(1.0),
+                ),
+                alpha_scale(pal.border_subtle, ss_alpha),
+            );
+            hits.push((clip_rect(r, clip), UiAction::WifiSelectNetwork(idx)));
+        }
+        y += row_h;
+    }
+
+    if let Some(net) = st.selected_network() {
+        y += 8.0 * dp;
+        if net.security != WifiSecurityUi::Open {
+            let input_h = (42.0 * dp).round();
+            let ir = Rect::new(x0, y, cw, input_h);
+            if is_visible(ir, clip) {
+                dl.fill_rect(ir, alpha_scale(pal.layer_02, ss_alpha));
+                dl.stroke_rect(
+                    ir,
+                    1.0,
+                    alpha_scale(
+                        if st.password_focused {
+                            pal.interactive
+                        } else {
+                            pal.border_strong
+                        },
+                        ss_alpha,
+                    ),
+                );
+                let len = st.password_input.chars().count();
+                let preview = if len == 0 {
+                    if de {
+                        "Tippen für WLAN-Passwort (OSK)".into()
+                    } else {
+                        "Tap to enter Wi-Fi password (OSK)".into()
+                    }
+                } else if st.password_visible {
+                    st.password_input.clone()
+                } else {
+                    std::iter::repeat_n('•', len.min(24)).collect()
+                };
+                dl.draw_text(
+                    &truncate_to_width(
+                        &preview,
+                        FontFace::PlexMonoRegular,
+                        (12.0 * dp).round(),
+                        ir.w - 24.0 * dp,
+                    ),
+                    ir.x + 12.0 * dp,
+                    ir.y + 14.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (12.0 * dp).round(),
+                    alpha_scale(
+                        if len == 0 {
+                            pal.text_helper
+                        } else {
+                            pal.text_primary
+                        },
+                        ss_alpha,
+                    ),
+                );
+                hits.push((clip_rect(ir, clip), UiAction::WifiTogglePasswordFocus));
+            }
+            y += input_h + 6.0 * dp;
+        }
+        let c_lbl = if de { "Verbinden" } else { "Connect" };
+        draw_carbon_button(
+            dl,
+            app,
+            Rect::new(x0, y, cw, btn_h),
+            c_lbl,
+            CarbonIcon::Install,
+            alpha_scale(pal.interactive, ss_alpha),
+            alpha_scale(pal.interactive_hover, ss_alpha),
+            alpha_scale(pal.text_on_color, ss_alpha),
+            dp,
+            clip,
+            hits,
+            UiAction::WifiConnect,
+        );
+        y += btn_h + 4.0 * dp;
+    }
+
+    if let Some(ref note) = st.status_note {
+        dl.draw_text(
+            &truncate_to_width(note, FontFace::PlexMonoRegular, (10.5 * dp).round(), cw),
+            x0,
+            y + 4.0 * dp,
+            FontFace::PlexMonoRegular,
+            (10.5 * dp).round(),
+            alpha_scale(pal.support_warning, ss_alpha),
+        );
+        y += 18.0 * dp;
+    }
+    y
 }

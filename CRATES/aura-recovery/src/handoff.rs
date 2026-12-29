@@ -8,18 +8,21 @@ use std::path::Path;
 use aura_pkg::{sha256_hex, verify_ed25519};
 use aura_su::FsOps;
 pub use aura_su::seamless::{
-    HANDOFF_SCHEMA_VERSION, HandoffPayload, OfflineQueue, SEAMLESS_HANDOFF_PATH,
-    SEAMLESS_NONCE_PATH, SEAMLESS_PUBLIC_KEY_PATH, SEAMLESS_QUEUE_PATH, SignedHandoff,
-    verify_and_consume_handoff,
+    EphemeralWifiCredentials, EphemeralWifiTicket, HANDOFF_SCHEMA_VERSION, HandoffPayload,
+    OfflineQueue, SEAMLESS_HANDOFF_PATH, SEAMLESS_NONCE_PATH, SEAMLESS_PUBLIC_KEY_PATH,
+    SEAMLESS_QUEUE_PATH, SignedHandoff, WifiSecurityKind, verify_and_consume_handoff,
+    verify_and_consume_handoff_with_wifi, verify_wifi_ephemeral_binding,
+    wipe_ephemeral_handoff_file,
 };
 
 use crate::converter::{RecoveryError, RecoveryResult};
 
-/// Validated handoff payload + offline job queue returned by pure-byte verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Validated handoff payload + offline job queue + optional ephemeral Wi-Fi ticket.
+#[derive(Debug)]
 pub struct VerifiedHandoff {
     pub payload: HandoffPayload,
     pub queue: OfflineQueue,
+    pub wifi_ephemeral: Option<EphemeralWifiCredentials>,
 }
 
 /// Pure OS-free Ed25519 + SHA-256 + anti-replay nonce verifier for `/metadata/aura/handoff.toml`
@@ -58,6 +61,7 @@ pub fn verify_handoff_bytes(
             "ed25519 handoff verify failed: {e}"
         )))
     })?;
+    verify_wifi_ephemeral_binding(&signed.payload, signed.wifi_ephemeral.as_ref())?;
 
     if signed.payload.nonce <= last_seen_nonce {
         return Err(RecoveryError::Root(aura_su::RootError::PermissionDenied(
@@ -82,9 +86,14 @@ pub fn verify_handoff_bytes(
         .map_err(|e| RecoveryError::Serde(format!("invalid queue.toml: {e}")))?;
     queue.validate()?;
 
+    let wifi_ephemeral = signed
+        .wifi_ephemeral
+        .map(EphemeralWifiTicket::into_credentials);
+
     Ok(VerifiedHandoff {
         payload: signed.payload,
         queue,
+        wifi_ephemeral,
     })
 }
 
@@ -96,7 +105,16 @@ pub fn consume_recovery_handoff(
     handoff_path: &Path,
     queue_path: &Path,
 ) -> RecoveryResult<VerifiedHandoff> {
-    let (payload, queue) =
-        verify_and_consume_handoff(fs, pub_key_path, seen_nonce_path, handoff_path, queue_path)?;
-    Ok(VerifiedHandoff { payload, queue })
+    let (payload, queue, wifi_ephemeral) = verify_and_consume_handoff_with_wifi(
+        fs,
+        pub_key_path,
+        seen_nonce_path,
+        handoff_path,
+        queue_path,
+    )?;
+    Ok(VerifiedHandoff {
+        payload,
+        queue,
+        wifi_ephemeral,
+    })
 }

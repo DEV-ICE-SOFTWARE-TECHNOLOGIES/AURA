@@ -177,6 +177,133 @@ impl OfflineQueue {
     }
 }
 
+/// Security mode for ephemeral Wi-Fi handoff credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WifiSecurityKind {
+    Open,
+    Wpa2Psk,
+    Wpa3Sae,
+    #[default]
+    Wpa2Wpa3,
+}
+
+impl WifiSecurityKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Wpa2Psk => "wpa2_psk",
+            Self::Wpa3Sae => "wpa3_sae",
+            Self::Wpa2Wpa3 => "wpa2_wpa3",
+        }
+    }
+}
+
+/// Serialized `[wifi_ephemeral]` block inside `/metadata/aura/handoff.toml`.
+/// `Debug` strictly redacts `psk`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EphemeralWifiTicket {
+    pub ssid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psk: Option<String>,
+    #[serde(default)]
+    pub security: WifiSecurityKind,
+}
+
+impl std::fmt::Debug for EphemeralWifiTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralWifiTicket")
+            .field("ssid", &self.ssid)
+            .field("psk", &self.psk.as_ref().map(|_| "[REDACTED]"))
+            .field("security", &self.security)
+            .finish()
+    }
+}
+
+impl EphemeralWifiTicket {
+    /// Domain-separated SHA-256 covered by the Ed25519 handoff signature.
+    pub fn canonical_sha256(&self) -> String {
+        let mut buf = Vec::with_capacity(64 + self.ssid.len());
+        buf.extend_from_slice(b"AURA-WIFI-EPHEMERAL-V1\0");
+        buf.extend_from_slice(self.ssid.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(self.security.as_str().as_bytes());
+        buf.push(0);
+        if let Some(ref psk) = self.psk {
+            buf.extend_from_slice(psk.as_bytes());
+        }
+        sha256_hex(&buf)
+    }
+
+    pub fn validate(&self) -> RootResult<()> {
+        if self.ssid.is_empty() || self.ssid.len() > 32 {
+            return Err(RootError::Seamless(
+                "wifi_ephemeral.ssid must be 1..=32 bytes".into(),
+            ));
+        }
+        if self
+            .ssid
+            .bytes()
+            .any(|b| b == 0 || b == b'\n' || b == b'\r')
+        {
+            return Err(RootError::Seamless(
+                "wifi_ephemeral.ssid contains control characters".into(),
+            ));
+        }
+        if self.security != WifiSecurityKind::Open {
+            let psk = self.psk.as_deref().unwrap_or("");
+            if psk.len() < 8 || psk.len() > 64 {
+                return Err(RootError::Seamless(
+                    "wifi_ephemeral.psk must be 8..=64 bytes for secured networks".into(),
+                ));
+            }
+            if psk.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+                return Err(RootError::Seamless(
+                    "wifi_ephemeral.psk contains control characters".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves any secret PSK into a `ZeroizingSecret` and wipes the source `String` buffer.
+    pub fn into_credentials(mut self) -> EphemeralWifiCredentials {
+        let psk = self.psk.take().map(ZeroizingSecret::from_string);
+        EphemeralWifiCredentials {
+            ssid: self.ssid,
+            psk,
+            security: self.security,
+        }
+    }
+}
+
+/// Verified in-memory ephemeral Wi-Fi credentials with `ZeroizingSecret` PSK.
+pub struct EphemeralWifiCredentials {
+    pub ssid: String,
+    pub psk: Option<ZeroizingSecret>,
+    pub security: WifiSecurityKind,
+}
+
+impl std::fmt::Debug for EphemeralWifiCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralWifiCredentials")
+            .field("ssid", &self.ssid)
+            .field("psk", &self.psk.as_ref().map(|_| "[REDACTED]"))
+            .field("security", &self.security)
+            .finish()
+    }
+}
+
+/// Overwrites an ephemeral handoff file with zeros, syncs, and removes it.
+pub fn wipe_ephemeral_handoff_file(sys: &dyn FsOps, path: &Path) {
+    if let Ok(existing) = sys.read_to_string(path) {
+        let zeros = "0".repeat(existing.len().max(64));
+        let _ = sys.write_string(path, &zeros);
+        let _ = sys.sync_file(path);
+    }
+    let _ = sys.remove_file(path);
+}
+
 /// Unsigned canonical payload covered by the Ed25519 handoff signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffPayload {
@@ -189,13 +316,15 @@ pub struct HandoffPayload {
     pub checkpoint: KineticCheckpoint,
     #[serde(default)]
     pub confirm_token_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_ephemeral_sha256: Option<String>,
 }
 
 impl HandoffPayload {
     /// Deterministic domain-separated canonical byte representation signed by Ed25519.
     pub fn canonical_signing_bytes(&self) -> Vec<u8> {
         let confirm = self.confirm_token_digest.as_deref().unwrap_or("none");
-        format!(
+        let mut s = format!(
             "AURA-SEAMLESS-HANDOFF-V1\nschema={}\nnonce={}\ncreated_at_s={}\ntier={}\nstrict={}\nqueue_sha256={}\nchapter={}\nt_phase_ms={}\nchapter_offset={}\ncp_nonce={}\nconfirm={}\n",
             self.schema_version,
             self.nonce,
@@ -208,8 +337,14 @@ impl HandoffPayload {
             self.checkpoint.chapter_offset,
             self.checkpoint.nonce,
             confirm,
-        )
-        .into_bytes()
+        );
+        if let Some(ref wifi_sha) = self.wifi_ephemeral_sha256 {
+            s.push_str(&format!(
+                "wifi_ephemeral_sha256={}\n",
+                wifi_sha.to_ascii_lowercase()
+            ));
+        }
+        s.into_bytes()
     }
 }
 
@@ -219,6 +354,8 @@ pub struct SignedHandoff {
     pub payload: HandoffPayload,
     pub pubkey_hex: String,
     pub signature_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi_ephemeral: Option<EphemeralWifiTicket>,
 }
 
 /// Generates a fresh Ed25519 keypair using the OS CSPRNG (`(ZeroizingSecret seed_hex, pubkey_hex)`).
@@ -327,11 +464,46 @@ pub fn create_signed_handoff(
     target_tier: SeamlessTier,
     strict_mode: bool,
     created_at_s: u64,
-    mut checkpoint: KineticCheckpoint,
+    checkpoint: KineticCheckpoint,
     queue: &OfflineQueue,
     confirm_token_digest: Option<String>,
 ) -> RootResult<SignedHandoff> {
+    create_signed_handoff_with_wifi(
+        sys,
+        priv_key_path,
+        nonce_path,
+        handoff_path,
+        queue_path,
+        target_tier,
+        strict_mode,
+        created_at_s,
+        checkpoint,
+        queue,
+        confirm_token_digest,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Same as [`create_signed_handoff`] with an optional signed `[wifi_ephemeral]` block.
+pub fn create_signed_handoff_with_wifi(
+    sys: &dyn FsOps,
+    priv_key_path: &Path,
+    nonce_path: &Path,
+    handoff_path: &Path,
+    queue_path: &Path,
+    target_tier: SeamlessTier,
+    strict_mode: bool,
+    created_at_s: u64,
+    mut checkpoint: KineticCheckpoint,
+    queue: &OfflineQueue,
+    confirm_token_digest: Option<String>,
+    wifi_ephemeral: Option<EphemeralWifiTicket>,
+) -> RootResult<SignedHandoff> {
     queue.validate()?;
+    if let Some(ref wifi) = wifi_ephemeral {
+        wifi.validate()?;
+    }
     let effective_tier = if strict_mode && target_tier == SeamlessTier::RamSoftRecovery {
         SeamlessTier::NativeRecovery
     } else {
@@ -348,6 +520,9 @@ pub fn create_signed_handoff(
     let queue_toml = toml::to_string_pretty(queue)
         .map_err(|e| RootError::Seamless(format!("failed serializing queue.toml: {e}")))?;
     let queue_sha256 = sha256_hex(queue_toml.as_bytes());
+    let wifi_ephemeral_sha256 = wifi_ephemeral
+        .as_ref()
+        .map(EphemeralWifiTicket::canonical_sha256);
 
     let payload = HandoffPayload {
         schema_version: HANDOFF_SCHEMA_VERSION,
@@ -358,6 +533,7 @@ pub fn create_signed_handoff(
         queue_sha256,
         checkpoint,
         confirm_token_digest,
+        wifi_ephemeral_sha256,
     };
 
     let canonical = payload.canonical_signing_bytes();
@@ -366,6 +542,7 @@ pub fn create_signed_handoff(
         payload,
         pubkey_hex,
         signature_hex,
+        wifi_ephemeral,
     };
 
     let handoff_toml = toml::to_string_pretty(&signed)
@@ -383,6 +560,32 @@ pub fn create_signed_handoff(
     Ok(signed)
 }
 
+/// Validates that `payload.wifi_ephemeral_sha256` strictly matches the optional `[wifi_ephemeral]` block.
+pub fn verify_wifi_ephemeral_binding(
+    payload: &HandoffPayload,
+    wifi: Option<&EphemeralWifiTicket>,
+) -> RootResult<()> {
+    match (&payload.wifi_ephemeral_sha256, wifi) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(ticket)) => {
+            ticket.validate()?;
+            let actual = ticket.canonical_sha256();
+            if actual != expected.trim().to_ascii_lowercase() {
+                return Err(RootError::ArtifactVerificationFailed(
+                    "wifi_ephemeral SHA-256 mismatch".into(),
+                ));
+            }
+            Ok(())
+        }
+        (Some(_), None) => Err(RootError::ArtifactVerificationFailed(
+            "handoff declares wifi_ephemeral_sha256 but [wifi_ephemeral] block is missing".into(),
+        )),
+        (None, Some(_)) => Err(RootError::ArtifactVerificationFailed(
+            "unsigned [wifi_ephemeral] block rejected".into(),
+        )),
+    }
+}
+
 /// Verifies `handoff.toml` and `queue.toml` against the pinned Ed25519 public key and
 /// anti-replay nonce counter, then **immediately deletes both files** on success.
 pub fn verify_and_consume_handoff(
@@ -392,6 +595,29 @@ pub fn verify_and_consume_handoff(
     handoff_path: &Path,
     queue_path: &Path,
 ) -> RootResult<(HandoffPayload, OfflineQueue)> {
+    let (payload, queue, _) = verify_and_consume_handoff_with_wifi(
+        sys,
+        pub_key_path,
+        seen_nonce_path,
+        handoff_path,
+        queue_path,
+    )?;
+    Ok((payload, queue))
+}
+
+/// Verifies `handoff.toml`, `queue.toml`, and any signed `[wifi_ephemeral]` block, moving
+/// any PSK into `ZeroizingSecret` and wiping `handoff.toml` from disk immediately.
+pub fn verify_and_consume_handoff_with_wifi(
+    sys: &dyn FsOps,
+    pub_key_path: &Path,
+    seen_nonce_path: &Path,
+    handoff_path: &Path,
+    queue_path: &Path,
+) -> RootResult<(
+    HandoffPayload,
+    OfflineQueue,
+    Option<EphemeralWifiCredentials>,
+)> {
     let pinned_pub = sys
         .read_to_string(pub_key_path)?
         .trim()
@@ -417,6 +643,7 @@ pub fn verify_and_consume_handoff(
 
     let canonical = signed.payload.canonical_signing_bytes();
     verify_ed25519(&canonical, &pinned_pub, &signed.signature_hex)?;
+    verify_wifi_ephemeral_binding(&signed.payload, signed.wifi_ephemeral.as_ref())?;
 
     let last_seen = read_nonce_counter(sys, seen_nonce_path);
     if signed.payload.nonce <= last_seen {
@@ -439,12 +666,16 @@ pub fn verify_and_consume_handoff(
         .map_err(|e| RootError::Seamless(format!("invalid queue.toml: {e}")))?;
     queue.validate()?;
 
-    // Commit anti-replay counter BEFORE removing one-time handoff artifacts.
+    let wifi_creds = signed
+        .wifi_ephemeral
+        .map(EphemeralWifiTicket::into_credentials);
+
+    // Commit anti-replay counter BEFORE securely wiping one-time handoff artifacts.
     write_nonce_counter(sys, seen_nonce_path, signed.payload.nonce)?;
-    let _ = sys.remove_file(handoff_path);
+    wipe_ephemeral_handoff_file(sys, handoff_path);
     let _ = sys.remove_file(queue_path);
 
-    Ok((signed.payload, queue))
+    Ok((signed.payload, queue, wifi_creds))
 }
 
 /// Structured audit event categories written to `/data/adb/aura/audit.jsonl`.

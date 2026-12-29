@@ -80,9 +80,9 @@ jobs:
           INST_SZ=$(stat -c%s target/aura-installer-arm64)
           echo "### AURA ARM64 Binary Size Budget" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`aura-arm64\` (full): **${FULL_SZ} bytes** (budget: 6,553,600)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`aura-recovery-arm64\`: **${REC_SZ} bytes** (budget: 6,291,456)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`aura-recovery-arm64\`: **${REC_SZ} bytes** (budget: 6,553,600)" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`aura-installer-arm64\`: **${INST_SZ} bytes** (budget: 3,670,016)" >> "$GITHUB_STEP_SUMMARY"
-          test "$REC_SZ" -le 6291456 || (echo "ERROR: recovery exceeds 6.0 MB budget ($REC_SZ)" && exit 1)
+          test "$REC_SZ" -le 6553600 || (echo "ERROR: recovery exceeds 6.25 MB budget ($REC_SZ)" && exit 1)
           test "$INST_SZ" -le 3670016 || (echo "ERROR: installer exceeds 3.5 MB budget ($INST_SZ)" && exit 1)
           test "$FULL_SZ" -le 6553600 || (echo "ERROR: full binary exceeds 6.25 MB budget ($FULL_SZ)" && exit 1)
           ls -lh target/aura-arm64 target/aura-recovery-arm64 target/aura-installer-arm64

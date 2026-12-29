@@ -289,6 +289,45 @@ pub fn resolve_touch_load_order(
     }
 
     // DFS topological sort: dependencies first, leaf driver last, with cycle breaking.
+    topological_sort_modules(deps, &candidates, probe_state, &mut plan);
+
+    plan
+}
+
+/// Resolves an explicit list of kernel module names/filenames (e.g. from `[device.recovery_wifi].modules`)
+/// into cycle-safe topological load order using `modules.dep`, honoring `DlkmProbeState`.
+pub fn resolve_explicit_modules_order(
+    deps: &BTreeMap<String, Vec<String>>,
+    requested_modules: &[String],
+    probe_state: &DlkmProbeState,
+) -> TouchLoadPlan {
+    let mut name_to_path: BTreeMap<String, String> = BTreeMap::new();
+    for path in deps.keys() {
+        name_to_path.insert(normalize_mod_name(path), path.clone());
+    }
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut seen_cand: BTreeSet<String> = BTreeSet::new();
+    for req in requested_modules {
+        let norm = normalize_mod_name(req);
+        if let Some(mod_path) = name_to_path.get(&norm)
+            && seen_cand.insert(mod_path.clone())
+        {
+            candidates.push(mod_path.clone());
+        }
+    }
+
+    let mut plan = TouchLoadPlan::default();
+    topological_sort_modules(deps, &candidates, probe_state, &mut plan);
+    plan
+}
+
+fn topological_sort_modules(
+    deps: &BTreeMap<String, Vec<String>>,
+    candidates: &[String],
+    probe_state: &DlkmProbeState,
+    plan: &mut TouchLoadPlan,
+) {
     let mut visiting: BTreeSet<String> = BTreeSet::new();
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut skipped_seen: BTreeSet<String> = BTreeSet::new();
@@ -336,7 +375,7 @@ pub fn resolve_touch_load_order(
         plan.load_order.push(node.to_string());
     }
 
-    for cand in &candidates {
+    for cand in candidates {
         visit(
             cand,
             deps,
@@ -344,9 +383,7 @@ pub fn resolve_touch_load_order(
             &mut visiting,
             &mut visited,
             &mut skipped_seen,
-            &mut plan,
+            plan,
         );
     }
-
-    plan
 }

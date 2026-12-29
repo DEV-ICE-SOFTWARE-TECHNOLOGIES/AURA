@@ -392,6 +392,9 @@ impl WasmState {
             FrameOutcome::TermToggleIme(open) => {
                 Some(serde_json::json!({ "kind": "term_ime", "open": open }))
             }
+            FrameOutcome::WifiScan
+            | FrameOutcome::WifiConnect { .. }
+            | FrameOutcome::WifiContinueOffline => None,
             FrameOutcome::FsList { uri }
             | FrameOutcome::FsInspect { uri }
             | FrameOutcome::FsDelete { uri } => {

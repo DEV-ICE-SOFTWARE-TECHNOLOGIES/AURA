@@ -52,6 +52,7 @@ use crate::theme::{Palette, ThemeId, ibm};
 use crate::tiles::TileExpandState;
 use crate::tune_ui::{TuneProfileUi, TuneUiState, cycle_optional_profile};
 use crate::vault_ui::VaultUiState;
+use crate::wifi_ui::{RecoveryWifiUiState, WifiSecurityUi, WifiUiStatus};
 use tiny_skia::Pixmap;
 
 /// Primary navigation routes inside AURA's grouped IBM Carbon SideNav shell.
@@ -264,6 +265,12 @@ pub enum UiAction {
     OskKey(OskKey),
     OskDismiss,
     OskNoop,
+    WifiScan,
+    WifiSelectNetwork(usize),
+    WifiTogglePasswordFocus,
+    WifiTogglePasswordReveal,
+    WifiConnect,
+    WifiContinueOffline,
     TuneCycleAppProfile(String),
     TuneRefresh,
     SetBackupUiMode(BackupUiMode),
@@ -438,6 +445,13 @@ pub enum FrameOutcome {
         session_id: String,
     },
     TermToggleIme(bool),
+    WifiScan,
+    WifiConnect {
+        ssid: String,
+        password: String,
+        security: WifiSecurityUi,
+    },
+    WifiContinueOffline,
     FsList {
         uri: String,
     },
@@ -569,8 +583,10 @@ pub struct AuraApp {
     pub onboarding: OnboardingState,
     /// Global IBM Carbon Command Palette (`⌘K`) overlay state.
     pub command_palette: CommandPaletteState,
-    /// Built-in Pure-Rust IBM Carbon v11 On-Screen Keyboard (Vault, Command Palette, Terminal).
+    /// Built-in Pure-Rust IBM Carbon v11 On-Screen Keyboard (Vault, Wi-Fi, Command Palette, Terminal).
     pub osk: OskState,
+    /// Recovery Wi-Fi Picker state displayed inside Kiosk Pre-Flight when enabled.
+    pub wifi_ui: RecoveryWifiUiState,
     /// IBM Carbon Accordion expand/collapse state for Installer tab sections.
     pub installer_local_expanded: bool,
     pub installer_hub_expanded: bool,
@@ -780,6 +796,7 @@ impl AuraApp {
             onboarding: OnboardingState::default(),
             command_palette: CommandPaletteState::default(),
             osk: OskState::default(),
+            wifi_ui: RecoveryWifiUiState::default(),
             installer_local_expanded: true,
             installer_hub_expanded: false,
             installer_templates_expanded: false,
@@ -1629,6 +1646,7 @@ impl AuraApp {
         let instant = self.nav_animation == NavAnimationMode::Instant;
         self.osk.close(instant);
         self.vault_ui.passphrase_focused = false;
+        self.wifi_ui.password_focused = false;
         self.terminal_ui.ime_open = false;
     }
 
@@ -2619,6 +2637,10 @@ impl AuraApp {
                         return FrameOutcome::Redraw;
                     }
                     self.installer = None;
+                    self.wifi_ui.clear_secret();
+                    if self.osk.target == Some(OskTarget::WifiPassword) {
+                        self.close_osk();
+                    }
                     self.scroll.reset();
                     self.view_transition
                         .restart(0.0, 1.0, 0.24, IbmCurve::ExpressiveEntrance);
@@ -3461,6 +3483,10 @@ impl AuraApp {
                                 self.vault_ui.push_passphrase_char(ch);
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::WifiPassword => {
+                                self.wifi_ui.push_password_char(ch);
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.push_char(ch);
                                 FrameOutcome::Redraw
@@ -3484,6 +3510,10 @@ impl AuraApp {
                                 self.vault_ui.push_passphrase_char(ch);
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::WifiPassword => {
+                                self.wifi_ui.push_password_char(ch);
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.push_char(ch);
                                 FrameOutcome::Redraw
@@ -3504,6 +3534,10 @@ impl AuraApp {
                                 self.vault_ui.pop_passphrase_char();
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::WifiPassword => {
+                                self.wifi_ui.pop_password_char();
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.pop_char();
                                 FrameOutcome::Redraw
@@ -3515,7 +3549,7 @@ impl AuraApp {
                         }
                     }
                     OskKey::Enter => match target {
-                        OskTarget::VaultPassphrase => {
+                        OskTarget::VaultPassphrase | OskTarget::WifiPassword => {
                             self.close_osk();
                             self.emit_sound(SoundCue::ActionConfirm);
                             FrameOutcome::Redraw
@@ -3548,6 +3582,71 @@ impl AuraApp {
             UiAction::VaultDryRunRestore => {
                 self.emit_sound(SoundCue::ActionConfirm);
                 FrameOutcome::VaultDryRunRestore
+            }
+            UiAction::WifiScan => {
+                self.wifi_ui.status = WifiUiStatus::Scanning;
+                self.wifi_ui.offline_selected = false;
+                self.wifi_ui.status_note = None;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::WifiScan
+            }
+            UiAction::WifiSelectNetwork(idx) => {
+                self.wifi_ui.select_network(idx);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::WifiTogglePasswordFocus => {
+                let instant = self.nav_animation == NavAnimationMode::Instant;
+                if self.osk.open && self.osk.target == Some(OskTarget::WifiPassword) {
+                    self.close_osk();
+                } else {
+                    self.wifi_ui.password_focused = true;
+                    self.osk.open_for(OskTarget::WifiPassword, instant);
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::WifiTogglePasswordReveal => {
+                self.wifi_ui.password_visible = !self.wifi_ui.password_visible;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::WifiConnect => {
+                let Some(net) = self.wifi_ui.selected_network().cloned() else {
+                    return FrameOutcome::Redraw;
+                };
+                if net.security != WifiSecurityUi::Open && self.wifi_ui.password_input.is_empty() {
+                    let instant = self.nav_animation == NavAnimationMode::Instant;
+                    self.wifi_ui.password_focused = true;
+                    self.osk.open_for(OskTarget::WifiPassword, instant);
+                    self.wifi_ui.status_note = Some(if self.language == Language::De {
+                        "Bitte WLAN-Passwort eingeben".into()
+                    } else {
+                        "Enter Wi-Fi password".into()
+                    });
+                    return FrameOutcome::Redraw;
+                }
+                self.close_osk();
+                self.wifi_ui.status = WifiUiStatus::Connecting;
+                self.wifi_ui.offline_selected = false;
+                self.wifi_ui.password_visible = false;
+                self.wifi_ui.status_note = None;
+                let password = std::mem::take(&mut self.wifi_ui.password_input);
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::WifiConnect {
+                    ssid: net.ssid,
+                    password,
+                    security: net.security,
+                }
+            }
+            UiAction::WifiContinueOffline => {
+                self.close_osk();
+                self.wifi_ui.clear_secret();
+                self.wifi_ui.offline_selected = true;
+                self.wifi_ui.status = WifiUiStatus::Offline;
+                self.wifi_ui.status_note = None;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::WifiContinueOffline
             }
             UiAction::VaultRebootUnlocked => {
                 self.emit_sound(SoundCue::ActionConfirm);

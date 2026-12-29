@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::donor::DonorFlavor;
@@ -199,6 +201,47 @@ const fn default_true() -> bool {
     true
 }
 
+/// Declarative per-device recovery Wi-Fi driver & supplicant hydration quirks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryWifiQuirk {
+    #[serde(default)]
+    pub modules: Vec<String>,
+    #[serde(default)]
+    pub firmware_dirs: Vec<String>,
+    #[serde(default)]
+    pub helper_daemons: Vec<String>,
+    #[serde(default)]
+    pub sysfs_triggers: BTreeMap<String, String>,
+    #[serde(default = "default_wpa_supplicant_paths")]
+    pub wpa_supplicant_paths: Vec<String>,
+    #[serde(default = "default_wifi_iface")]
+    pub iface_name: String,
+}
+
+impl Default for RecoveryWifiQuirk {
+    fn default() -> Self {
+        Self {
+            modules: Vec::new(),
+            firmware_dirs: Vec::new(),
+            helper_daemons: Vec::new(),
+            sysfs_triggers: BTreeMap::new(),
+            wpa_supplicant_paths: default_wpa_supplicant_paths(),
+            iface_name: default_wifi_iface(),
+        }
+    }
+}
+
+fn default_wpa_supplicant_paths() -> Vec<String> {
+    vec![
+        "/mnt/aura_vendor/bin/hw/wpa_supplicant".into(),
+        "/mnt/aura_system/system/bin/wpa_supplicant".into(),
+    ]
+}
+
+fn default_wifi_iface() -> String {
+    "wlan0".into()
+}
+
 /// Device-specific recovery quirk profile parsed from `[[device]]` entries in `REGISTRY/device-quirks.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct QuirkProfile {
@@ -213,6 +256,8 @@ pub struct QuirkProfile {
     pub dlkm_touch: DlkmTouchQuirk,
     #[serde(default)]
     pub fbe_borrow: FbeBorrowQuirk,
+    #[serde(default)]
+    pub recovery_wifi: RecoveryWifiQuirk,
 }
 
 /// Build-time request for Universal AURA Recovery hijacking.

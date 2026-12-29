@@ -19,6 +19,7 @@ use crate::typography::{FontFace, measure_text, truncate_to_width};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OskTarget {
     VaultPassphrase,
+    WifiPassword,
     CommandPalette,
     Terminal,
 }
@@ -221,7 +222,7 @@ fn layer_rows(
         "SPACE"
     };
     let enter_lbl = match target {
-        Some(OskTarget::VaultPassphrase) => "OK",
+        Some(OskTarget::VaultPassphrase | OskTarget::WifiPassword) => "OK",
         Some(OskTarget::CommandPalette) => "GO",
         Some(OskTarget::Terminal) | None => "↵",
     };
@@ -497,6 +498,62 @@ pub(crate) fn render_osk_overlay(
                 "PASSPHRASE (0) _".to_string()
             } else if app.vault_ui.passphrase_visible {
                 format!("({len}) {}_", app.vault_ui.passphrase_input)
+            } else {
+                let dots: String = std::iter::repeat_n('•', len.min(24)).collect();
+                format!("({len}) {dots}_")
+            }
+        }
+        Some(OskTarget::WifiPassword) => {
+            let reveal_lbl = if app.wifi_ui.password_visible {
+                "HIDE"
+            } else {
+                "SHOW"
+            };
+            let reveal_w = (48.0 * dp).round();
+            let reveal_r = Rect::new(right_edge - reveal_w, btn_y, reveal_w, btn_h);
+            right_edge = reveal_r.x - (8.0 * dp).round();
+            let rev_pressed = app.pressed_action == Some(UiAction::WifiTogglePasswordReveal);
+            dl.fill_rect(
+                reveal_r,
+                alpha_scale(
+                    if rev_pressed {
+                        pal.layer_selected
+                    } else if app.wifi_ui.password_visible {
+                        pal.interactive
+                    } else {
+                        pal.layer_02
+                    },
+                    t,
+                ),
+            );
+            dl.stroke_rect(reveal_r, 1.0, alpha_scale(pal.border_subtle, t));
+            let rw = measure_text(reveal_lbl, FontFace::PlexMonoRegular, (9.5 * dp).round());
+            dl.draw_text(
+                reveal_lbl,
+                reveal_r.x + ((reveal_r.w - rw) * 0.5).round(),
+                reveal_r.y + ((reveal_r.h - 9.5 * dp * 1.1) * 0.5).round(),
+                FontFace::PlexMonoRegular,
+                (9.5 * dp).round(),
+                alpha_scale(
+                    if app.wifi_ui.password_visible {
+                        ibm::WHITE
+                    } else {
+                        pal.text_primary
+                    },
+                    t,
+                ),
+            );
+            hits.push((reveal_r, UiAction::WifiTogglePasswordReveal));
+
+            let len = app.wifi_ui.password_input.chars().count();
+            if len == 0 {
+                if app.language == Language::De {
+                    "WLAN-PASSWORT (0) _".to_string()
+                } else {
+                    "WI-FI PSK (0) _".to_string()
+                }
+            } else if app.wifi_ui.password_visible {
+                format!("({len}) {}_", app.wifi_ui.password_input)
             } else {
                 let dots: String = std::iter::repeat_n('•', len.min(24)).collect();
                 format!("({len}) {dots}_")
@@ -846,5 +903,41 @@ mod tests {
                     .any(|(_, a)| *a == UiAction::OskKey(OskKey::Backspace))
             );
         }
+    }
+
+    #[test]
+    fn wifi_password_osk_tap_reveal_and_connect_clears_secret() {
+        let mut app = AuraApp::new(crate::schema::WizardManifest::builtin_demo(), 1080, 2400);
+        app.nav_animation = crate::nav::NavAnimationMode::Instant;
+        app.wifi_ui = crate::wifi_ui::RecoveryWifiUiState::preview_sample();
+        app.enter_kiosk_install(
+            crate::schema::WizardManifest::builtin_demo(),
+            None,
+            None,
+            crate::resolver::DeviceStorageState::simulated(),
+        );
+        assert_eq!(
+            tap_action(&mut app, UiAction::WifiTogglePasswordFocus),
+            FrameOutcome::Redraw
+        );
+        assert_eq!(app.osk.target, Some(OskTarget::WifiPassword));
+        tap_action(&mut app, UiAction::OskKey(OskKey::Shift));
+        tap_action(&mut app, UiAction::OskKey(OskKey::Char('w')));
+        tap_action(&mut app, UiAction::OskKey(OskKey::Char('i')));
+        tap_action(&mut app, UiAction::WifiTogglePasswordReveal);
+        assert!(app.wifi_ui.password_visible);
+        assert_eq!(app.wifi_ui.password_input, "Wi");
+        tap_action(&mut app, UiAction::OskKey(OskKey::Enter));
+        assert!(!app.osk.open);
+
+        match tap_action(&mut app, UiAction::WifiConnect) {
+            FrameOutcome::WifiConnect { ssid, password, .. } => {
+                assert_eq!(ssid, "AuraLab-5G");
+                assert_eq!(password, "Wi");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert!(app.wifi_ui.password_input.is_empty());
+        assert!(!app.wifi_ui.password_visible);
     }
 }
