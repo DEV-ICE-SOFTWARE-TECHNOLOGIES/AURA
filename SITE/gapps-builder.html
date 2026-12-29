@@ -321,6 +321,7 @@
   <script>
   (() => {
     const GAPPS_REPO = "DEV-ICE-SOFTWARE-TECHNOLOGIES/AURA-GApps";
+    const GAPPS_API_RELEASES_URL = `https://api.github.com/repos/${GAPPS_REPO}/releases?per_page=15`;
     const API_TARGETS = [
       { api: 34, android: "14", device: "Pixel 8 Pro", codename: "husky", build: "AP2A.240905.003" },
       { api: 35, android: "15", device: "Pixel 9 Pro XL", codename: "komodo", build: "BP1A.250505.005" },
@@ -375,6 +376,7 @@
       catalogSig: null,
       catalogVerified: false,
       pubkey: "",
+      releasesCache: null,
     };
 
     const $ = id => document.getElementById(id);
@@ -620,21 +622,151 @@
       updateBudget();
     });
 
-    // ── Catalog Fetching & Verification ──────────────────────────────────────
-    function defaultCatalogUrl(api) {
+    // ── Catalog Fetching & Verification (CORS-Safe GitHub Releases API) ──────
+    function escHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function defaultCatalogUrl(api, tag) {
+      if (tag) {
+        return `https://github.com/${GAPPS_REPO}/releases/download/${tag}/catalog-api${api}.toml`;
+      }
       return `https://github.com/${GAPPS_REPO}/releases/latest/download/catalog-api${api}.toml`;
     }
 
-    async function fetchAndVerifyCatalog() {
-      const url = $("catalogUrlInput").value.trim() || defaultCatalogUrl(state.api);
+    function isDefaultGithubReleaseUrl(url) {
+      if (!url) return true;
+      return url.startsWith(`https://github.com/${GAPPS_REPO}/releases/`);
+    }
+
+    function parseReleaseApiForTargets(releases, targetApi) {
+      const valid = (Array.isArray(releases) ? releases : []).filter(r => r && !r.draft);
+      const apiName = `catalog-api${targetApi}.toml`;
+      const matched = valid.find(r => {
+        const tag = String(r.tag_name || "");
+        if (tag.startsWith(`api${targetApi}-`)) return true;
+        return Array.isArray(r.assets) && r.assets.some(a => a && a.name === apiName);
+      });
+      const availableApis = [...new Set(
+        valid
+          .map(r => {
+            const m = String(r.tag_name || "").match(/^api(\d+)-/);
+            return m ? Number(m[1]) : null;
+          })
+          .filter(n => n !== null)
+      )].sort((a, b) => b - a);
+      return { matched: matched || null, availableApis };
+    }
+
+    function buildCatalogFromRelease(rel, api) {
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const modByChunk = new Map();
+      for (const m of MODULES) {
+        if (m.chunk && !modByChunk.has(m.chunk)) modByChunk.set(m.chunk, m);
+      }
+      const chunks = assets
+        .filter(a => a && typeof a.name === "string" && a.name.endsWith(".tar.zst"))
+        .map(a => {
+          const id = a.name.replace(/\.tar\.zst$/, "");
+          const mod = modByChunk.get(id);
+          const digest = typeof a.digest === "string" ? a.digest.replace(/^sha256:/i, "").trim().toLowerCase() : "";
+          return {
+            id,
+            filename: a.name,
+            size_bytes: Number(a.size || 0),
+            unpacked_mb: mod ? mod.sizeMb : Math.max(1, Math.round(Number(a.size || 0) / (1024 * 1024) * 1.9)),
+            sha256: digest,
+            url: a.browser_download_url || `https://github.com/${GAPPS_REPO}/releases/download/${rel.tag_name}/${a.name}`,
+          };
+        });
+      return {
+        source: "github-api",
+        release_tag: rel.tag_name,
+        published_at: rel.published_at || "",
+        base_url: `https://github.com/${GAPPS_REPO}/releases/download/${rel.tag_name}`,
+        chunks,
+        catalogAsset: assets.find(a => a && a.name === `catalog-api${api}.toml`) || null,
+        sigAsset: assets.find(a => a && a.name === `catalog-api${api}.toml.sig`) || null,
+        offlineZipAsset: assets.find(a => a && typeof a.name === "string" && a.name.startsWith(`AURA-GApps-Offline-API${api}-`) && a.name.endsWith(".zip")) || null,
+        onlineZipAsset: assets.find(a => a && typeof a.name === "string" && a.name.startsWith(`AURA-GApps-Online-API${api}-`) && a.name.endsWith(".zip")) || null,
+      };
+    }
+
+    async function fetchAndVerifyCatalog(forceReload = false) {
+      const rawInput = $("catalogUrlInput").value.trim();
+      const useGithubApi = isDefaultGithubReleaseUrl(rawInput);
+      const url = rawInput || defaultCatalogUrl(state.api);
       const pk = $("pubkeyInput").value.trim();
       state.catalog = null;
       state.catalogVerified = false;
-      setStatus("", `<span><strong>Catalog:</strong> fetching <code>${url}</code>...</span>`);
-      log(`Fetching catalog for API ${state.api}: ${url}`);
+      state.catalogRaw = null;
+      state.catalogSig = null;
+
+      if (useGithubApi) {
+        setStatus("", `<span><strong>Catalog:</strong> querying GitHub Releases API for Android API ${state.api}...</span>`);
+        log(`Querying CORS-enabled GitHub Releases API for API ${state.api}...`);
+        try {
+          let releases = !forceReload ? state.releasesCache : null;
+          if (!releases) {
+            const resp = await fetch(GAPPS_API_RELEASES_URL, {
+              headers: { Accept: "application/vnd.github+json" },
+            });
+            if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}`);
+            releases = await resp.json();
+            state.releasesCache = releases;
+          }
+          const { matched, availableApis } = parseReleaseApiForTargets(releases, state.api);
+          if (!matched) {
+            const availText = availableApis.length ? availableApis.map(a => `API ${a}`).join(", ") : "none yet";
+            setStatus("warn", `<span><strong>No published release for API ${state.api} yet</strong> (live releases available: ${escHtml(availText)}). Selection, dependency graph, budget &amp; manifest export work immediately.</span>`);
+            $("catalogMeta").textContent = `No API ${state.api} release yet`;
+            log(`No published release found for API ${state.api} (available: ${availText}).`);
+            renderModules();
+            return;
+          }
+
+          const cat = buildCatalogFromRelease(matched, state.api);
+          state.catalog = cat;
+          $("catalogUrlInput").value = cat.catalogAsset ? cat.catalogAsset.browser_download_url : defaultCatalogUrl(state.api, cat.release_tag);
+
+          const links = [];
+          if (cat.offlineZipAsset) {
+            const mb = (Number(cat.offlineZipAsset.size || 0) / (1024 * 1024)).toFixed(0);
+            links.push(`<a href="${escHtml(cat.offlineZipAsset.browser_download_url)}" target="_blank" rel="noopener" style="color:var(--interactive-light);text-decoration:underline;">Prebuilt Offline ZIP (${mb} MB) &#8599;</a>`);
+          }
+          if (cat.onlineZipAsset) {
+            links.push(`<a href="${escHtml(cat.onlineZipAsset.browser_download_url)}" target="_blank" rel="noopener" style="color:var(--interactive-light);text-decoration:underline;">Online Net-Installer &#8599;</a>`);
+          }
+          if (cat.catalogAsset) {
+            links.push(`<a href="${escHtml(cat.catalogAsset.browser_download_url)}" target="_blank" rel="noopener" style="color:var(--interactive-light);text-decoration:underline;">catalog-api${state.api}.toml &#8599;</a>`);
+          }
+          if (cat.sigAsset) {
+            links.push(`<a href="${escHtml(cat.sigAsset.browser_download_url)}" target="_blank" rel="noopener" style="color:var(--interactive-light);text-decoration:underline;">.sig &#8599;</a>`);
+          }
+
+          setStatus(
+            "ok",
+            `<span><strong>LIVE RELEASE SYNCED (${escHtml(cat.release_tag)}):</strong> ${cat.chunks.length} SHA-256-indexed chunks via GitHub API.` +
+            (links.length ? ` &nbsp;${links.join(" · ")}` : "") +
+            `</span>`,
+          );
+          $("catalogMeta").textContent = `${cat.release_tag} · ${cat.chunks.length} chunks (live API)`;
+          log(`Synced live release ${cat.release_tag}: ${cat.chunks.length} chunks with SHA-256 digests.`);
+          renderModules();
+        } catch (err) {
+          setStatus("warn", `<span><strong>Live release index unavailable:</strong> ${escHtml(err.message)}. Selection, dependency graph, budget &amp; manifest export work immediately.</span>`);
+          $("catalogMeta").textContent = "API unavailable";
+          log(`GitHub API fetch failed for API ${state.api}: ${err.message}`);
+          renderModules();
+        }
+        return;
+      }
+
+      setStatus("", `<span><strong>Catalog:</strong> fetching <code>${escHtml(url)}</code>...</span>`);
+      log(`Fetching custom catalog mirror for API ${state.api}: ${url}`);
       try {
         const [catResp, sigResp] = await Promise.all([fetch(url), fetch(`${url}.sig`)]);
-        if (!catResp.ok) throw new Error(`HTTP ${catResp.status} (no release published for API ${state.api} yet?)`);
+        if (!catResp.ok) throw new Error(`HTTP ${catResp.status}`);
         const catBytes = new Uint8Array(await catResp.arrayBuffer());
         const sigText = sigResp.ok ? (await sigResp.text()).trim() : "";
         state.catalogRaw = catBytes;
@@ -643,7 +775,7 @@
           state.catalog = verifyCatalogWasm(catBytes, pk, sigText);
           state.pubkey = pk;
           state.catalogVerified = true;
-          setStatus("ok", `<span><strong>VERIFIED (Ed25519 · Pure-Rust WASM):</strong> ${state.catalog.release_tag} · ${state.catalog.chunks.length} signed chunks ready.</span>`);
+          setStatus("ok", `<span><strong>VERIFIED (Ed25519 · Pure-Rust WASM):</strong> ${escHtml(state.catalog.release_tag)} · ${state.catalog.chunks.length} signed chunks ready.</span>`);
           $("catalogMeta").textContent = `${state.catalog.chunks.length} chunks verified`;
           log(`Verified Ed25519 catalog ${state.catalog.release_tag} (${state.catalog.chunks.length} chunks).`);
         } else {
@@ -653,14 +785,14 @@
         }
         renderModules();
       } catch (err) {
-        setStatus("warn", `<span><strong>Preview Mode (API ${state.api}):</strong> live release not reachable (${err.message}). Selection, dependency graph, budget & manifest export work immediately.</span>`);
-        $("catalogMeta").textContent = "Preview mode";
-        log(`Preview mode active for API ${state.api}: ${err.message}`);
+        setStatus("warn", `<span><strong>Custom mirror unreachable (API ${state.api}):</strong> ${escHtml(err.message)}. Ensure the mirror sends CORS headers (Access-Control-Allow-Origin).</span>`);
+        $("catalogMeta").textContent = "Mirror unreachable";
+        log(`Custom mirror unreachable for API ${state.api}: ${err.message}`);
         renderModules();
       }
     }
 
-    $("reloadCatalogBtn").addEventListener("click", fetchAndVerifyCatalog);
+    $("reloadCatalogBtn").addEventListener("click", () => fetchAndVerifyCatalog(true));
     $("localCatalogInput").addEventListener("change", async ev => {
       const files = Array.from(ev.target.files || []);
       const tomlFile = files.find(f => f.name.endsWith(".toml"));
@@ -862,6 +994,11 @@ exit 1
         }
 
         if (mode === "offline") {
+          if (state.catalog && state.catalog.source === "github-api") {
+            throw new Error(
+              `Direct browser download of .tar.zst chunks from GitHub Releases is blocked by GitHub's asset CDN (missing CORS header). Use "Build Online Net-Installer (~5 MB)" for on-device Rust TLS download + Ed25519 verification, grab the Prebuilt Offline ZIP from the status bar above, or enter a CORS-enabled mirror URL.`
+            );
+          }
           if (!state.catalog || !state.catalogVerified) {
             throw new Error("Load & Ed25519-verify a catalog before building an Offline ZIP (or use Online Net-Installer / Export Manifest).");
           }
@@ -913,7 +1050,7 @@ exit 1
     $("catalogUrlInput").value = defaultCatalogUrl(state.api);
     renderApiSelector();
     renderModules();
-    initWasm().then(fetchAndVerifyCatalog);
+    initWasm().then(() => fetchAndVerifyCatalog(false));
   })();
   </script>
 </body>

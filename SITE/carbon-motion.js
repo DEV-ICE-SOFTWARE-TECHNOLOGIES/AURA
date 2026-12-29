@@ -697,7 +697,7 @@
     trust: {
       eyebrow: "NODE 01 · ZERO-TRUST ANCHOR",
       title: "Browser & Ed25519 Trust Anchor",
-      body: "WebFlash, DIOS OS Installer and GApps Builder verify Ed25519 signatures and SHA-256 chunks locally in browser RAM via zero-import Pure-Rust WebAssembly.",
+      body: "WebFlash, DIOS Installer and GApps Builder verify Ed25519 signatures and SHA-256 chunks locally in browser RAM via zero-import Pure-Rust WebAssembly.",
       specs: [
         ["WASM IMPORTS", "0 (CI-verified)"],
         ["DIOS PUBKEY", "0a79a9a1...ace45fd"],
@@ -735,7 +735,7 @@
     },
     runtime: {
       eyebrow: "NODE 04 · TARGET ENVIRONMENTS",
-      title: "Android, DIOS OS & AURA Linux",
+      title: "Android, DIOS & AURA Linux",
       body: "Runs across stock Android 10–17, native Clean-AOSP-17 DIOS installs, and sandboxed ARM64 Linux namespaces with AURA Files & E2EE Cloud Backup.",
       specs: [
         ["TRUST MODES", "Ghost / Vault / Full"],

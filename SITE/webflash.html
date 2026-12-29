@@ -218,7 +218,7 @@
           <span class="wf-tab__sub">ADB &middot; WebPatcher &middot; Recovery Hijack</span>
         </button>
         <button class="wf-tab" type="button" role="tab" id="wfTabDios" data-wf-tab="dios" aria-selected="false" aria-controls="wfPanelDios">
-          <span class="wf-tab__label">DIOS OS <span class="p-badge p-badge--cyan">PHASE 5</span></span>
+          <span class="wf-tab__label">DIOS</span>
           <span class="wf-tab__sub">Signed Device-ID Gate &middot; 1-Pass Offline</span>
         </button>
         <button class="wf-tab" type="button" role="tab" id="wfTabVault" data-wf-tab="vault" aria-selected="false" aria-controls="wfPanelVault">
@@ -331,7 +331,7 @@
         </section>
       </div>
 
-        <!-- Phase 8: AURA WebPatcher (WASM) + 3-Stage Auto-Acquire Cascade + WebFastboot 4-Step Wizard -->
+        <!-- AURA WebPatcher (WASM) + 3-Stage Auto-Acquire Cascade + WebFastboot 4-Step Wizard -->
         <section class="panel" id="webPatcherSection" style="margin-top:24px;">
         <div class="panel__hdr">
           <span>AURA WebPatcher (Pure-Rust WASM) · 3-Stage Auto-Acquire + WebFastboot</span>
@@ -858,7 +858,7 @@
     fi.onchange = () => { if (fi.files[0]) { localFile = fi.files[0]; log(`[file] Selected ${localFile.name}`); } };
 
     /* ========================================================================
-       Phase 8: Pure-Rust WASM WebPatcher + WebFastboot + 3-Stage Auto-Acquire
+       Pure-Rust WASM WebPatcher + WebFastboot + 3-Stage Auto-Acquire
        ======================================================================== */
     const wpLog = (msg) => {
       const el = $("wpLog");
