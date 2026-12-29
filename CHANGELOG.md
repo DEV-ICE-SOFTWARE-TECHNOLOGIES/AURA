@@ -2,6 +2,15 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261287] — 2026-12-29
+
+### Changes
+- fix(myron): real hardware device-id, canoe quirks, DM ioctl ABI, and recovery DRM retry (`b19b3c5`)
+- fix(site): resolve GApps CORS fetch and remove internal phase/DIOS OS labels (`f765418`)
+- feat(site): redesign AURA portal with IBM Carbon kinetic motion, unified nav, and tabbed webflash (`047dcbf`)
+
+---
+
 ## [V261286] — 2026-12-29
 
 ### Changes
