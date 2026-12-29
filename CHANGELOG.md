@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261289] — 2026-12-29
+
+### Changes
+- fix(myron): add defensive listen() for aurad init socket and SPI wait/fw path for recovery touch (`758b18e`)
+
+---
+
 ## [V261288] — 2026-12-29
 
 ### Changes
