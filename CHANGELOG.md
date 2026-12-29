@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261285] — 2026-12-29
+
+### Changes
+- feat(hub): add signed DIOS device-id filter and direct kiosk launch (`7ec9079`)
+
+---
+
 ## [V261284] — 2026-12-29
 
 ### Changes
