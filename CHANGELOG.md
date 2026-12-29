@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261286] — 2026-12-29
+
+### Changes
+- feat(webflash,aura-wasm): add AURA DIOS web installer with device-id gate and offline gapps bundler (`a91f2ca`)
+
+---
+
 ## [V261285] — 2026-12-29
 
 ### Changes
