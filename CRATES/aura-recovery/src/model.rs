@@ -164,6 +164,8 @@ pub struct DlkmTouchQuirk {
     pub firmware_dir: Option<String>,
     #[serde(default)]
     pub load_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub post_load_sysfs: BTreeMap<String, String>,
 }
 
 /// Declarative per-device live-vendor FBE borrowing quirks.

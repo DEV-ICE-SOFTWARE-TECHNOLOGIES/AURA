@@ -120,6 +120,11 @@ impl HardwareKeyArbitrator {
         self.key_nav_mode
     }
 
+    /// Disables auto-enabled `KeyNavMode` when a touch panel appears asynchronously after boot.
+    pub fn on_touch_panel_detected(&mut self) {
+        self.key_nav_mode = false;
+    }
+
     pub fn has_pending_timers(&self) -> bool {
         self.pending_vol.is_some()
             || self.power_vol_chord.is_some()

@@ -122,8 +122,11 @@ match_brand = []
 
 [device.dlkm_touch]
 extra_modules = ["xiaomi_touch", "focaltech_touch_3683"]
-firmware_dir = "/mnt/aura_dlkm_vendor/firmware"
-load_delay_ms = 1200
+firmware_dir = "/mnt/aura_dlkm_odm/firmware"
+load_delay_ms = 1500
+
+[device.dlkm_touch.post_load_sysfs]
+"/sys/class/touch/touch_dev/enable_touch_raw" = "0"
 
 [device.fbe_borrow]
 extra_services = ["qseecomd", "ssgqmigd"]

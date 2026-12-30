@@ -6,7 +6,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,10 +18,16 @@ use crate::mod_resolve::{
     resolve_touch_load_order,
 };
 use crate::model::{DirectTouchDevice, QuirkProfile, TouchHydrationMode, TouchHydrationReport};
-use crate::runtime::dm_mount::{detect_active_slot, mount_super_partition_ro};
+use crate::runtime::dm_mount::{MountGuard, detect_active_slot, mount_super_partition_ro};
 use crate::runtime::sys;
 
 const FW_CLASS_PATH_NODE: &str = "/sys/module/firmware_class/parameters/path";
+const LIB_FIRMWARE_DIR: &str = "/lib/firmware";
+const DEFAULT_FIRMWARE_CANDIDATES: &[&str] = &[
+    "/mnt/aura_dlkm_odm/firmware",
+    "/mnt/aura_dlkm_vendor/firmware",
+    "/mnt/aura_dlkm_vendor/firmware_mnt/image",
+];
 const BUS_DIRS: &[&str] = &[
     "/sys/bus/i2c/devices",
     "/sys/bus/spi/devices",
@@ -243,13 +251,40 @@ fn wait_for_spi_bus_ready(max_wait_ms: u64) {
     }
 }
 
+/// Selects the first existing firmware directory, giving priority to the matched
+/// quirk's `firmware_dir` before falling back to standard mounted `odm`/`vendor` paths.
+pub(crate) fn select_firmware_dir(
+    quirk_dir: Option<&str>,
+    candidates: &[&Path],
+) -> Option<PathBuf> {
+    if let Some(dir) = quirk_dir {
+        let p = Path::new(dir);
+        if p.is_dir() {
+            return Some(p.to_path_buf());
+        }
+    }
+    for cand in candidates {
+        if cand.is_dir() {
+            return Some((*cand).to_path_buf());
+        }
+    }
+    None
+}
+
+fn ensure_dir_mode_755(path: &Path) {
+    let _ = fs::create_dir_all(path);
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+}
+
 /// Executes Phase A live touch hydration:
 /// 1. KeyNav-First scan at T=0 ms.
 /// 2. Skip DLKM phase if direct touch already present.
-/// 3. Mount `vendor_dlkm_{slot}` RO (+ `vendor_{slot}` RO for firmware if present).
-/// 4. Panic-safe `dlkm_probe.state` write+sync around every `finit_module`.
-/// 5. Wait up to 800 ms (or quirk delay capped at 2000 ms) via `inotify` for new `/dev/input/event*`.
-/// 6. Explicitly drop `MountGuard`s so `super` is immediately released.
+/// 3. Mount `vendor_dlkm_{slot}`, `vendor_{slot}`, and `odm_{slot}` RO (0755 for kernel reads).
+/// 4. Expose firmware via both `firmware_class.path` and a RO bind-mount at `/lib/firmware`.
+/// 5. Panic-safe `dlkm_probe.state` write+sync around every `finit_module`.
+/// 6. Poll via `inotify` until a direct-touch device appears AND honor the full settle delay
+///    so async firmware loaders (e.g. `fts_fwupg_work` at +300 ms) finish before unmounting.
+/// 7. Clear `firmware_class.path` and drop `MountGuard`s in reverse order.
 pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport {
     let (keynav, native_touch) = scan_input_devices();
     let mut report = TouchHydrationReport {
@@ -264,6 +299,7 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
 
     let slot = detect_active_slot();
     let dlkm_mnt = Path::new("/mnt/aura_dlkm");
+    ensure_dir_mode_755(dlkm_mnt);
     let dlkm_guard = match mount_super_partition_ro("vendor_dlkm", &slot, dlkm_mnt, true) {
         Ok(g) => g,
         Err(e) => {
@@ -274,12 +310,58 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
     };
 
     let vendor_mnt = Path::new("/mnt/aura_dlkm_vendor");
-    let _vendor_guard = mount_super_partition_ro("vendor", &slot, vendor_mnt, true).ok();
-    let fw_dir = quirk
-        .and_then(|q| q.dlkm_touch.firmware_dir.as_deref())
-        .unwrap_or("/mnt/aura_dlkm_vendor/firmware");
-    if Path::new(fw_dir).is_dir() {
-        let _ = fs::write(FW_CLASS_PATH_NODE, fw_dir);
+    let odm_mnt = Path::new("/mnt/aura_dlkm_odm");
+    ensure_dir_mode_755(vendor_mnt);
+    ensure_dir_mode_755(odm_mnt);
+    let vendor_guard = mount_super_partition_ro("vendor", &slot, vendor_mnt, true).ok();
+    let odm_guard = mount_super_partition_ro("odm", &slot, odm_mnt, true).ok();
+    if odm_guard.is_some() {
+        eprintln!(
+            "aura_recovery: mounted odm{slot} RO at {}",
+            odm_mnt.display()
+        );
+    }
+
+    let fw_candidates: Vec<&Path> = DEFAULT_FIRMWARE_CANDIDATES.iter().map(Path::new).collect();
+    let fw_dir = select_firmware_dir(
+        quirk.and_then(|q| q.dlkm_touch.firmware_dir.as_deref()),
+        &fw_candidates,
+    );
+    let mut wrote_fw_class_path = false;
+    let mut fw_bind_guard: Option<MountGuard> = None;
+    if let Some(ref fw_path) = fw_dir {
+        let fw_str = fw_path.to_string_lossy();
+        match fs::write(FW_CLASS_PATH_NODE, fw_str.as_bytes()) {
+            Ok(()) => {
+                wrote_fw_class_path = true;
+                eprintln!("aura_recovery: firmware_class.path={fw_str}");
+            }
+            Err(e) => {
+                eprintln!("aura_recovery: failed writing firmware_class.path={fw_str}: {e}");
+                report
+                    .notes
+                    .push(format!("firmware_class.path write failed: {e}"));
+            }
+        }
+        let lib_fw = Path::new(LIB_FIRMWARE_DIR);
+        ensure_dir_mode_755(lib_fw);
+        match sys::mount_bind_ro(fw_path, lib_fw) {
+            Ok(()) => {
+                eprintln!(
+                    "aura_recovery: bind-mounted {fw_str} RO -> {}",
+                    lib_fw.display()
+                );
+                fw_bind_guard = Some(MountGuard::new(lib_fw.to_path_buf(), None));
+            }
+            Err(e) => {
+                eprintln!(
+                    "aura_recovery: bind-mount {fw_str} -> {} skipped: {e}",
+                    lib_fw.display()
+                );
+            }
+        }
+    } else {
+        eprintln!("aura_recovery: no firmware directory found in odm/vendor mounts");
     }
 
     let state_path = Path::new(DLKM_PROBE_STATE_PATH);
@@ -292,7 +374,12 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
     }
 
     let Some(mod_dir) = find_modules_dir(Some(&dlkm_mnt.join("lib/modules"))) else {
-        drop(_vendor_guard);
+        if wrote_fw_class_path {
+            let _ = fs::write(FW_CLASS_PATH_NODE, "");
+        }
+        drop(fw_bind_guard);
+        drop(odm_guard);
+        drop(vendor_guard);
         drop(dlkm_guard);
         report.mode = TouchHydrationMode::KeyNavFallback;
         report
@@ -355,15 +442,66 @@ pub fn hydrate_touch_dlkm(quirk: Option<&QuirkProfile>) -> TouchHydrationReport 
         let _ = persist_probe_state(state_path, &state);
     }
 
-    let timeout_ms = quirk
+    let load_finished_at = Instant::now();
+    let settle_ms = quirk
         .and_then(|q| q.dlkm_touch.load_delay_ms)
-        .unwrap_or(800)
+        .unwrap_or(1000)
         .clamp(800, 2000);
-    let _created = sys::watch_dev_input_hotplug(timeout_ms);
-    let (_, post_touch) = scan_input_devices();
+    let settle_deadline = load_finished_at + Duration::from_millis(settle_ms);
 
-    // Release vendor & vendor_dlkm mounts immediately so `super` stays free.
-    drop(_vendor_guard);
+    // Keep polling until a real direct-touch device appears (never stop early on unrelated event*).
+    let mut post_touch = scan_input_devices().1;
+    while post_touch.is_empty() && Instant::now() < settle_deadline {
+        let rem_ms = settle_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(250) as u64;
+        if rem_ms == 0 {
+            break;
+        }
+        let _ = sys::watch_dev_input_hotplug(rem_ms);
+        post_touch = scan_input_devices().1;
+    }
+
+    // Hold firmware mounts through the full settle window so async FW loaders (e.g. fts_fwupg_work)
+    // complete cleanly before we unmount.
+    let remaining_settle = settle_deadline.saturating_duration_since(Instant::now());
+    if !remaining_settle.is_zero() {
+        std::thread::sleep(remaining_settle);
+        if post_touch.is_empty() {
+            post_touch = scan_input_devices().1;
+        }
+    }
+
+    eprintln!(
+        "aura_recovery: touch devices after settle ({settle_ms}ms): {:?}",
+        post_touch
+            .iter()
+            .map(|d| format!("{} ({})", d.event_path, d.name))
+            .collect::<Vec<_>>()
+    );
+
+    if let Some(q) = quirk {
+        for (node, val) in &q.dlkm_touch.post_load_sysfs {
+            match fs::write(node, val.as_bytes()) {
+                Ok(()) => eprintln!("aura_recovery: touch post_load_sysfs {node}={val}"),
+                Err(e) => {
+                    eprintln!("aura_recovery: touch post_load_sysfs {node}={val} failed: {e}");
+                    report
+                        .notes
+                        .push(format!("post_load_sysfs {node}={val}: {e}"));
+                }
+            }
+        }
+    }
+
+    // Clear firmware_class.path and release mounts in strict reverse order so `super` stays free.
+    if wrote_fw_class_path {
+        let _ = fs::write(FW_CLASS_PATH_NODE, "");
+    }
+    drop(fw_bind_guard);
+    drop(odm_guard);
+    drop(vendor_guard);
     drop(dlkm_guard);
 
     if !post_touch.is_empty() {
@@ -475,5 +613,57 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn select_firmware_dir_prefers_quirk_odm_then_fallbacks() {
+        let base = make_temp_dir("fw_select");
+        let odm_fw = base.join("odm_fw");
+        let vendor_fw = base.join("vendor_fw");
+        let missing_fw = base.join("missing_fw");
+        fs::create_dir_all(&odm_fw).unwrap();
+        fs::create_dir_all(&vendor_fw).unwrap();
+
+        let odm_str = odm_fw.to_string_lossy().into_owned();
+        let missing_str = missing_fw.to_string_lossy().into_owned();
+
+        // Explicit existing quirk dir wins over fallback order.
+        assert_eq!(
+            select_firmware_dir(Some(&odm_str), &[&vendor_fw, &odm_fw]),
+            Some(odm_fw.clone())
+        );
+        // Missing quirk dir falls back to first existing candidate.
+        assert_eq!(
+            select_firmware_dir(Some(&missing_str), &[&missing_fw, &odm_fw, &vendor_fw]),
+            Some(odm_fw.clone())
+        );
+        // All missing -> None.
+        assert_eq!(
+            select_firmware_dir(Some(&missing_str), &[&missing_fw]),
+            None
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn embedded_myron_quirk_sets_odm_firmware_and_disables_raw_thp() {
+        let db = crate::RecoveryQuirksDb::load_embedded().expect("embedded quirks");
+        let myron = db
+            .match_profile("canoe", "POCO", "myron")
+            .expect("xiaomi-myron-sm8850 quirk must exist");
+        assert_eq!(myron.id, "xiaomi-myron-sm8850");
+        assert_eq!(
+            myron.dlkm_touch.firmware_dir.as_deref(),
+            Some("/mnt/aura_dlkm_odm/firmware")
+        );
+        assert_eq!(
+            myron
+                .dlkm_touch
+                .post_load_sysfs
+                .get("/sys/class/touch/touch_dev/enable_touch_raw")
+                .map(String::as_str),
+            Some("0")
+        );
     }
 }

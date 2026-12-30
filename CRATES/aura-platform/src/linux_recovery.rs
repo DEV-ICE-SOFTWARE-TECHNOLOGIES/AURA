@@ -9,7 +9,10 @@ use crate::RuntimeMode;
 
 /// Detect whether the binary is running inside Custom Recovery or booted Android OS.
 pub fn detect_runtime_mode() -> RuntimeMode {
-    if Path::new("/sbin/recovery").exists() || Path::new("/system/bin/recovery").exists() {
+    if Path::new("/sbin/recovery").exists()
+        || Path::new("/system/bin/recovery").exists()
+        || Path::new("/system/bin/aura_recovery").exists()
+    {
         RuntimeMode::AndroidRecovery
     } else if Path::new("/system/bin/app_process64").exists()
         || Path::new("/system/bin/app_process").exists()

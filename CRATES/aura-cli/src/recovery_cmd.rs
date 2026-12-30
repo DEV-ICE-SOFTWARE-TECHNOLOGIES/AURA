@@ -253,8 +253,23 @@ pub fn cmd_recovery(args: &[String]) -> Result<(), String> {
                 Ok(())
             }
         }
+        "clear-bcb" => {
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let outcome = aura_recovery::clear_misc_bcb().map_err(|e| e.to_string())?;
+                println!("misc BCB: {outcome:?}");
+                Ok(())
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                Err(
+                    "`aura recovery clear-bcb` is only available in the Linux recovery build"
+                        .into(),
+                )
+            }
+        }
         other => Err(format!(
-            "unknown `aura recovery` action '{other}' (expected inspect|convert|probe-dlkm)"
+            "unknown `aura recovery` action '{other}' (expected inspect|convert|probe-dlkm|clear-bcb)"
         )),
     }
 }

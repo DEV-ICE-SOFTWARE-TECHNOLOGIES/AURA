@@ -527,7 +527,14 @@ mod live_linux {
                     .unwrap_or_default()
             };
             let hw = probe_hardware_identity();
-            let dev = hw.authoritative_device_id().unwrap_or("");
+            let raw_dev = hw.authoritative_device_id().unwrap_or("");
+            let fallback_dev;
+            let dev = if raw_dev.is_empty() || raw_dev.eq_ignore_ascii_case("mivendor") {
+                fallback_dev = gp("ro.product.device");
+                fallback_dev.as_str()
+            } else {
+                raw_dev
+            };
             let matched = quirks_db.as_ref().and_then(|db| {
                 db.match_profile(&gp("ro.board.platform"), &gp("ro.product.brand"), dev)
             });
@@ -1322,8 +1329,16 @@ mod live_linux {
                         break;
                     }
                     FrameOutcome::TriggerColdReboot { reason } => {
-                        if reason == "recovery" || reason == "system" {
-                            if reason == "recovery"
+                        let mapped_reason =
+                            if is_recovery && (reason == "system" || reason == "ui_cold_reboot") {
+                                Some("system".to_string())
+                            } else if reason == "recovery" || reason == "system" {
+                                Some(reason.clone())
+                            } else {
+                                None
+                            };
+                        if let Some(target_reason) = mapped_reason {
+                            if target_reason == "recovery"
                                 && Path::new(aura_su::AURA_LAST_OTA_ZIP_PATH).is_file()
                                 && Path::new("/sdcard/Download").is_dir()
                             {
@@ -1335,7 +1350,7 @@ mod live_linux {
                             if let Some(ws) = wifi_session.take() {
                                 ws.teardown();
                             }
-                            pending_post_exit_reboot = Some(reason);
+                            pending_post_exit_reboot = Some(target_reason);
                             EXIT_REQUESTED.store(true, Ordering::SeqCst);
                             break;
                         }
@@ -2494,6 +2509,9 @@ mod live_linux {
                         dirty = true;
                     }
                     FrameOutcome::Exit => {
+                        if is_recovery {
+                            pending_post_exit_reboot = Some("system".into());
+                        }
                         EXIT_REQUESTED.store(true, Ordering::SeqCst);
                         break;
                     }
@@ -2685,6 +2703,12 @@ mod live_linux {
         drop(display);
 
         if let Some(reason) = pending_post_exit_reboot {
+            if is_recovery && reason != "recovery" {
+                match aura_recovery::clear_misc_bcb() {
+                    Ok(outcome) => eprintln!("[aura-recovery] misc BCB: {outcome:?}"),
+                    Err(err) => eprintln!("[aura-recovery] misc BCB clear failed: {err}"),
+                }
+            }
             let reboot_args: &[&str] = if reason == "recovery" {
                 &["recovery"]
             } else {
@@ -2694,6 +2718,11 @@ mod live_linux {
                 vec!["power", "reboot", "recovery"]
             } else {
                 vec!["power", "reboot"]
+            };
+            let powerctl_val = if reason == "recovery" {
+                "reboot,recovery"
+            } else {
+                "reboot"
             };
             let ok = std::process::Command::new("svc")
                 .args(&svc_args)
@@ -2705,6 +2734,10 @@ mod live_linux {
                     .is_ok_and(|s| s.success())
                 || std::process::Command::new("reboot")
                     .args(reboot_args)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                || std::process::Command::new("setprop")
+                    .args(["sys.powerctl", powerctl_val])
                     .status()
                     .is_ok_and(|s| s.success());
             if !ok {

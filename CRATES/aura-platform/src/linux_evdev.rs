@@ -1,13 +1,13 @@
-//! Pure-Rust Linux `evdev` (MT Protocol Type-B + Hardware Keys + RAII `EVIOCGRAB`)
-//! and remote FIFO (`/data/local/tmp/aura_remote_input`) input backend.
+//! Pure-Rust Linux `evdev` (MT Protocol Type-B + single-touch fallback + Hardware Keys +
+//! RAII `EVIOCGRAB` + post-hydration hot-open rescan) and remote FIFO input backend.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,12 +25,16 @@ const EV_ABS: u16 = 0x03;
 
 const SYN_REPORT: u16 = 0;
 const BTN_TOUCH: u16 = 0x14a;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
 const ABS_MT_SLOT: u16 = 0x2f;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+const RESCAN_INTERVAL: Duration = Duration::from_millis(500);
+const RESCAN_MAX_WINDOW: Duration = Duration::from_secs(10);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -64,22 +68,196 @@ fn test_bit(bit: usize, arr: &[u8]) -> bool {
     (arr.get(bit / 8).copied().unwrap_or(0) & (1 << (bit % 8))) != 0
 }
 
+/// Pure axis scaler mapping a raw `EVIOCGABS` coordinate `[min..=max]` onto `[0..=phys_extent-1]`.
+pub fn scale_abs_to_phys(raw: i32, min: i32, max: i32, phys_extent: u32) -> i32 {
+    if phys_extent <= 1 {
+        return 0;
+    }
+    let span = i64::from(max) - i64::from(min);
+    if span <= 0 {
+        return 0;
+    }
+    let clamped = i64::from(raw).clamp(i64::from(min), i64::from(max)) - i64::from(min);
+    let max_out = i64::from(phys_extent - 1);
+    ((clamped as f64 / span as f64) * max_out as f64).round() as i32
+}
+
+/// Pure Multitouch Protocol Type-B (+ single-touch `ABS_X`/`ABS_Y` fallback) state machine.
+/// Tracks `current_slot` (initialized from `EVIOCGABS(ABS_MT_SLOT)`) and locks onto whichever
+/// slot becomes active first instead of hardcoding slot 0.
+#[derive(Debug, Clone)]
+pub struct MtTouchState {
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub is_mt: bool,
+    pub current_slot: i32,
+    pub active_slot: Option<i32>,
+    pub raw_x: i32,
+    pub raw_y: i32,
+    pub has_xy: bool,
+    pub touching: bool,
+    pub was_touching: bool,
+    pub release_pending: bool,
+}
+
+impl MtTouchState {
+    pub fn new(
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        is_mt: bool,
+        init_slot: i32,
+    ) -> Self {
+        Self {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            is_mt,
+            current_slot: init_slot,
+            active_slot: None,
+            raw_x: min_x,
+            raw_y: min_y,
+            has_xy: false,
+            touching: false,
+            was_touching: false,
+            release_pending: false,
+        }
+    }
+
+    /// Processes one raw `(type_, code, value)` triple and returns an optional `InputEvent`.
+    pub fn feed(
+        &mut self,
+        type_: u16,
+        code: u16,
+        value: i32,
+        phys_w: u32,
+        phys_h: u32,
+        rot: Rotation,
+    ) -> Option<InputEvent> {
+        match (type_, code) {
+            (EV_ABS, ABS_MT_SLOT) if self.is_mt => {
+                self.current_slot = value;
+            }
+            (EV_ABS, ABS_MT_TRACKING_ID) if self.is_mt => {
+                if value < 0 {
+                    if self.active_slot == Some(self.current_slot) {
+                        self.release_pending = true;
+                    }
+                } else if self.active_slot.is_none() || self.active_slot == Some(self.current_slot)
+                {
+                    self.active_slot = Some(self.current_slot);
+                    self.touching = true;
+                    self.release_pending = false;
+                }
+            }
+            (EV_KEY, BTN_TOUCH) => {
+                if value == 0 {
+                    self.release_pending = true;
+                } else {
+                    if self.is_mt && self.active_slot.is_none() {
+                        self.active_slot = Some(self.current_slot);
+                    }
+                    self.touching = true;
+                    self.release_pending = false;
+                }
+            }
+            (EV_ABS, ABS_MT_POSITION_X) if self.is_mt => {
+                if self.active_slot.is_none() {
+                    self.active_slot = Some(self.current_slot);
+                }
+                if self.active_slot == Some(self.current_slot) {
+                    self.raw_x = value;
+                    self.has_xy = true;
+                    if !self.release_pending {
+                        self.touching = true;
+                    }
+                }
+            }
+            (EV_ABS, ABS_MT_POSITION_Y) if self.is_mt => {
+                if self.active_slot.is_none() {
+                    self.active_slot = Some(self.current_slot);
+                }
+                if self.active_slot == Some(self.current_slot) {
+                    self.raw_y = value;
+                    self.has_xy = true;
+                    if !self.release_pending {
+                        self.touching = true;
+                    }
+                }
+            }
+            (EV_ABS, ABS_X) if !self.is_mt => {
+                self.raw_x = value;
+                self.has_xy = true;
+                if !self.release_pending {
+                    self.touching = true;
+                }
+            }
+            (EV_ABS, ABS_Y) if !self.is_mt => {
+                self.raw_y = value;
+                self.has_xy = true;
+                if !self.release_pending {
+                    self.touching = true;
+                }
+            }
+            (EV_SYN, SYN_REPORT) if self.has_xy => {
+                let px = scale_abs_to_phys(self.raw_x, self.min_x, self.max_x, phys_w);
+                let py = scale_abs_to_phys(self.raw_y, self.min_y, self.max_y, phys_h);
+                let (lx, ly) = map_touch_rotation(px, py, phys_w, phys_h, rot);
+
+                if self.release_pending {
+                    let ev = if self.was_touching {
+                        Some(InputEvent::TouchUp { x: lx, y: ly })
+                    } else {
+                        None
+                    };
+                    self.touching = false;
+                    self.was_touching = false;
+                    self.release_pending = false;
+                    self.active_slot = None;
+                    return ev;
+                } else if self.touching {
+                    if !self.was_touching {
+                        self.was_touching = true;
+                        return Some(InputEvent::TouchDown { x: lx, y: ly });
+                    }
+                    return Some(InputEvent::TouchMove { x: lx, y: ly });
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// Pure helper returning newly discovered `/dev/input/event*` paths not yet in `already_opened`.
+pub fn discover_new_event_paths(
+    candidates: &[PathBuf],
+    already_opened: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut fresh: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("event"))
+                && !already_opened.contains(*p)
+        })
+        .cloned()
+        .collect();
+    fresh.sort();
+    fresh
+}
+
 struct EvdevDevice {
     file: File,
     grabbed: bool,
     should_grab: bool,
     is_touch: bool,
-    min_x: i32,
-    max_x: i32,
-    min_y: i32,
-    max_y: i32,
-    slot: i32,
-    raw_x: i32,
-    raw_y: i32,
-    touching: bool,
-    was_touching: bool,
-    has_xy: bool,
-    release_pending: bool,
+    touch_state: MtTouchState,
 }
 
 impl Drop for EvdevDevice {
@@ -95,6 +273,8 @@ impl Drop for EvdevDevice {
 
 pub struct LinuxEvdevInput {
     devices: Vec<EvdevDevice>,
+    opened_paths: HashSet<PathBuf>,
+    grab_touch: bool,
     queue: VecDeque<InputEvent>,
     fifo_rx: Option<Receiver<InputEvent>>,
     fifo_path: String,
@@ -103,44 +283,77 @@ pub struct LinuxEvdevInput {
     rotation: Rotation,
     arbitrator: HardwareKeyArbitrator,
     started_at: Instant,
+    last_rescan: Instant,
+    in_recovery: bool,
 }
 
 impl LinuxEvdevInput {
     pub fn open(phys_w: u32, phys_h: u32, grab_touch: bool) -> Self {
-        let mut devices = Vec::new();
-        if let Ok(entries) = fs::read_dir("/dev/input") {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(s) = name.to_str() else {
-                    continue;
-                };
-                if !s.starts_with("event") {
-                    continue;
-                }
-                if let Some(dev) = probe_evdev(&entry.path(), grab_touch) {
-                    devices.push(dev);
-                }
-            }
-        }
-
-        let has_touch = devices.iter().any(|d| d.is_touch);
         let in_recovery = detect_runtime_mode() == RuntimeMode::AndroidRecovery;
-        let arbitrator = HardwareKeyArbitrator::new(in_recovery, has_touch);
-
         let fifo_path = remote_fifo_path().to_string();
         let fifo_rx = spawn_remote_fifo_reader(&fifo_path);
 
-        Self {
-            devices,
+        let mut this = Self {
+            devices: Vec::new(),
+            opened_paths: HashSet::new(),
+            grab_touch,
             queue: VecDeque::new(),
             fifo_rx,
             fifo_path,
             phys_w,
             phys_h,
             rotation: Rotation::Deg0,
-            arbitrator,
+            arbitrator: HardwareKeyArbitrator::new(in_recovery, false),
             started_at: Instant::now(),
+            last_rescan: Instant::now(),
+            in_recovery,
+        };
+        this.rescan_devices();
+        let has_touch = this.has_touch_device();
+        this.arbitrator = HardwareKeyArbitrator::new(in_recovery, has_touch);
+        this
+    }
+
+    pub fn has_touch_device(&self) -> bool {
+        self.devices.iter().any(|d| d.is_touch)
+    }
+
+    /// Scans `/dev/input/event*` for newly created devices without duplicating open FDs.
+    /// Returns the number of newly opened devices.
+    pub fn rescan_devices(&mut self) -> usize {
+        let Ok(entries) = fs::read_dir("/dev/input") else {
+            return 0;
+        };
+        let candidates: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        let fresh = discover_new_event_paths(&candidates, &self.opened_paths);
+        let had_touch = self.has_touch_device();
+        let mut added = 0usize;
+
+        for path in fresh {
+            if let Some(dev) = probe_evdev(&path, self.grab_touch) {
+                if dev.is_touch {
+                    eprintln!(
+                        "[aura-evdev] opened touch device: {} (mt={} slot={} x={}..{} y={}..{} grab={})",
+                        path.display(),
+                        dev.touch_state.is_mt,
+                        dev.touch_state.current_slot,
+                        dev.touch_state.min_x,
+                        dev.touch_state.max_x,
+                        dev.touch_state.min_y,
+                        dev.touch_state.max_y,
+                        dev.grabbed
+                    );
+                }
+                self.opened_paths.insert(path);
+                self.devices.push(dev);
+                added += 1;
+            }
         }
+
+        if !had_touch && self.has_touch_device() && self.in_recovery {
+            self.arbitrator.on_touch_panel_detected();
+        }
+        added
     }
 
     pub fn key_nav_active(&self) -> bool {
@@ -182,6 +395,16 @@ impl LinuxEvdevInput {
 
     /// Poll hardware evdev + remote FIFO, waiting up to `timeout_ms` when idle.
     pub fn pump(&mut self, timeout_ms: i32) {
+        // 0. In recovery, periodically rescan `/dev/input` for up to 10s if touch isn't up yet.
+        if self.in_recovery
+            && !self.has_touch_device()
+            && self.started_at.elapsed() <= RESCAN_MAX_WINDOW
+            && self.last_rescan.elapsed() >= RESCAN_INTERVAL
+        {
+            self.last_rescan = Instant::now();
+            self.rescan_devices();
+        }
+
         // 1. Drain any pending remote FIFO events first (already in logical coords)
         if let Some(rx) = &self.fifo_rx {
             while let Ok(ev) = rx.try_recv() {
@@ -270,6 +493,18 @@ impl Drop for LinuxEvdevInput {
     }
 }
 
+fn read_abs_info(fd: libc::c_int, code: u16) -> Option<InputAbsInfo> {
+    let mut info = InputAbsInfo::default();
+    let rc = unsafe {
+        libc::ioctl(
+            fd,
+            ioc_read(b'E', 0x40 + code as u8, std::mem::size_of::<InputAbsInfo>()) as _,
+            &mut info,
+        )
+    };
+    (rc >= 0).then_some(info)
+}
+
 fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
     let file = OpenOptions::new()
         .read(true)
@@ -294,10 +529,7 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
     let has_key = test_bit(EV_KEY as usize, &evbits);
 
     let mut is_touch = false;
-    let mut min_x = 0;
-    let mut max_x = 0;
-    let mut min_y = 0;
-    let mut max_y = 0;
+    let mut touch_state = MtTouchState::new(0, 0, 0, 0, true, 0);
 
     if has_abs {
         let mut absbits = [0u8; 16];
@@ -308,40 +540,37 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
                 absbits.as_mut_ptr(),
             )
         };
-        if arc >= 0
-            && test_bit(ABS_MT_POSITION_X as usize, &absbits)
-            && test_bit(ABS_MT_POSITION_Y as usize, &absbits)
-        {
-            let mut xi = InputAbsInfo::default();
-            let mut yi = InputAbsInfo::default();
-            let r1 = unsafe {
-                libc::ioctl(
-                    fd,
-                    ioc_read(
-                        b'E',
-                        0x40 + ABS_MT_POSITION_X as u8,
-                        std::mem::size_of::<InputAbsInfo>(),
-                    ) as _,
-                    &mut xi,
-                )
-            };
-            let r2 = unsafe {
-                libc::ioctl(
-                    fd,
-                    ioc_read(
-                        b'E',
-                        0x40 + ABS_MT_POSITION_Y as u8,
-                        std::mem::size_of::<InputAbsInfo>(),
-                    ) as _,
-                    &mut yi,
-                )
-            };
-            if r1 >= 0 && r2 >= 0 && xi.maximum > xi.minimum && yi.maximum > yi.minimum {
+        if arc >= 0 {
+            if test_bit(ABS_MT_POSITION_X as usize, &absbits)
+                && test_bit(ABS_MT_POSITION_Y as usize, &absbits)
+            {
+                if let (Some(xi), Some(yi)) = (
+                    read_abs_info(fd, ABS_MT_POSITION_X),
+                    read_abs_info(fd, ABS_MT_POSITION_Y),
+                ) && xi.maximum > xi.minimum
+                    && yi.maximum > yi.minimum
+                {
+                    let init_slot = if test_bit(ABS_MT_SLOT as usize, &absbits) {
+                        read_abs_info(fd, ABS_MT_SLOT)
+                            .map(|si| si.value)
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    is_touch = true;
+                    touch_state = MtTouchState::new(
+                        xi.minimum, xi.maximum, yi.minimum, yi.maximum, true, init_slot,
+                    );
+                }
+            } else if test_bit(ABS_X as usize, &absbits)
+                && test_bit(ABS_Y as usize, &absbits)
+                && let (Some(xi), Some(yi)) = (read_abs_info(fd, ABS_X), read_abs_info(fd, ABS_Y))
+                && xi.maximum > xi.minimum
+                && yi.maximum > yi.minimum
+            {
                 is_touch = true;
-                min_x = xi.minimum;
-                max_x = xi.maximum;
-                min_y = yi.minimum;
-                max_y = yi.maximum;
+                touch_state =
+                    MtTouchState::new(xi.minimum, xi.maximum, yi.minimum, yi.maximum, false, 0);
             }
         }
     }
@@ -387,17 +616,7 @@ fn probe_evdev(path: &Path, grab_touch: bool) -> Option<EvdevDevice> {
         grabbed,
         should_grab,
         is_touch,
-        min_x,
-        max_x,
-        min_y,
-        max_y,
-        slot: 0,
-        raw_x: 0,
-        raw_y: 0,
-        touching: false,
-        was_touching: false,
-        has_xy: false,
-        release_pending: false,
+        touch_state,
     })
 }
 
@@ -413,62 +632,11 @@ fn process_evdev_event(
     out: &mut VecDeque<InputEvent>,
 ) {
     if dev.is_touch {
-        match (ev.type_, ev.code) {
-            (EV_ABS, ABS_MT_SLOT) => dev.slot = ev.value,
-            (EV_ABS, ABS_MT_TRACKING_ID) if dev.slot == 0 => {
-                if ev.value < 0 {
-                    dev.release_pending = true;
-                } else {
-                    dev.touching = true;
-                    dev.release_pending = false;
-                }
-            }
-            (EV_KEY, BTN_TOUCH) => {
-                if ev.value == 0 {
-                    dev.release_pending = true;
-                } else {
-                    dev.touching = true;
-                    dev.release_pending = false;
-                }
-            }
-            (EV_ABS, ABS_MT_POSITION_X) if dev.slot == 0 => {
-                dev.raw_x = ev.value;
-                dev.has_xy = true;
-                dev.touching = true;
-            }
-            (EV_ABS, ABS_MT_POSITION_Y) if dev.slot == 0 => {
-                dev.raw_y = ev.value;
-                dev.has_xy = true;
-                dev.touching = true;
-            }
-            (EV_SYN, SYN_REPORT) if dev.has_xy => {
-                let span_x = (dev.max_x - dev.min_x).max(1) as f32;
-                let span_y = (dev.max_y - dev.min_y).max(1) as f32;
-                let px = (((dev.raw_x - dev.min_x) as f32 / span_x)
-                    * (phys_w.saturating_sub(1)) as f32)
-                    .round() as i32;
-                let py = (((dev.raw_y - dev.min_y) as f32 / span_y)
-                    * (phys_h.saturating_sub(1)) as f32)
-                    .round() as i32;
-                let (lx, ly) = map_touch_rotation(px, py, phys_w, phys_h, rot);
-
-                if dev.release_pending {
-                    if dev.was_touching {
-                        out.push_back(InputEvent::TouchUp { x: lx, y: ly });
-                    }
-                    dev.touching = false;
-                    dev.was_touching = false;
-                    dev.release_pending = false;
-                } else if dev.touching {
-                    if !dev.was_touching {
-                        out.push_back(InputEvent::TouchDown { x: lx, y: ly });
-                        dev.was_touching = true;
-                    } else {
-                        out.push_back(InputEvent::TouchMove { x: lx, y: ly });
-                    }
-                }
-            }
-            _ => {}
+        if let Some(input_ev) = dev
+            .touch_state
+            .feed(ev.type_, ev.code, ev.value, phys_w, phys_h, rot)
+        {
+            out.push_back(input_ev);
         }
     } else if ev.type_ == EV_KEY {
         let edge = match ev.value {
@@ -562,4 +730,143 @@ fn spawn_remote_fifo_reader(path: &str) -> Option<Receiver<InputEvent>> {
         }
     });
     Some(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mt_protocol_b_with_nonzero_initial_slot_emits_down_move_up() {
+        let mut st = MtTouchState::new(0, 119_999, 0, 260_799, true, 9);
+        assert_eq!(
+            st.feed(EV_ABS, ABS_MT_SLOT, 0, 1200, 2608, Rotation::Deg0),
+            None
+        );
+        assert_eq!(
+            st.feed(EV_ABS, ABS_MT_TRACKING_ID, 42, 1200, 2608, Rotation::Deg0),
+            None
+        );
+        assert_eq!(
+            st.feed(
+                EV_ABS,
+                ABS_MT_POSITION_X,
+                60_000,
+                1200,
+                2608,
+                Rotation::Deg0
+            ),
+            None
+        );
+        assert_eq!(
+            st.feed(
+                EV_ABS,
+                ABS_MT_POSITION_Y,
+                130_400,
+                1200,
+                2608,
+                Rotation::Deg0
+            ),
+            None
+        );
+        let down = st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0);
+        assert_eq!(down, Some(InputEvent::TouchDown { x: 600, y: 1304 }));
+
+        let _ = st.feed(
+            EV_ABS,
+            ABS_MT_POSITION_X,
+            119_999,
+            1200,
+            2608,
+            Rotation::Deg0,
+        );
+        let mv = st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0);
+        assert_eq!(mv, Some(InputEvent::TouchMove { x: 1199, y: 1304 }));
+
+        let _ = st.feed(EV_ABS, ABS_MT_TRACKING_ID, -1, 1200, 2608, Rotation::Deg0);
+        let up = st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0);
+        assert_eq!(up, Some(InputEvent::TouchUp { x: 1199, y: 1304 }));
+        assert_eq!(st.active_slot, None);
+    }
+
+    #[test]
+    fn mt_protocol_b_without_btn_touch_tracks_nonzero_active_slot() {
+        let mut st = MtTouchState::new(0, 119_999, 0, 260_799, true, 2);
+        // Finger lands directly on slot 2 with no BTN_TOUCH event.
+        st.feed(EV_ABS, ABS_MT_TRACKING_ID, 7, 1200, 2608, Rotation::Deg0);
+        st.feed(
+            EV_ABS,
+            ABS_MT_POSITION_X,
+            24_000,
+            1200,
+            2608,
+            Rotation::Deg0,
+        );
+        st.feed(
+            EV_ABS,
+            ABS_MT_POSITION_Y,
+            52_160,
+            1200,
+            2608,
+            Rotation::Deg0,
+        );
+        assert_eq!(
+            st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0),
+            Some(InputEvent::TouchDown { x: 240, y: 521 })
+        );
+        // Secondary finger on slot 3 must NOT hijack or release slot 2.
+        st.feed(EV_ABS, ABS_MT_SLOT, 3, 1200, 2608, Rotation::Deg0);
+        st.feed(EV_ABS, ABS_MT_TRACKING_ID, 8, 1200, 2608, Rotation::Deg0);
+        st.feed(
+            EV_ABS,
+            ABS_MT_POSITION_X,
+            90_000,
+            1200,
+            2608,
+            Rotation::Deg0,
+        );
+        st.feed(EV_ABS, ABS_MT_TRACKING_ID, -1, 1200, 2608, Rotation::Deg0);
+        assert_eq!(
+            st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0),
+            Some(InputEvent::TouchMove { x: 240, y: 521 })
+        );
+        // Lifting slot 2 emits TouchUp.
+        st.feed(EV_ABS, ABS_MT_SLOT, 2, 1200, 2608, Rotation::Deg0);
+        st.feed(EV_ABS, ABS_MT_TRACKING_ID, -1, 1200, 2608, Rotation::Deg0);
+        assert_eq!(
+            st.feed(EV_SYN, SYN_REPORT, 0, 1200, 2608, Rotation::Deg0),
+            Some(InputEvent::TouchUp { x: 240, y: 521 })
+        );
+    }
+
+    #[test]
+    fn scale_abs_to_phys_handles_myron_bounds_and_clamping() {
+        assert_eq!(scale_abs_to_phys(0, 0, 119_999, 1200), 0);
+        assert_eq!(scale_abs_to_phys(60_000, 0, 119_999, 1200), 600);
+        assert_eq!(scale_abs_to_phys(119_999, 0, 119_999, 1200), 1199);
+        assert_eq!(scale_abs_to_phys(0, 0, 260_799, 2608), 0);
+        assert_eq!(scale_abs_to_phys(260_799, 0, 260_799, 2608), 2607);
+        assert_eq!(scale_abs_to_phys(-500, 0, 119_999, 1200), 0);
+        assert_eq!(scale_abs_to_phys(999_999, 0, 119_999, 1200), 1199);
+    }
+
+    #[test]
+    fn discover_new_event_paths_deduplicates_and_filters_non_events() {
+        let mut opened = HashSet::new();
+        opened.insert(PathBuf::from("/dev/input/event0"));
+        opened.insert(PathBuf::from("/dev/input/event1"));
+        let candidates = vec![
+            PathBuf::from("/dev/input/event0"),
+            PathBuf::from("/dev/input/event7"),
+            PathBuf::from("/dev/input/mice"),
+            PathBuf::from("/dev/input/event2"),
+        ];
+        assert_eq!(
+            discover_new_event_paths(&candidates, &opened),
+            vec![
+                PathBuf::from("/dev/input/event2"),
+                PathBuf::from("/dev/input/event7"),
+            ]
+        );
+    }
 }

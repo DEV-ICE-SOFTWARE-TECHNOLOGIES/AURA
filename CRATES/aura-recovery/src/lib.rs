@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(feature = "linux-runtime"), forbid(unsafe_code))]
 
+pub mod bcb;
 pub mod converter;
 pub mod donor;
 pub mod handoff;
@@ -20,6 +21,10 @@ pub mod runtime;
 pub mod theme_sync;
 pub mod vintf_parse;
 
+pub use bcb::{
+    BCB_COMMAND_SIZE, BCB_HEADER_SIZE, BcbClearOutcome, MISC_PARTITION_CANDIDATES,
+    clear_bcb_in_file, clear_misc_bcb, detect_clearable_bcb_command,
+};
 pub use converter::{
     AURA_RECOVERY_BIN_PATH, AURA_RECOVERY_HOOK_PATH, AURA_RECOVERY_MANIFEST_PATH,
     AURA_SEAMLESS_PUB_RAMDISK_PATH, ConversionReport, ConversionRequest, LEGACY_RECOVERY_PATH,

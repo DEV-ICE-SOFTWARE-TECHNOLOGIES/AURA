@@ -179,6 +179,14 @@ impl RecoveryRuntimeOrchestrator {
                     Path::new(SEAMLESS_QUEUE_PATH),
                 ) {
                     Ok(v) => {
+                        match crate::bcb::clear_misc_bcb() {
+                            Ok(outcome) => {
+                                eprintln!("aura_recovery: post-handoff misc BCB: {outcome:?}");
+                            }
+                            Err(e) => {
+                                eprintln!("aura_recovery: post-handoff misc BCB error: {e}");
+                            }
+                        }
                         let (wifi_info, live_sess) = if let Some(creds) = v.wifi_ephemeral {
                             match wifi::RecoveryWifiSession::bring_up(quirk) {
                                 Ok(sess) => match sess
