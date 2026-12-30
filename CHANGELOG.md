@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V261290] — 2026-12-30
+
+### Changes
+- fix(aura-recovery): load odm touch firmware, disable raw THP mode, harden MT-B evdev, and auto-clear misc BCB (`c4c3277`)
+
+---
+
 ## [V261289] — 2026-12-29
 
 ### Changes
