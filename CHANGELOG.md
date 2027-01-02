@@ -2,6 +2,13 @@
 
 All notable changes in **DEV-ICE AURA (All-in-One Universal Runtime for Android)** are documented per release below, following the `VYYMMXX` (Year · Month · Release) versioning scheme.
 
+## [V270101] — 2027-01-02
+
+### Changes
+- feat(aura-recovery,aura-pkg,aura-cli): add recovery FBE/wipe/format/flash ops, firmware base check, and DIOS OTA handoff (`063dc2f`)
+
+---
+
 ## [V261290] — 2026-12-30
 
 ### Changes
