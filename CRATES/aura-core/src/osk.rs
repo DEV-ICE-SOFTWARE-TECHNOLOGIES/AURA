@@ -20,6 +20,7 @@ use crate::typography::{FontFace, measure_text, truncate_to_width};
 pub enum OskTarget {
     VaultPassphrase,
     WifiPassword,
+    RecoveryFbePin,
     CommandPalette,
     Terminal,
 }
@@ -222,7 +223,9 @@ fn layer_rows(
         "SPACE"
     };
     let enter_lbl = match target {
-        Some(OskTarget::VaultPassphrase | OskTarget::WifiPassword) => "OK",
+        Some(OskTarget::VaultPassphrase | OskTarget::WifiPassword | OskTarget::RecoveryFbePin) => {
+            "OK"
+        }
         Some(OskTarget::CommandPalette) => "GO",
         Some(OskTarget::Terminal) | None => "↵",
     };
@@ -554,6 +557,62 @@ pub(crate) fn render_osk_overlay(
                 }
             } else if app.wifi_ui.password_visible {
                 format!("({len}) {}_", app.wifi_ui.password_input)
+            } else {
+                let dots: String = std::iter::repeat_n('•', len.min(24)).collect();
+                format!("({len}) {dots}_")
+            }
+        }
+        Some(OskTarget::RecoveryFbePin) => {
+            let reveal_lbl = if app.recovery_tools_ui.fbe_pin_visible {
+                "HIDE"
+            } else {
+                "SHOW"
+            };
+            let reveal_w = (48.0 * dp).round();
+            let reveal_r = Rect::new(right_edge - reveal_w, btn_y, reveal_w, btn_h);
+            right_edge = reveal_r.x - (8.0 * dp).round();
+            let rev_pressed = app.pressed_action == Some(UiAction::RecoveryToggleFbePinReveal);
+            dl.fill_rect(
+                reveal_r,
+                alpha_scale(
+                    if rev_pressed {
+                        pal.layer_selected
+                    } else if app.recovery_tools_ui.fbe_pin_visible {
+                        pal.interactive
+                    } else {
+                        pal.layer_02
+                    },
+                    t,
+                ),
+            );
+            dl.stroke_rect(reveal_r, 1.0, alpha_scale(pal.border_subtle, t));
+            let rw = measure_text(reveal_lbl, FontFace::PlexMonoRegular, (9.5 * dp).round());
+            dl.draw_text(
+                reveal_lbl,
+                reveal_r.x + ((reveal_r.w - rw) * 0.5).round(),
+                reveal_r.y + ((reveal_r.h - 9.5 * dp * 1.1) * 0.5).round(),
+                FontFace::PlexMonoRegular,
+                (9.5 * dp).round(),
+                alpha_scale(
+                    if app.recovery_tools_ui.fbe_pin_visible {
+                        ibm::WHITE
+                    } else {
+                        pal.text_primary
+                    },
+                    t,
+                ),
+            );
+            hits.push((reveal_r, UiAction::RecoveryToggleFbePinReveal));
+
+            let len = app.recovery_tools_ui.fbe_pin_input.chars().count();
+            if len == 0 {
+                if app.language == Language::De {
+                    "FBE PIN / PASSWORT (0) _".to_string()
+                } else {
+                    "FBE PIN / PASSWORD (0) _".to_string()
+                }
+            } else if app.recovery_tools_ui.fbe_pin_visible {
+                format!("({len}) {}_", app.recovery_tools_ui.fbe_pin_input)
             } else {
                 let dots: String = std::iter::repeat_n('•', len.min(24)).collect();
                 format!("({len}) {dots}_")

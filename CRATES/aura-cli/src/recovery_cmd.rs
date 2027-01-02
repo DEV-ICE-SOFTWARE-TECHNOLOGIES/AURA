@@ -83,6 +83,10 @@ pub fn cmd_recovery(args: &[String]) -> Result<(), String> {
             "--legacy-fallback" => preserve_legacy_fallback = true,
             "--no-legacy-fallback" => preserve_legacy_fallback = false,
             "--dry-run" => dry_run = true,
+            "--confirm" => {}
+            "--fs" | "--pin" => {
+                i += 1;
+            }
             "--mode" => {
                 i += 1;
                 let m = args.get(i).map(String::as_str).unwrap_or("auto");
@@ -268,8 +272,148 @@ pub fn cmd_recovery(args: &[String]) -> Result<(), String> {
                 )
             }
         }
+        "scan-zips" => {
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let zips = aura_recovery::runtime::ops_linux::scan_flashable_zips();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&zips).map_err(|e| e.to_string())?
+                );
+                Ok(())
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                Err(
+                    "`aura recovery scan-zips` is only available in the Linux recovery build"
+                        .into(),
+                )
+            }
+        }
+        "wipe" => {
+            let target_slug = args.get(1).map(String::as_str).unwrap_or("");
+            let confirmed = args.iter().any(|a| a == "--confirm");
+            let target = match target_slug {
+                "cache" => aura_recovery::WipeTarget::Cache,
+                "dalvik" => aura_recovery::WipeTarget::DalvikArtCache,
+                "metadata" => aura_recovery::WipeTarget::Metadata,
+                "factory_reset" | "factory-reset" => {
+                    aura_recovery::WipeTarget::FactoryResetPreserveMedia
+                }
+                _ => {
+                    return Err(
+                        "usage: aura recovery wipe <cache|dalvik|metadata|factory-reset> [--confirm]"
+                            .into(),
+                    );
+                }
+            };
+            let plan = aura_recovery::plan_wipe(target, confirmed)?;
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let report = aura_recovery::runtime::ops_linux::execute_wipe(&plan);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+                if report.ok {
+                    Ok(())
+                } else {
+                    Err(report.summary)
+                }
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                let _ = plan;
+                Err("`aura recovery wipe` requires Linux recovery runtime".into())
+            }
+        }
+        "format-data" => {
+            let confirmed = args.iter().any(|a| a == "--confirm");
+            let fs_kind = args
+                .windows(2)
+                .find(|w| w[0] == "--fs")
+                .map(|w| match w[1].as_str() {
+                    "f2fs" => aura_recovery::FormatDataFsKind::F2fs,
+                    "ext4" => aura_recovery::FormatDataFsKind::Ext4,
+                    _ => aura_recovery::FormatDataFsKind::Auto,
+                })
+                .unwrap_or_default();
+            let plan = aura_recovery::plan_format_data(fs_kind, confirmed)?;
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let report = aura_recovery::runtime::ops_linux::execute_format_data(&plan);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+                if report.ok {
+                    Ok(())
+                } else {
+                    Err(report.summary)
+                }
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                let _ = plan;
+                Err("`aura recovery format-data` requires Linux recovery runtime".into())
+            }
+        }
+        "flash-zip" => {
+            let zip_path = args
+                .get(1)
+                .ok_or("usage: aura recovery flash-zip <path-to.zip>")?;
+            aura_recovery::validate_flashable_zip_path(zip_path)?;
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let cand = aura_recovery::runtime::ops_linux::inspect_recovery_zip_file(
+                    Path::new(zip_path),
+                )?;
+                let plan = aura_recovery::ZipFlashPlan {
+                    zip_path: cand.path,
+                    kind: cand.kind,
+                    payload_bin_offset: cand.payload_bin_offset,
+                    payload_bin_size: cand.payload_bin_size,
+                };
+                let report = aura_recovery::runtime::ops_linux::execute_flash_zip(&plan);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+                if report.ok {
+                    Ok(())
+                } else {
+                    Err(report.summary)
+                }
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                Err("`aura recovery flash-zip` requires Linux recovery runtime".into())
+            }
+        }
+        "decrypt" => {
+            let pin = args
+                .windows(2)
+                .find(|w| w[0] == "--pin")
+                .map(|w| w[1].clone())
+                .ok_or("usage: aura recovery decrypt --pin <pin-or-password>")?;
+            #[cfg(all(target_os = "linux", feature = "recovery"))]
+            {
+                let secret = aura_su::ZeroizingSecret::from_string(pin);
+                let report = aura_recovery::runtime::ops_linux::execute_fbe_decrypt(None, &secret);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+                Ok(())
+            }
+            #[cfg(not(all(target_os = "linux", feature = "recovery")))]
+            {
+                let _ = pin;
+                Err("`aura recovery decrypt` requires Linux recovery runtime".into())
+            }
+        }
         other => Err(format!(
-            "unknown `aura recovery` action '{other}' (expected inspect|convert|probe-dlkm|clear-bcb)"
+            "unknown `aura recovery` action '{other}' (expected inspect|convert|probe-dlkm|clear-bcb|scan-zips|wipe|format-data|flash-zip|decrypt)"
         )),
     }
 }

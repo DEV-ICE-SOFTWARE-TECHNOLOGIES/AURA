@@ -3341,6 +3341,422 @@ fn render_recovery_and_seamless(
         );
         y += bh + 12.0 * dp;
     }
+
+    // Native Recovery Operations (FBE Decryption, Wipe & Format Data, Flash ZIP)
+    // Shown strictly inside Native Recovery so booted-Android layouts stay unchanged.
+    if ss_alpha > 0.01 && app.root_schema.context == ExecutionContext::CustomRecovery {
+        let is_de = app.language == Language::De;
+        let rec_ui = &app.recovery_tools_ui;
+        let bgap = (8.0 * dp).round();
+        let half_w = ((cw - bgap) * 0.5).floor();
+        let bh = (38.0 * dp).round();
+
+        // A) FBE /data Decryption card
+        let fbe_h = (116.0 * dp).round();
+        let fbe_card = Rect::new(x0, y, cw, fbe_h);
+        if is_visible(fbe_card, clip) {
+            let unlocked = rec_ui.fbe_status == Some(true);
+            let (tbg, tfg) = badge_colors(
+                if unlocked {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Warning
+                },
+                pal,
+            );
+            dl.fill_rect(fbe_card, alpha_scale(card_bg, ss_alpha));
+            dl.fill_rect(
+                Rect::new(fbe_card.x, fbe_card.y, (3.0 * dp).round(), fbe_card.h),
+                alpha_scale(tfg, ss_alpha),
+            );
+            dl.draw_text(
+                if is_de {
+                    "FBE-Entschlüsselung (/data)"
+                } else {
+                    "FBE Decryption (/data)"
+                },
+                fbe_card.x + 14.0 * dp,
+                fbe_card.y + 12.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            let tag = if unlocked { "DECRYPTED" } else { "LOCKED" };
+            let tw = (86.0 * dp).round();
+            draw_carbon_tag(
+                dl,
+                Rect::new(
+                    fbe_card.x + fbe_card.w - tw - 14.0 * dp,
+                    fbe_card.y + 12.0 * dp,
+                    tw,
+                    (20.0 * dp).round(),
+                ),
+                tag,
+                alpha_scale(tbg, ss_alpha),
+                alpha_scale(tfg, ss_alpha),
+                dp,
+            );
+            let fbe_note = if rec_ui.fbe_reason.is_empty() {
+                if is_de {
+                    "PIN/Passwort via Live-Vendor-Borrow eingeben"
+                } else {
+                    "Enter lockscreen PIN/password via Live-Vendor Borrow"
+                }
+            } else {
+                rec_ui.fbe_reason.as_str()
+            };
+            dl.draw_text(
+                &truncate_to_width(
+                    fbe_note,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    cw - 28.0 * dp,
+                ),
+                fbe_card.x + 14.0 * dp,
+                fbe_card.y + 38.0 * dp,
+                FontFace::PlexMonoRegular,
+                (10.0 * dp).round(),
+                alpha_scale(pal.text_secondary, ss_alpha),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(
+                    fbe_card.x + 14.0 * dp,
+                    fbe_card.y + 66.0 * dp,
+                    half_w - 14.0 * dp,
+                    bh,
+                ),
+                if is_de {
+                    "PIN / Passwort eingeben"
+                } else {
+                    "Enter PIN / Password"
+                },
+                CarbonIcon::Shield,
+                alpha_scale(pal.interactive, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryOpenFbePin,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(
+                    fbe_card.x + half_w + bgap,
+                    fbe_card.y + 66.0 * dp,
+                    half_w - 14.0 * dp,
+                    bh,
+                ),
+                if is_de {
+                    "Jetzt entschlüsseln"
+                } else {
+                    "Decrypt /data"
+                },
+                CarbonIcon::Checkmark,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoverySubmitFbePin,
+            );
+        }
+        y += fbe_h + 12.0 * dp;
+
+        // B) Wipe & Format Data card (with 2-step confirmation for Factory Reset / Format Data)
+        let has_confirm = rec_ui.pending_destructive_confirm.is_some();
+        let wipe_h = if has_confirm {
+            (204.0 * dp).round()
+        } else {
+            (148.0 * dp).round()
+        };
+        let wipe_card = Rect::new(x0, y, cw, wipe_h);
+        if is_visible(wipe_card, clip) {
+            dl.fill_rect(wipe_card, alpha_scale(card_bg, ss_alpha));
+            dl.fill_rect(
+                Rect::new(wipe_card.x, wipe_card.y, (3.0 * dp).round(), wipe_card.h),
+                alpha_scale(pal.button_danger, ss_alpha),
+            );
+            dl.draw_text(
+                if is_de {
+                    "Wipe & Formatieren"
+                } else {
+                    "Wipe & Format Data"
+                },
+                wipe_card.x + 14.0 * dp,
+                wipe_card.y + 12.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            let inner_w = ((cw - 28.0 * dp - bgap) * 0.5).floor();
+            let r1_y = wipe_card.y + 42.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(wipe_card.x + 14.0 * dp, r1_y, inner_w, bh),
+                if is_de { "Cache leeren" } else { "Wipe Cache" },
+                CarbonIcon::Rotate,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryWipeCache,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(wipe_card.x + 14.0 * dp + inner_w + bgap, r1_y, inner_w, bh),
+                if is_de {
+                    "Dalvik / ART leeren"
+                } else {
+                    "Wipe Dalvik / ART"
+                },
+                CarbonIcon::Rotate,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryWipeDalvik,
+            );
+            let r2_y = r1_y + bh + 8.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(wipe_card.x + 14.0 * dp, r2_y, inner_w, bh),
+                if is_de {
+                    "Werksreset (/data/media bleibt)"
+                } else {
+                    "Factory Reset (keep media)"
+                },
+                CarbonIcon::Warning,
+                alpha_scale(pal.button_danger, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryRequestDestructive(
+                    crate::suite_ui::RecoveryDestructiveOp::FactoryResetPreserveMedia,
+                ),
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(wipe_card.x + 14.0 * dp + inner_w + bgap, r2_y, inner_w, bh),
+                if is_de {
+                    "Daten formatieren (FBE löschen)"
+                } else {
+                    "Format Data (erase FBE)"
+                },
+                CarbonIcon::Warning,
+                alpha_scale(pal.button_danger, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryRequestDestructive(
+                    crate::suite_ui::RecoveryDestructiveOp::FormatData,
+                ),
+            );
+            if let Some(pending) = rec_ui.pending_destructive_confirm {
+                let r3_y = r2_y + bh + 12.0 * dp;
+                let confirm_lbl = match (pending, is_de) {
+                    (crate::suite_ui::RecoveryDestructiveOp::FactoryResetPreserveMedia, true) => {
+                        "BESTÄTIGEN: Werksreset"
+                    }
+                    (crate::suite_ui::RecoveryDestructiveOp::FactoryResetPreserveMedia, false) => {
+                        "CONFIRM: Factory Reset"
+                    }
+                    (crate::suite_ui::RecoveryDestructiveOp::FormatData, true) => {
+                        "BESTÄTIGEN: Format Data"
+                    }
+                    (crate::suite_ui::RecoveryDestructiveOp::FormatData, false) => {
+                        "CONFIRM: Format Data"
+                    }
+                };
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(wipe_card.x + 14.0 * dp, r3_y, inner_w, bh),
+                    confirm_lbl,
+                    CarbonIcon::Checkmark,
+                    alpha_scale(pal.button_danger, ss_alpha),
+                    alpha_scale(pal.layer_hover, ss_alpha),
+                    alpha_scale(pal.text_on_color, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::RecoveryConfirmDestructive,
+                );
+                draw_carbon_button(
+                    dl,
+                    app,
+                    Rect::new(wipe_card.x + 14.0 * dp + inner_w + bgap, r3_y, inner_w, bh),
+                    if is_de { "Abbrechen" } else { "Cancel" },
+                    CarbonIcon::Exit,
+                    alpha_scale(pal.button_secondary, ss_alpha),
+                    alpha_scale(pal.layer_hover, ss_alpha),
+                    alpha_scale(pal.text_on_color, ss_alpha),
+                    dp,
+                    clip,
+                    hits,
+                    UiAction::RecoveryCancelDestructive,
+                );
+            }
+        }
+        y += wipe_h + 12.0 * dp;
+
+        // C) Flash ZIP card (OTA / DIOS / Legacy update-binary / AURA ZIPs)
+        let zip_rows = rec_ui.available_zips.len().min(6);
+        let log_rows = rec_ui.last_op_log.len().min(4);
+        let flash_h = (108.0 * dp
+            + (zip_rows as f32) * 40.0 * dp
+            + if rec_ui.last_op_status.is_empty() {
+                0.0
+            } else {
+                24.0 * dp
+            }
+            + (log_rows as f32) * 16.0 * dp)
+            .round();
+        let flash_card = Rect::new(x0, y, cw, flash_h);
+        if is_visible(flash_card, clip) {
+            dl.fill_rect(flash_card, alpha_scale(card_bg, ss_alpha));
+            dl.fill_rect(
+                Rect::new(flash_card.x, flash_card.y, (3.0 * dp).round(), flash_card.h),
+                alpha_scale(pal.interactive, ss_alpha),
+            );
+            dl.draw_text(
+                if is_de {
+                    "ZIP / OTA flashen"
+                } else {
+                    "Flash ZIP / OTA"
+                },
+                flash_card.x + 14.0 * dp,
+                flash_card.y + 12.0 * dp,
+                FontFace::PlexSansMedium,
+                (14.0 * dp).round(),
+                alpha_scale(pal.text_primary, ss_alpha),
+            );
+            let inner_w = ((cw - 28.0 * dp - bgap) * 0.5).floor();
+            let mut cy = flash_card.y + 42.0 * dp;
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(flash_card.x + 14.0 * dp, cy, inner_w, bh),
+                if is_de {
+                    "Speicher nach ZIPs scannen"
+                } else {
+                    "Scan Storage for ZIPs"
+                },
+                CarbonIcon::Rotate,
+                alpha_scale(pal.button_secondary, ss_alpha),
+                alpha_scale(pal.layer_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryScanZips,
+            );
+            draw_carbon_button(
+                dl,
+                app,
+                Rect::new(flash_card.x + 14.0 * dp + inner_w + bgap, cy, inner_w, bh),
+                if is_de {
+                    "Ausgewählte ZIP flashen"
+                } else {
+                    "Flash Selected ZIP"
+                },
+                CarbonIcon::Install,
+                alpha_scale(pal.interactive, ss_alpha),
+                alpha_scale(pal.interactive_hover, ss_alpha),
+                alpha_scale(pal.text_on_color, ss_alpha),
+                dp,
+                clip,
+                hits,
+                UiAction::RecoveryFlashSelectedZip,
+            );
+            cy += bh + 10.0 * dp;
+            for (idx, item) in rec_ui.available_zips.iter().take(6).enumerate() {
+                let row_r = Rect::new(
+                    flash_card.x + 14.0 * dp,
+                    cy,
+                    cw - 28.0 * dp,
+                    (34.0 * dp).round(),
+                );
+                let selected = rec_ui.selected_zip_idx == Some(idx);
+                dl.fill_rect(
+                    row_r,
+                    alpha_scale(
+                        if selected {
+                            pal.layer_selected
+                        } else {
+                            pal.layer_02
+                        },
+                        ss_alpha,
+                    ),
+                );
+                dl.draw_text(
+                    &truncate_to_width(
+                        &format!("[{}] {} — {}", item.kind_badge, item.filename, item.summary),
+                        FontFace::PlexMonoRegular,
+                        (10.0 * dp).round(),
+                        row_r.w - 16.0 * dp,
+                    ),
+                    row_r.x + 8.0 * dp,
+                    row_r.y + 10.0 * dp,
+                    FontFace::PlexMonoRegular,
+                    (10.0 * dp).round(),
+                    alpha_scale(pal.text_primary, ss_alpha),
+                );
+                hits.push((row_r, UiAction::RecoverySelectZip(idx)));
+                cy += 40.0 * dp;
+            }
+            if !rec_ui.last_op_status.is_empty() {
+                dl.draw_text(
+                    &truncate_to_width(
+                        &rec_ui.last_op_status,
+                        FontFace::PlexMonoRegular,
+                        (10.5 * dp).round(),
+                        cw - 28.0 * dp,
+                    ),
+                    flash_card.x + 14.0 * dp,
+                    cy,
+                    FontFace::PlexMonoRegular,
+                    (10.5 * dp).round(),
+                    alpha_scale(pal.text_primary, ss_alpha),
+                );
+                cy += 22.0 * dp;
+            }
+            for line in rec_ui.last_op_log.iter().rev().take(4).rev() {
+                dl.draw_text(
+                    &truncate_to_width(
+                        line,
+                        FontFace::PlexMonoRegular,
+                        (9.5 * dp).round(),
+                        cw - 28.0 * dp,
+                    ),
+                    flash_card.x + 14.0 * dp,
+                    cy,
+                    FontFace::PlexMonoRegular,
+                    (9.5 * dp).round(),
+                    alpha_scale(pal.text_secondary, ss_alpha),
+                );
+                cy += 16.0 * dp;
+            }
+        }
+        y += flash_h + 12.0 * dp;
+    }
+
     y += 14.0 * dp;
 
     (y + scroll_y) - vp.y

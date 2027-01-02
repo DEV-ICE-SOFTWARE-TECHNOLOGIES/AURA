@@ -151,7 +151,8 @@ pub use su_prompt_ui::{
     MissedSuPromptUi, PendingSuPromptUi, SuPromptDecisionUi, SuPromptModeUi, SuPromptUiState,
 };
 pub use suite_ui::{
-    AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,
+    AutomationUiState, RecoveryDestructiveOp, RecoveryToolsUiState, RecoveryZipItemUi,
+    SecurityHwUiState, SlotsStorageUiState,
 };
 pub use telemetry::{DeviceTelemetry, DownloadArtifact, InstalledModule};
 pub use terminal_ui::{TermRowUi, TermSpanUi, TerminalUiState, extra_key_bytes};

@@ -27,6 +27,7 @@ use crate::runtime::vendor_fbe::run_live_vendor_fbe_borrow;
 pub mod dhcp;
 pub mod dlkm_touch;
 pub mod dm_mount;
+pub mod ops_linux;
 pub mod sntp;
 pub mod sys;
 pub mod vendor_fbe;

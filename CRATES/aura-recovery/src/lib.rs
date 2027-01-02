@@ -15,6 +15,7 @@ pub mod hijack;
 pub mod inspector;
 pub mod mod_resolve;
 pub mod model;
+pub mod ops;
 pub mod quirks;
 #[cfg(all(target_os = "linux", feature = "linux-runtime"))]
 pub mod runtime;
@@ -58,6 +59,13 @@ pub use model::{
     RecoverySourceKind, RecoveryWifiQuirk, RuntimePlatform, TouchHydrationMode,
     TouchHydrationReport, VendorFragmentSummary, orchestrate_fbe_borrow,
     orchestrate_touch_hydration,
+};
+pub use ops::{
+    ALLOWED_RECOVERY_ZIP_DIRS, FormatDataFsKind, FormatDataPlan, RecoveryOpReport,
+    RecoveryZipCandidate, UpdateBinaryEvent, WipePlan, WipeTarget, ZipCentralEntry, ZipFlashKind,
+    ZipFlashPlan, classify_zip_entries, compute_local_entry_data_offset,
+    filter_factory_reset_entries, parse_update_binary_line, parse_zip_central_directory_from_slice,
+    plan_format_data, plan_wipe, validate_flashable_zip_path,
 };
 pub use quirks::{EMBEDDED_RECOVERY_QUIRKS_TOML, RecoveryQuirksDb};
 pub use theme_sync::{load_recovery_theme, load_recovery_theme_from_bytes};

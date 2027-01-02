@@ -53,7 +53,8 @@ pub use device_compat::{
 };
 pub use dios_manifest::{
     DiosAddonsSection, DiosAuraSuSection, DiosCompatSection, DiosGappsAddonSection, DiosGappsMode,
-    DiosManifestError, DiosPackageManifest, DiosPayloadEntry, parse_dios_manifest,
+    DiosManifestError, DiosPackageManifest, DiosPayloadEntry, FirmwareBaseCheckReport,
+    FirmwareBaseStatus, check_firmware_base_compatibility, parse_dios_manifest,
     verify_and_parse_dios_manifest,
 };
 pub use gapps_bridge::{

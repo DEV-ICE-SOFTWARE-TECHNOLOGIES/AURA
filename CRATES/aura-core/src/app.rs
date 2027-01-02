@@ -44,7 +44,8 @@ use crate::setup_wizard::{
 };
 use crate::su_prompt_ui::{SuPromptDecisionUi, SuPromptModeUi, SuPromptUiState};
 use crate::suite_ui::{
-    AutomationUiState, RecoveryToolsUiState, SecurityHwUiState, SlotsStorageUiState,
+    AutomationUiState, RecoveryDestructiveOp, RecoveryToolsUiState, SecurityHwUiState,
+    SlotsStorageUiState,
 };
 use crate::telemetry::DeviceTelemetry;
 use crate::terminal_ui::{TerminalUiState, extra_key_bytes};
@@ -352,6 +353,17 @@ pub enum UiAction {
     SuperRunInspect,
     BlackboxRefresh,
     RecoveryToolsRefresh,
+    RecoveryOpenFbePin,
+    RecoveryToggleFbePinReveal,
+    RecoverySubmitFbePin,
+    RecoveryWipeCache,
+    RecoveryWipeDalvik,
+    RecoveryRequestDestructive(RecoveryDestructiveOp),
+    RecoveryConfirmDestructive,
+    RecoveryCancelDestructive,
+    RecoveryScanZips,
+    RecoverySelectZip(usize),
+    RecoveryFlashSelectedZip,
     AutomationReload,
     SetSuPromptMode(SuPromptModeUi),
     SubmitSuPromptDecision {
@@ -509,6 +521,13 @@ pub enum FrameOutcome {
     SuperInspect,
     BlackboxRead,
     RecoveryToolsProbe,
+    RecoveryDecryptFbe(String),
+    RecoveryWipeCache,
+    RecoveryWipeDalvik,
+    RecoveryFactoryReset,
+    RecoveryFormatData,
+    RecoveryScanZips,
+    RecoveryFlashZip(String),
     AutomationReload,
     VaultPrelockCheck,
     VaultGenerateKey(String),
@@ -2736,7 +2755,12 @@ impl AuraApp {
                     }
                     self.installer = None;
                     self.wifi_ui.clear_secret();
-                    if self.osk.target == Some(OskTarget::WifiPassword) {
+                    self.recovery_tools_ui.clear_fbe_pin();
+                    self.recovery_tools_ui.pending_destructive_confirm = None;
+                    if matches!(
+                        self.osk.target,
+                        Some(OskTarget::WifiPassword | OskTarget::RecoveryFbePin)
+                    ) {
                         self.close_osk();
                     }
                     self.scroll.reset();
@@ -3585,6 +3609,10 @@ impl AuraApp {
                                 self.wifi_ui.push_password_char(ch);
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::RecoveryFbePin => {
+                                self.recovery_tools_ui.push_fbe_pin_char(ch);
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.push_char(ch);
                                 FrameOutcome::Redraw
@@ -3612,6 +3640,10 @@ impl AuraApp {
                                 self.wifi_ui.push_password_char(ch);
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::RecoveryFbePin => {
+                                self.recovery_tools_ui.push_fbe_pin_char(ch);
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.push_char(ch);
                                 FrameOutcome::Redraw
@@ -3636,6 +3668,10 @@ impl AuraApp {
                                 self.wifi_ui.pop_password_char();
                                 FrameOutcome::Redraw
                             }
+                            OskTarget::RecoveryFbePin => {
+                                self.recovery_tools_ui.pop_fbe_pin_char();
+                                FrameOutcome::Redraw
+                            }
                             OskTarget::CommandPalette => {
                                 self.command_palette.pop_char();
                                 FrameOutcome::Redraw
@@ -3651,6 +3687,17 @@ impl AuraApp {
                             self.close_osk();
                             self.emit_sound(SoundCue::ActionConfirm);
                             FrameOutcome::Redraw
+                        }
+                        OskTarget::RecoveryFbePin => {
+                            self.close_osk();
+                            self.emit_sound(SoundCue::ActionConfirm);
+                            let pin = std::mem::take(&mut self.recovery_tools_ui.fbe_pin_input);
+                            self.recovery_tools_ui.fbe_pin_visible = false;
+                            if pin.is_empty() {
+                                FrameOutcome::Redraw
+                            } else {
+                                FrameOutcome::RecoveryDecryptFbe(pin)
+                            }
                         }
                         OskTarget::CommandPalette => {
                             self.close_osk();
@@ -4388,6 +4435,79 @@ impl AuraApp {
             UiAction::RecoveryToolsRefresh => {
                 self.emit_sound(SoundCue::TouchPluck);
                 FrameOutcome::RecoveryToolsProbe
+            }
+            UiAction::RecoveryOpenFbePin => {
+                let instant = self.nav_animation == NavAnimationMode::Instant;
+                self.osk.open_for(OskTarget::RecoveryFbePin, instant);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::RecoveryToggleFbePinReveal => {
+                self.recovery_tools_ui.fbe_pin_visible = !self.recovery_tools_ui.fbe_pin_visible;
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::RecoverySubmitFbePin => {
+                self.close_osk();
+                self.emit_sound(SoundCue::ActionConfirm);
+                let pin = std::mem::take(&mut self.recovery_tools_ui.fbe_pin_input);
+                self.recovery_tools_ui.fbe_pin_visible = false;
+                if pin.is_empty() {
+                    FrameOutcome::Redraw
+                } else {
+                    FrameOutcome::RecoveryDecryptFbe(pin)
+                }
+            }
+            UiAction::RecoveryWipeCache => {
+                self.recovery_tools_ui.pending_destructive_confirm = None;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::RecoveryWipeCache
+            }
+            UiAction::RecoveryWipeDalvik => {
+                self.recovery_tools_ui.pending_destructive_confirm = None;
+                self.emit_sound(SoundCue::ActionConfirm);
+                FrameOutcome::RecoveryWipeDalvik
+            }
+            UiAction::RecoveryRequestDestructive(op) => {
+                self.recovery_tools_ui.pending_destructive_confirm = Some(op);
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::RecoveryCancelDestructive => {
+                self.recovery_tools_ui.pending_destructive_confirm = None;
+                self.emit_sound(SoundCue::NavBack);
+                FrameOutcome::Redraw
+            }
+            UiAction::RecoveryConfirmDestructive => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                match self.recovery_tools_ui.pending_destructive_confirm.take() {
+                    Some(RecoveryDestructiveOp::FactoryResetPreserveMedia) => {
+                        FrameOutcome::RecoveryFactoryReset
+                    }
+                    Some(RecoveryDestructiveOp::FormatData) => FrameOutcome::RecoveryFormatData,
+                    None => FrameOutcome::Redraw,
+                }
+            }
+            UiAction::RecoveryScanZips => {
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::RecoveryScanZips
+            }
+            UiAction::RecoverySelectZip(idx) => {
+                if idx < self.recovery_tools_ui.available_zips.len() {
+                    self.recovery_tools_ui.selected_zip_idx = Some(idx);
+                }
+                self.emit_sound(SoundCue::TouchPluck);
+                FrameOutcome::Redraw
+            }
+            UiAction::RecoveryFlashSelectedZip => {
+                self.emit_sound(SoundCue::ActionConfirm);
+                if let Some(idx) = self.recovery_tools_ui.selected_zip_idx
+                    && let Some(item) = self.recovery_tools_ui.available_zips.get(idx)
+                {
+                    FrameOutcome::RecoveryFlashZip(item.path.clone())
+                } else {
+                    FrameOutcome::Redraw
+                }
             }
             UiAction::AutomationReload => {
                 self.emit_sound(SoundCue::TouchPluck);

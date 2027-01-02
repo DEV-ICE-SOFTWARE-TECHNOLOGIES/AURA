@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aura_su::ipc::{AURAD_SOCKET_PATH, IpcRequest, IpcResponse};
+use aura_su::ipc::{AURAD_ANDROID_SOCKET_PATH, AURAD_SOCKET_PATH, IpcRequest, IpcResponse};
 
 #[derive(Debug, Clone)]
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -38,12 +38,23 @@ impl IpcClient {
 
         use aura_su::ipc::{IpcEnvelope, read_frame, write_frame};
 
-        let mut stream = UnixStream::connect(&self.socket_path).map_err(|e| {
-            format!(
-                "connect to aurad socket `{}` failed: {e}",
-                self.socket_path.display()
-            )
-        })?;
+        let mut stream = match UnixStream::connect(&self.socket_path) {
+            Ok(s) => s,
+            Err(primary_err) if self.socket_path == Path::new(AURAD_SOCKET_PATH) => {
+                UnixStream::connect(AURAD_ANDROID_SOCKET_PATH).map_err(|fallback_err| {
+                    format!(
+                        "connect to aurad socket `{}` failed ({primary_err}); Android init socket `{AURAD_ANDROID_SOCKET_PATH}` also failed ({fallback_err})",
+                        self.socket_path.display()
+                    )
+                })?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "connect to aurad socket `{}` failed: {e}",
+                    self.socket_path.display()
+                ));
+            }
+        };
         let _ = stream.set_read_timeout(Some(self.timeout));
         let _ = stream.set_write_timeout(Some(self.timeout));
 

@@ -516,6 +516,9 @@ mod live_linux {
         let mut recovery_wifi_hydration: Option<aura_recovery::runtime::wifi::WifiConnectionInfo> =
             None;
         let mut wifi_session: Option<aura_recovery::runtime::wifi::RecoveryWifiSession> = None;
+        let mut recovery_hydration_summary: Option<
+            aura_recovery::runtime::RecoveryHydrationSummary,
+        > = None;
         if is_recovery {
             let quirks_db = aura_recovery::RecoveryQuirksDb::load_embedded().ok();
             let gp = |k: &str| {
@@ -559,6 +562,7 @@ mod live_linux {
                 hydration.handoff_verified,
                 recovery_wifi_hydration.is_some()
             );
+            recovery_hydration_summary = Some(hydration);
         }
 
         let mut input = LinuxEvdevInput::open(phys_w, phys_h, true);
@@ -577,6 +581,61 @@ mod live_linux {
             AuraApp::new(WizardManifest::builtin_demo(), log_w, log_h).with_telemetry(telemetry);
         app.set_root_schema(root_schema);
         app.set_runtime_state(runtime_state);
+        if is_recovery {
+            if let Some(ref hyd) = recovery_hydration_summary {
+                match &hyd.fbe.state {
+                    aura_recovery::FbeState::Unlocked { method } => {
+                        app.recovery_tools_ui.fbe_status = Some(true);
+                        app.recovery_tools_ui.fbe_reason = format!("Unlocked ({method})");
+                    }
+                    aura_recovery::FbeState::Unencrypted => {
+                        app.recovery_tools_ui.fbe_status = Some(true);
+                        app.recovery_tools_ui.fbe_reason =
+                            "Unencrypted (/data/media/0 readable)".into();
+                    }
+                    aura_recovery::FbeState::Locked { reason } => {
+                        app.recovery_tools_ui.fbe_status = Some(false);
+                        app.recovery_tools_ui.fbe_reason = reason.clone();
+                    }
+                }
+                if hyd.handoff_verified {
+                    app.recovery_tools_ui.last_op_status = format!(
+                        "Verified Seamless Handoff ({})",
+                        hyd.handoff_note.as_deref().unwrap_or("ready")
+                    );
+                }
+            }
+            let scanned = aura_recovery::runtime::ops_linux::scan_flashable_zips();
+            app.recovery_tools_ui.available_zips = scanned
+                .iter()
+                .map(|z| aura_core::RecoveryZipItemUi {
+                    path: z.path.clone(),
+                    filename: z.filename.clone(),
+                    kind_badge: z.kind.badge().to_string(),
+                    summary: z.summary.clone(),
+                })
+                .collect();
+            if !app.recovery_tools_ui.available_zips.is_empty() {
+                app.recovery_tools_ui.selected_zip_idx = Some(0);
+            }
+            // If DIOS System-Updater staged an OTA ZIP with verified handoff, auto-select it in Recovery.
+            if recovery_hydration_summary
+                .as_ref()
+                .is_some_and(|h| h.handoff_verified)
+                && let Some((idx, _)) = app
+                    .recovery_tools_ui
+                    .available_zips
+                    .iter()
+                    .enumerate()
+                    .find(|(_, z)| {
+                        z.path.starts_with("/data/ota_package/")
+                            || z.path.starts_with("/cache/aura_ota/")
+                    })
+            {
+                app.recovery_tools_ui.selected_zip_idx = Some(idx);
+                app.active_tab = aura_core::NavTab::RecoveryAndSeamless;
+            }
+        }
         if !is_recovery {
             sync_live_grants_into_app(&mut app);
             sync_live_tune_into_app(&mut app);
@@ -2265,6 +2324,131 @@ mod live_linux {
                                 .unwrap_or_default()
                                 .to_string();
                             app.recovery_tools_ui.live_probed = true;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryDecryptFbe(pin) => {
+                        let secret = aura_su::ZeroizingSecret::from_string(pin);
+                        let rep =
+                            aura_recovery::runtime::ops_linux::execute_fbe_decrypt(None, &secret);
+                        drop(secret);
+                        match rep.state {
+                            aura_recovery::FbeState::Unlocked { method } => {
+                                app.recovery_tools_ui.fbe_status = Some(true);
+                                app.recovery_tools_ui.fbe_reason = format!("Unlocked ({method})");
+                                app.recovery_tools_ui.last_op_status =
+                                    "FBE decrypted — scanning storage for ZIPs".into();
+                                let scanned =
+                                    aura_recovery::runtime::ops_linux::scan_flashable_zips();
+                                app.recovery_tools_ui.available_zips = scanned
+                                    .into_iter()
+                                    .map(|z| aura_core::RecoveryZipItemUi {
+                                        path: z.path,
+                                        filename: z.filename,
+                                        kind_badge: z.kind.badge().to_string(),
+                                        summary: z.summary,
+                                    })
+                                    .collect();
+                                if !app.recovery_tools_ui.available_zips.is_empty() {
+                                    app.recovery_tools_ui.selected_zip_idx = Some(0);
+                                }
+                            }
+                            aura_recovery::FbeState::Unencrypted => {
+                                app.recovery_tools_ui.fbe_status = Some(true);
+                                app.recovery_tools_ui.fbe_reason = "Unencrypted".into();
+                                app.recovery_tools_ui.last_op_status =
+                                    "/data/media/0 already accessible".into();
+                            }
+                            aura_recovery::FbeState::Locked { reason } => {
+                                app.recovery_tools_ui.fbe_status = Some(false);
+                                app.recovery_tools_ui.fbe_reason = reason.clone();
+                                app.recovery_tools_ui.last_op_status =
+                                    format!("FBE decrypt failed: {reason}");
+                            }
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryWipeCache => {
+                        if let Ok(plan) =
+                            aura_recovery::plan_wipe(aura_recovery::WipeTarget::Cache, true)
+                        {
+                            let rep = aura_recovery::runtime::ops_linux::execute_wipe(&plan);
+                            app.recovery_tools_ui.last_op_status = rep.summary;
+                            app.recovery_tools_ui.last_op_log = rep.log_lines;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryWipeDalvik => {
+                        if let Ok(plan) = aura_recovery::plan_wipe(
+                            aura_recovery::WipeTarget::DalvikArtCache,
+                            true,
+                        ) {
+                            let rep = aura_recovery::runtime::ops_linux::execute_wipe(&plan);
+                            app.recovery_tools_ui.last_op_status = rep.summary;
+                            app.recovery_tools_ui.last_op_log = rep.log_lines;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryFactoryReset => {
+                        if let Ok(plan) = aura_recovery::plan_wipe(
+                            aura_recovery::WipeTarget::FactoryResetPreserveMedia,
+                            true,
+                        ) {
+                            let rep = aura_recovery::runtime::ops_linux::execute_wipe(&plan);
+                            app.recovery_tools_ui.last_op_status = rep.summary;
+                            app.recovery_tools_ui.last_op_log = rep.log_lines;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryFormatData => {
+                        if let Ok(plan) = aura_recovery::plan_format_data(
+                            aura_recovery::FormatDataFsKind::Auto,
+                            true,
+                        ) {
+                            let rep = aura_recovery::runtime::ops_linux::execute_format_data(&plan);
+                            app.recovery_tools_ui.last_op_status = rep.summary;
+                            app.recovery_tools_ui.last_op_log = rep.log_lines;
+                        }
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryScanZips => {
+                        let scanned = aura_recovery::runtime::ops_linux::scan_flashable_zips();
+                        let count = scanned.len();
+                        app.recovery_tools_ui.available_zips = scanned
+                            .into_iter()
+                            .map(|z| aura_core::RecoveryZipItemUi {
+                                path: z.path,
+                                filename: z.filename,
+                                kind_badge: z.kind.badge().to_string(),
+                                summary: z.summary,
+                            })
+                            .collect();
+                        app.recovery_tools_ui.selected_zip_idx =
+                            if count > 0 { Some(0) } else { None };
+                        app.recovery_tools_ui.last_op_status =
+                            format!("Found {count} flashable ZIP(s) on storage.");
+                        dirty = true;
+                    }
+                    FrameOutcome::RecoveryFlashZip(zip_path) => {
+                        match aura_recovery::runtime::ops_linux::inspect_recovery_zip_file(
+                            Path::new(&zip_path),
+                        ) {
+                            Ok(cand) => {
+                                let plan = aura_recovery::ZipFlashPlan {
+                                    zip_path: cand.path,
+                                    kind: cand.kind,
+                                    payload_bin_offset: cand.payload_bin_offset,
+                                    payload_bin_size: cand.payload_bin_size,
+                                };
+                                let rep =
+                                    aura_recovery::runtime::ops_linux::execute_flash_zip(&plan);
+                                app.recovery_tools_ui.last_op_status = rep.summary;
+                                app.recovery_tools_ui.last_op_log = rep.log_lines;
+                            }
+                            Err(e) => {
+                                app.recovery_tools_ui.last_op_status =
+                                    format!("ZIP inspection failed: {e}");
+                            }
                         }
                         dirty = true;
                     }

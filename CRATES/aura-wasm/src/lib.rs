@@ -434,6 +434,13 @@ impl WasmState {
             | FrameOutcome::SuperInspect
             | FrameOutcome::BlackboxRead
             | FrameOutcome::RecoveryToolsProbe
+            | FrameOutcome::RecoveryDecryptFbe(_)
+            | FrameOutcome::RecoveryWipeCache
+            | FrameOutcome::RecoveryWipeDalvik
+            | FrameOutcome::RecoveryFactoryReset
+            | FrameOutcome::RecoveryFormatData
+            | FrameOutcome::RecoveryScanZips
+            | FrameOutcome::RecoveryFlashZip(_)
             | FrameOutcome::AutomationReload
             | FrameOutcome::VaultPrelockCheck => Some(serde_json::json!({ "kind": "suite_op" })),
             FrameOutcome::SetSuPromptMode(mode) => {

@@ -25,6 +25,164 @@ pub struct DiosCompatSection {
     pub allowed_devices: Vec<String>,
     pub soc_platform: String,
     pub avb_lock_mode: String,
+    #[serde(default)]
+    pub stock_firmware_base: Option<String>,
+    #[serde(default)]
+    pub stock_firmware_security_patch: Option<String>,
+}
+
+/// Outcome of comparing installed stock firmware props against a DIOS release's expected base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwareBaseStatus {
+    /// No expected firmware base declared in manifest (e.g. generic GSI).
+    NotRequired,
+    /// Installed vendor/odm firmware matches the expected stock firmware base.
+    Matched,
+    /// Same major OS / Android release branch, but different minor patch or region suffix.
+    MinorDriftWarning,
+    /// Incompatible major firmware base or Android vendor API branch (flash stock base first).
+    IncompatibleMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareBaseCheckReport {
+    pub status: FirmwareBaseStatus,
+    pub expected_base: Option<String>,
+    pub detected_vendor_incremental: Option<String>,
+    pub detected_vendor_release: Option<String>,
+    pub summary: String,
+}
+
+fn extract_major_os_branch(tag: &str) -> Option<&str> {
+    let trimmed = tag.trim();
+    if let Some(pos) = trimmed.find("OS") {
+        let rest = &trimmed[pos..];
+        let mut dots = 0usize;
+        let mut end = rest.len();
+        for (i, ch) in rest.char_indices() {
+            if ch == '.' {
+                dots += 1;
+                if dots == 2 {
+                    end = i;
+                    break;
+                }
+            }
+        }
+        return Some(&rest[..end]);
+    }
+    None
+}
+
+/// OS-free pre-install / post-install firmware base compatibility evaluator.
+pub fn check_firmware_base_compatibility(
+    expected_base: Option<&str>,
+    expected_android_release: Option<&str>,
+    installed_vendor_incremental: Option<&str>,
+    installed_odm_incremental: Option<&str>,
+    installed_vendor_release: Option<&str>,
+) -> FirmwareBaseCheckReport {
+    let Some(expected) = expected_base.map(str::trim).filter(|s| !s.is_empty()) else {
+        return FirmwareBaseCheckReport {
+            status: FirmwareBaseStatus::NotRequired,
+            expected_base: None,
+            detected_vendor_incremental: installed_vendor_incremental.map(str::to_string),
+            detected_vendor_release: installed_vendor_release.map(str::to_string),
+            summary: "No stock firmware base pinned for this target.".into(),
+        };
+    };
+
+    let detected_inc = installed_vendor_incremental
+        .or(installed_odm_incremental)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let detected_rel = installed_vendor_release
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    // Hard mismatch if vendor Android major release differs (e.g. Android 16 vendor vs Android 17 DIOS).
+    if let (Some(exp_rel), Some(got_rel)) = (
+        expected_android_release
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        detected_rel.as_deref(),
+    ) && exp_rel != got_rel
+    {
+        let summary = format!(
+            "Vendor Android release {got_rel} mismatches DIOS base {exp_rel} ({expected}). Flash matching stock firmware first."
+        );
+        return FirmwareBaseCheckReport {
+            status: FirmwareBaseStatus::IncompatibleMismatch,
+            expected_base: Some(expected.into()),
+            detected_vendor_incremental: detected_inc,
+            detected_vendor_release: detected_rel,
+            summary,
+        };
+    }
+
+    let Some(got_inc) = detected_inc.clone() else {
+        return FirmwareBaseCheckReport {
+            status: FirmwareBaseStatus::MinorDriftWarning,
+            expected_base: Some(expected.into()),
+            detected_vendor_incremental: None,
+            detected_vendor_release: detected_rel,
+            summary: format!(
+                "Unable to read installed vendor incremental version; expected {expected}."
+            ),
+        };
+    };
+
+    if got_inc.eq_ignore_ascii_case(expected) || got_inc.contains(expected) {
+        let summary = format!("Installed stock firmware ({got_inc}) matches DIOS base {expected}.");
+        return FirmwareBaseCheckReport {
+            status: FirmwareBaseStatus::Matched,
+            expected_base: Some(expected.into()),
+            detected_vendor_incremental: detected_inc,
+            detected_vendor_release: detected_rel,
+            summary,
+        };
+    }
+
+    if let (Some(exp_branch), Some(got_branch)) = (
+        extract_major_os_branch(expected),
+        extract_major_os_branch(&got_inc),
+    ) {
+        if exp_branch.eq_ignore_ascii_case(got_branch) {
+            let summary = format!(
+                "Same firmware branch ({exp_branch}) with version/region drift: installed {got_inc} vs DIOS base {expected}."
+            );
+            return FirmwareBaseCheckReport {
+                status: FirmwareBaseStatus::MinorDriftWarning,
+                expected_base: Some(expected.into()),
+                detected_vendor_incremental: detected_inc,
+                detected_vendor_release: detected_rel,
+                summary,
+            };
+        }
+        let summary = format!(
+            "Firmware branch mismatch: installed {got_inc} ({got_branch}) vs required DIOS base {expected} ({exp_branch})."
+        );
+        return FirmwareBaseCheckReport {
+            status: FirmwareBaseStatus::IncompatibleMismatch,
+            expected_base: Some(expected.into()),
+            detected_vendor_incremental: detected_inc,
+            detected_vendor_release: detected_rel,
+            summary,
+        };
+    }
+
+    let summary = format!(
+        "Installed firmware ({got_inc}) differs from DIOS reference base {expected}; verify vendor compatibility."
+    );
+    FirmwareBaseCheckReport {
+        status: FirmwareBaseStatus::MinorDriftWarning,
+        expected_base: Some(expected.into()),
+        detected_vendor_incremental: detected_inc,
+        detected_vendor_release: detected_rel,
+        summary,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -226,5 +384,53 @@ sidecar_glob = "AURA-GApps-Offline-API37-*.zip"
         // Reject unsafe embedded_dir
         let bad = SAMPLE_TOML.replace("addons/aura-gapps", "../escape");
         assert!(parse_dios_manifest(&bad).is_err());
+    }
+
+    #[test]
+    fn firmware_base_mismatch_check_detects_exact_drift_and_incompatible_branches() {
+        let ok = check_firmware_base_compatibility(
+            Some("OS4.0.6.0.XPMCNXM"),
+            Some("17"),
+            Some("OS4.0.6.0.XPMCNXM"),
+            None,
+            Some("17"),
+        );
+        assert_eq!(ok.status, FirmwareBaseStatus::Matched);
+
+        let drift = check_firmware_base_compatibility(
+            Some("OS4.0.6.0.XPMCNXM"),
+            Some("17"),
+            Some("OS4.0.8.0.XPMEUXM"),
+            None,
+            Some("17"),
+        );
+        assert_eq!(drift.status, FirmwareBaseStatus::MinorDriftWarning);
+
+        let mismatch_branch = check_firmware_base_compatibility(
+            Some("OS4.0.6.0.XPMCNXM"),
+            Some("17"),
+            Some("OS3.0.12.0.WPMCNXM"),
+            None,
+            Some("17"),
+        );
+        assert_eq!(
+            mismatch_branch.status,
+            FirmwareBaseStatus::IncompatibleMismatch
+        );
+
+        let mismatch_api = check_firmware_base_compatibility(
+            Some("OS4.0.6.0.XPMCNXM"),
+            Some("17"),
+            Some("OS4.0.6.0.XPMCNXM"),
+            None,
+            Some("16"),
+        );
+        assert_eq!(
+            mismatch_api.status,
+            FirmwareBaseStatus::IncompatibleMismatch
+        );
+
+        let none_req = check_firmware_base_compatibility(None, None, Some("anything"), None, None);
+        assert_eq!(none_req.status, FirmwareBaseStatus::NotRequired);
     }
 }

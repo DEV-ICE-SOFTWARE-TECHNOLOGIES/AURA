@@ -206,6 +206,12 @@ pub fn handle_dios_request(
                 None,
             ) {
                 Ok(signed) => {
+                    if !payload_toml.trim().is_empty() {
+                        let _ = sys.write_bytes(
+                            Path::new("/metadata/aura/ota_handoff.toml"),
+                            payload_toml.as_bytes(),
+                        );
+                    }
                     let _ = append_audit_entry(
                         sys,
                         Path::new(AUDIT_LOG_PATH),

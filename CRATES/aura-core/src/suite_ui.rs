@@ -45,6 +45,21 @@ impl Default for SlotsStorageUiState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryDestructiveOp {
+    FactoryResetPreserveMedia,
+    FormatData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryZipItemUi {
+    pub path: String,
+    pub filename: String,
+    pub kind_badge: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RecoveryToolsUiState {
     pub blackbox_event_count: usize,
@@ -61,6 +76,37 @@ pub struct RecoveryToolsUiState {
     pub fbe_status: Option<bool>,
     #[serde(default)]
     pub fbe_reason: String,
+    #[serde(default)]
+    pub fbe_pin_input: String,
+    #[serde(default)]
+    pub fbe_pin_visible: bool,
+    #[serde(default)]
+    pub available_zips: Vec<RecoveryZipItemUi>,
+    #[serde(default)]
+    pub selected_zip_idx: Option<usize>,
+    #[serde(default)]
+    pub pending_destructive_confirm: Option<RecoveryDestructiveOp>,
+    #[serde(default)]
+    pub last_op_status: String,
+    #[serde(default)]
+    pub last_op_log: Vec<String>,
+}
+
+impl RecoveryToolsUiState {
+    pub fn push_fbe_pin_char(&mut self, ch: char) {
+        if self.fbe_pin_input.len() < 128 && !ch.is_control() {
+            self.fbe_pin_input.push(ch);
+        }
+    }
+
+    pub fn pop_fbe_pin_char(&mut self) {
+        self.fbe_pin_input.pop();
+    }
+
+    pub fn clear_fbe_pin(&mut self) {
+        self.fbe_pin_input.clear();
+        self.fbe_pin_visible = false;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
